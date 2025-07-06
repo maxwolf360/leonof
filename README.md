@@ -33,3 +33,5 @@ Controls welcome messages when members join a guild. Enabling pruning
 - [ ] Add reaction score feature
 - [ ] Make welcome message customizable
 - [ ] Create import settings feature
+- [ ] Fix double log messages
+- [ ] Review permissions and allow non-owners of the bot to use /settings

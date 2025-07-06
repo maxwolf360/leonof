@@ -48,3 +48,7 @@ class LeonofBot(commands.Bot):
             self.guild_settings[guild.id] = LeonofSettings(self.db, guild)
             await self.guild_settings[guild.id].async_init()
             await self.guild_settings[guild.id].load()
+
+    async def on_command_error(self, ctx, error):
+        logger.debug(f"Member {ctx.author.id} in guild {ctx.guild.id} received a command error: {error}")
+        await ctx.send(f"{error}")

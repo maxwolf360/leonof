@@ -29,6 +29,7 @@ class Admin(commands.Cog):
         if not ctx.invoked_subcommand:
             await ctx.send("Invalid subcommand!", ephemeral=True)
 
+    @commands.has_guild_permissions(administrator=True)
     @configure_settings.command(name="show")
     async def show_settings(self, ctx):
         settings_row = self.bot.guild_settings[ctx.guild.id].settings

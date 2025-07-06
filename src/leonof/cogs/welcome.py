@@ -57,16 +57,19 @@ class Welcome(commands.Cog):
         if not ctx.invoked_subcommand:
             await ctx.send("Invalid subcommand!", ephemeral=True)
 
+    @commands.has_guild_permissions(administrator=True)
     @configure_welcome.command(name="enabled")
     async def welcome_enabled(self, ctx, enabled: bool):
         await self.bot.guild_settings[ctx.guild.id].set("welcome_enabled", 1 if enabled else 0)
         await ctx.send("Welcome messages enabled." if enabled else "Welcome messages disabled.", ephemeral=True)
 
+    @commands.has_guild_permissions(administrator=True)
     @configure_welcome.command(name="channel")
     async def welcome_channel(self, ctx, channel: discord.TextChannel):
         await self.bot.guild_settings[ctx.guild.id].set("welcome_channel_id", channel.id)
         await ctx.send(f"Welcome channel set to {channel.mention}.", ephemeral=True)
 
+    @commands.has_guild_permissions(administrator=True)
     @configure_welcome.command(name="pruning")
     async def welcome_prune(self, ctx, enabled: bool):
         await self.bot.guild_settings[ctx.guild.id].set("welcome_prune", 1 if enabled else 0)
