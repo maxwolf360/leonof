@@ -1,0 +1,21 @@
+[build-system]
+build-backend = "setuptools.build_meta"
+requires = [ "setuptools>=80.9.0" ]
+
+[project]
+name = "leonof"
+version = "0.0.1"
+authors = [
+    { name = "No one", email = "no_one@example.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "aiosqlite~=0.21",
+    "discord.py~=2.5"
+]
+
+# [project.urls]
+# Homepage = ""
+
+[project.scripts]
+leonof = "leonof.cli:run"
