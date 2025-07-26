@@ -1,5 +1,6 @@
 .env
 .venv
 build/
+db/data/
 *.db
 *.egg-info

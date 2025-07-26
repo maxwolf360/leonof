@@ -1,16 +1,16 @@
-import aiosqlite
 import discord
+import psycopg
 
 from discord.ext import commands
-from leonof.util import logger, LeonofSettings
+from leonof.util import logger, LeonofExtensionSettings, LeonofGuild
 
 
 class LeonofBot(commands.Bot):
     def __init__(
         self,
         *args,
-        initial_extensions: list[str],
-        db: aiosqlite.Connection,
+        initial_extensions: dict,
+        db: psycopg.AsyncConnection,
         config: dict,
         **kwargs
     ):
@@ -22,32 +22,39 @@ class LeonofBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         for extension in self.initial_extensions:
-            await self.load_extension(extension)
-
-        # This is a comment from example code. Maybe remove it later.
-        # This would also be a good place to connect to our database and
-        # load anything that should be in memory prior to handling events.
+            logger.debug(f"Loading cog {extension['cog']} for extention {extension['name']}")
+            await self.load_extension(extension["cog"])
 
         # Only load settings for guilds as we encounter them now (they join, become available,
         # etc.). This is just a dict to hold settings for each guild as they're loaded into memory.
         self.guild_settings = {}
 
     async def on_ready(self):
-        logger.info(f"Logged on as {self.user}!")
+        logger.info(f"Logged on as {self.user}")
+
+    async def load_guild_settings(self, guild):
+        logger.debug(f"Loading all extension settings for guild {guild.id}")
+        if guild.id not in self.guild_settings:
+            self.guild_settings[guild.id] = {}
+            for extension in self.initial_extensions:
+                self.guild_settings[guild.id][extension["name"]] = LeonofExtensionSettings(
+                    db=self.db,
+                    guild=guild,
+                    extension=extension
+                )
+                await self.guild_settings[guild.id][extension["name"]].async_init()
 
     async def on_guild_join(self, guild):
         logger.info(f"Guild {guild.id} joined")
-        if guild.id not in self.guild_settings:
-            self.guild_settings[guild.id] = LeonofSettings(self.db, guild)
-            await self.guild_settings[guild.id].async_init()
-            await self.guild_settings[guild.id].load()
+        joined_guild = LeonofGuild(self.db, guild)
+        await joined_guild.async_init()
+        await self.load_guild_settings(guild)
 
     async def on_guild_available(self, guild):
         logger.info(f"Guild {guild.id} became available")
-        if guild.id not in self.guild_settings:
-            self.guild_settings[guild.id] = LeonofSettings(self.db, guild)
-            await self.guild_settings[guild.id].async_init()
-            await self.guild_settings[guild.id].load()
+        available_guild = LeonofGuild(self.db, guild)
+        await available_guild.async_init()
+        await self.load_guild_settings(guild)
 
     async def on_command_error(self, ctx, error):
         logger.debug(f"Member {ctx.author.id} in guild {ctx.guild.id} received a command error: {error}")

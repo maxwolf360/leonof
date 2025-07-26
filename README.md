@@ -4,11 +4,9 @@ Discord puppet-master.
 
 ## SQL
 
-Only supports SQLite. The database schema is in `db/schema.sql`. Before you can use a database, create it with:
+Only supports PostgreSQL. The database schema is in `db/schema.sql`.
 
-```sh
-sqlite3 leonof.db < db/schema.sql
-```
+A connection string is required in the configuration file.
 
 ## Initial setup
 
@@ -18,20 +16,81 @@ When the bot is first installed in a guild, all features are disabled. You shoul
 
 All commands other than sync commands are implemented as hybrid commands, which means they can be used as slash commands **or** commands prefixed by the bot prefix (currently `$` is hardcoded as the bot command prefix).
 
+The bot owner can use `$globalsync` or `$localsync` to sync slash commands (`$localsync` doesn't seem to work for some reason).
+
 ### Welcome
 
-Controls welcome messages when members join a guild. Enabling pruning 
+Controls welcome messages when members join a guild.
 
 * `/welcome enabled <bool>`
-* `/welcome channel <channel-id>`
-* `/welcome pruning <bool>`
+* `/welcome set channel <channel-id>`
+* `/welcome set pruning <bool>`
+* `/welcome settings show`
+* `/welcome settings import <json>` (to be implemented later)
 
-## To-do
+### Reputation
+
+Reputation points can be earned based on reactions to your messages. You do not earn points for reacting to your own messages. Reactions to messages from bot or system users will also not grant reputation points. 
+
+Reputation levels can be reached based on the number of points earned. The number of points required for each level can be set manually or configured to follow a formula. With manually set levels, the maximum level is the one that you set. With a formula, the maximum level is effectively infinite. Levels are **not** stored persistently in the database and are always calculated on-demand from a member's points (which are stored in the database).
+
+Reputation roles can be associated with reputation levels to grant the designated role to someone who has reached a reputation level. Not every level has to have a role associated with it. Reputation roles are optional. By default, all roles associated with lower reputation levels will be unassigned when a higher level with an associated reputation role is reached. You may manually configure Leonof so that roles associated with lower reputation roles are retained even when higher levels with roles are reached.
+
+* `/reputation enabled <bool>`
+* `/reputation set announcements <bool>`
+* `/reputation set channel <channel>`
+* `/reputation set verbose <bool>`
+* `/reputation set verbose_channel <channel>`
+* `/reputation set max_message_age <minutes>`
+* `/reputation set max_message_rep <minutes>`
+* `/reputation set first_time_message <bool>`
+* `/reputation set curve manual|arcane|disgaea|linear|mee6`
+* `/reputation set levels 1,100,500,1000,5000` (for example)
+* `/reputation set stack <bool>` (Controls "stacking" of lower roles as members gain higher ones)
+* `/reputation role add <role> <level>`
+* `/reputation role remove <role>`
+* `/reputation role set <role> <level>`
+* `/reputation reaction add 👍 [points]`
+* `/reputation reaction remove 👍`
+* `/reputation reaction set 👍 <points>`
+* `/reputation reaction channels add <channel>`
+* `/reputation reaction channels remove <channel>`
+* `/reputation recalculate`
+* `/reputation give <member> <points>`
+* `/reputation view me`
+* `/reputation view member <member>`
+* `/reputation view top [top]`
+
+Manual curve type requires you to set the required points for each level manually.
+
+## To-do (small tasks)
 
 - [ ] Write classes for different configuration items/database tables so getting/setting them is abstracted from SQL queries (consider an abstract SQL item class?)
     - [ ] Create cleanup of old welcome_messages records so there aren't multiple for a single user if they don't get removed successfully on leaving a server
 - [ ] Add reaction score feature
 - [ ] Make welcome message customizable
 - [ ] Create import settings feature
-- [ ] Fix double log messages
-- [ ] Review permissions and allow non-owners of the bot to use /settings
+- [x] Fix double log messages
+- [ ] More robust permissions to commands (currently hardcoded requirements for administrator permission in a guild)
+- [x] Allow configuration of points per different reaction emoji
+- [ ] Don't reload all extensions' settings after inserting a new setting in LeonofSettings
+- [ ] Add rate limiting for gaining points (e.g. only once per minute)
+- [ ] Add randomness to points (e.g. MEE6 gives you between 15-25 points per message by default)
+- [ ] Add points for other behaviors (sending media messages is the main one I want to do)
+- [ ] Use embeds for messages to look fancier
+- [ ] Make customizable or at least nice-looking banners for level-ups and levels that grant roles especially
+- [ ] Delete users from points table if their points become 0
+- [ ] Reorganize reputation subcommands (probably put a lot under a `set` parent command)
+- [ ] Consider reorganizing classes that abstract database queries to be a class per DB table
+
+## Larger features/extension to implement
+
+- [ ] [**Moderation**] Pre-banning (banning based on Discord user ID, before a user actually joins a guild)
+- [ ] [**Moderation**] Flexible (maybe regex-based) matching of things that will mute or kick users (make the punishment flexible too)
+- [ ] [**AuditLog**] Audit log of basically all possible events on the server (publish to a designated channel)
+- [ ] [**ReactionRoles**] Role assignment based on reactions to messages
+
+## General coding practices
+
+* Avoid discord.* types in classes that represent database tables (e.g. WelcomeMessages)
+* Never write SQL inside of cogs, always create classes to wrap a database table

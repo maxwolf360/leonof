@@ -1,8 +1,7 @@
-import aiosqlite
 import asyncio
 import discord
 import json
-import sqlite3
+import psycopg
 import sys
 
 from discord.ext import commands
@@ -14,6 +13,7 @@ from leonof.util import (
     config_handler
 )
 from pathlib import Path
+from psycopg.rows import dict_row
 
 
 async def main(argv: list[str] = sys.argv) -> int:
@@ -34,15 +34,19 @@ async def main(argv: list[str] = sys.argv) -> int:
     logger.debug(f"Got config: {json.dumps(config)}")
 
     # Start
-    async with aiosqlite.connect(config["bot"]["database"]) as db:
-        db.row_factory = sqlite3.Row
+    async with await psycopg.AsyncConnection.connect(
+        conninfo=config["bot"]["db_connection_string"],
+        row_factory=dict_row
+    ) as db:
 
-        extensions = []
-        for extension in config["bot"]["extensions"]:
-            extensions.append(extension)
+        extensions = config["bot"]["extensions"]
 
         # Always load the admin cog
-        extensions.append("leonof.cogs.admin")
+        extensions.append({ 
+            "name": "admin",
+            "cog": "leonof.cogs.admin",
+            "settings_table": None
+        })
 
         intents = discord.Intents.default()
         intents.members = True

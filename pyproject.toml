@@ -6,16 +6,17 @@ requires = [ "setuptools>=80.9.0" ]
 name = "leonof"
 version = "0.0.1"
 authors = [
-    { name = "No one", email = "no_one@example.com" }
+    { name = "Max Wolf", email = "maxwolf360@proton.me" }
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "aiosqlite~=0.21",
-    "discord.py~=2.5"
+    "discord.py~=2.5",
+    "emoji~=2.14",
+    "psycopg[binary]~=3.2"
 ]
 
 # [project.urls]
-# Homepage = ""
+# Homepage = "https://github.com/maxwolf360/leonof"
 
 [project.scripts]
 leonof = "leonof.cli:run"
