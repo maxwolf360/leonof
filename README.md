@@ -50,16 +50,18 @@ Reputation roles can be associated with reputation levels to grant the designate
 * `/reputation role add <role> <level>`
 * `/reputation role remove <role>`
 * `/reputation role set <role> <level>`
+* `/reputation recalculate`
 * `/reputation reaction add 👍 [points]`
 * `/reputation reaction remove 👍`
 * `/reputation reaction set 👍 <points>`
 * `/reputation reaction channels add <channel>`
 * `/reputation reaction channels remove <channel>`
-* `/reputation recalculate`
-* `/reputation give <member> <points>`
+* `/reputation points <member> <points>`
 * `/reputation view me`
 * `/reputation view member <member>`
 * `/reputation view top [top]`
+* `/reputation settings show`
+* `/reputation settings import <json>`
 
 Manual curve type requires you to set the required points for each level manually.
 
@@ -76,12 +78,13 @@ Manual curve type requires you to set the required points for each level manuall
 - [ ] Don't reload all extensions' settings after inserting a new setting in LeonofSettings
 - [ ] Add rate limiting for gaining points (e.g. only once per minute)
 - [ ] Add randomness to points (e.g. MEE6 gives you between 15-25 points per message by default)
-- [ ] Add points for other behaviors (sending media messages is the main one I want to do)
+- [ ] Add points for other behaviors (sending media messages)
 - [ ] Use embeds for messages to look fancier
 - [ ] Make customizable or at least nice-looking banners for level-ups and levels that grant roles especially
 - [ ] Delete users from points table if their points become 0
 - [ ] Reorganize reputation subcommands (probably put a lot under a `set` parent command)
 - [ ] Consider reorganizing classes that abstract database queries to be a class per DB table
+- [ ] Error out when setting something and a row for the guild doesn't exist
 
 ## Larger features/extension to implement
 

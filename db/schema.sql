@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS reputation_points
     member_id bigint,
     guild_id bigint,
     points_received int DEFAULT 0 CHECK (points_received >= 0),
-    points_given int DEFAULT 0 CHECK (points_given >= 0),
+    -- points_given int DEFAULT 0 CHECK (points_given >= 0),
     FOREIGN KEY (member_id, guild_id) REFERENCES guild_members (member_id, guild_id),
     PRIMARY KEY (member_id, guild_id)
 );

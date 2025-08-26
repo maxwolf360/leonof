@@ -36,7 +36,8 @@ async def main(argv: list[str] = sys.argv) -> int:
     # Start
     async with await psycopg.AsyncConnection.connect(
         conninfo=config["bot"]["db_connection_string"],
-        row_factory=dict_row
+        autocommit=True
+        # row_factory=dict_row
     ) as db:
 
         extensions = config["bot"]["extensions"]
