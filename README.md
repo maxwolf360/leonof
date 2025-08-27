@@ -65,6 +65,44 @@ Reputation roles can be associated with reputation levels to grant the designate
 
 Manual curve type requires you to set the required points for each level manually.
 
+## Testing
+
+To run an instance of the bot locally, first start the database:
+
+```sh
+docker-compose up
+```
+
+This will start a PostgreSQL server with a data directory in `db/data` and initialize the database with the schema from `db/schema.sql`.
+
+Create and activate a virtualenv and run the application:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install .
+```
+
+Create a configuration file at `~/.config/leonof.toml` and populuate it with the following:
+
+```toml
+[bot]
+token = "<bot token>"
+db_connection_string = "host=localhost dbname=leonof user=leonof password=<postgres password>"
+```
+
+Run the bot:
+
+```sh
+leonof -v
+```
+
+To reinstall the bot with the latest code and run it:
+
+```sh
+pip install --force-reinstall . && leonof -v
+```
+
 ## To-do (small tasks)
 
 - [ ] Write classes for different configuration items/database tables so getting/setting them is abstracted from SQL queries (consider an abstract SQL item class?)
@@ -82,9 +120,14 @@ Manual curve type requires you to set the required points for each level manuall
 - [ ] Use embeds for messages to look fancier
 - [ ] Make customizable or at least nice-looking banners for level-ups and levels that grant roles especially
 - [ ] Delete users from points table if their points become 0
-- [ ] Reorganize reputation subcommands (probably put a lot under a `set` parent command)
+- [x] Reorganize reputation subcommands (probably put a lot under a `set` parent command)
 - [ ] Consider reorganizing classes that abstract database queries to be a class per DB table
 - [ ] Error out when setting something and a row for the guild doesn't exist
+
+### To-dos (picking back up August 2025)
+
+- [ ] Implement first time reacter messages (only setting exists now)
+- [ ] Implement `/reputation points`
 
 ## Larger features/extension to implement
 
@@ -92,6 +135,7 @@ Manual curve type requires you to set the required points for each level manuall
 - [ ] [**Moderation**] Flexible (maybe regex-based) matching of things that will mute or kick users (make the punishment flexible too)
 - [ ] [**AuditLog**] Audit log of basically all possible events on the server (publish to a designated channel)
 - [ ] [**ReactionRoles**] Role assignment based on reactions to messages
+- [ ] [**LeftOrRight**] Game that shows two images and lets users react with ⬅️ or ➡️
 
 ## General coding practices
 

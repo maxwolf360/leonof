@@ -25,8 +25,7 @@ class Reputation(commands.Cog):
     async def on_raw_reaction_add(self, payload):
         if payload.emoji.is_unicode_emoji():
             guild_id = payload.guild_id
-            ext_settings = self.bot.guild_settings[guild_id][self.name]
-            settings = ext_settings["settings"]
+            settings = self.bot.guild_settings[guild_id][self.name].settings
             if (
                 settings["enabled"]
                 and payload.channel_id in settings["reaction_channels"]
@@ -38,7 +37,7 @@ class Reputation(commands.Cog):
                 # Get author member object
                 guild = await self.bot.fetch_guild(guild_id)
                 author_member = await guild.fetch_member(payload.message_author_id)
-                # Create object to manager author reputation
+                # Create object to manage author reputation
                 author = ReputationUser(self.bot.db, settings, author_member, guild)
                 await author.async_init()
                 # Award points to author
@@ -541,7 +540,7 @@ class DbReputationPoints():
         logger.debug(f"Creating reputation points record for member {self.member_id} if it doesn't already exist")
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                sql.SQL("INSERT INTO {} (member_id, guild_id) VALUES (%s, %s) ON CONFLICT (member_id) DO NOTHING").format(
+                sql.SQL("INSERT INTO {} (member_id, guild_id) VALUES (%s, %s) ON CONFLICT (member_id, guild_id) DO NOTHING").format(
                     sql.Identifier(self.table)
                 ),
                 (self.member_id, self.guild_id)
