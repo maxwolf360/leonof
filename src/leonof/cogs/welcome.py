@@ -167,7 +167,7 @@ class WelcomeMessages():
         logger.debug(f"Creating welcome message {message_id} in guild {guild_id} for member {member_id}")
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                sql.SQL("INSERT INTO {} (welcome_message_id, member_id, guild_id, channel_id) VALUES (%s, %s, %s, %s, %s)").format(
+                sql.SQL("INSERT INTO {} (welcome_message_id, member_id, guild_id, channel_id, date) VALUES (%s, %s, %s, %s, %s)").format(
                     sql.Identifier(self.table)
                 ),
                 (message_id, member_id, guild_id, channel_id, datetime.now(tz=timezone.utc))
