@@ -388,6 +388,12 @@ class Reputation(commands.Cog):
         ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
         settings = ext_settings.settings
         await ctx.send(f"Setting {member.name}’s points to {points}.", ephemeral=True)
+        leonof_guild_member = LeonofGuildMember(
+            db=self.bot.db,
+            member=member,
+            guild=ctx.guild
+        )
+        await leonof_guild_member.async_init()
         receiver = ReputationUser(self.bot.db, settings, member, ctx.guild)
         await receiver.async_init()
         await receiver.set_points(points)
