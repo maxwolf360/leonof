@@ -21,7 +21,16 @@ class Welcome(commands.Cog):
         guild_id = member.guild.id
         settings = self.bot.guild_settings[guild_id][self.name].settings
         if settings["enabled"] == 1:
+            # Make sure we have a guild member record for the author
+            leonof_guild_member = LeonofGuildMember(
+                db=self.bot.db,
+                member=member,
+                guild=member.guild
+            )
+            leonof_guild_member.async_init()
             channel = self.bot.get_channel(settings["channel_id"])
+            if not channel:
+                channel = await self.bot.fetch_channel(settings["channel_id"])
             if channel:
                 # To-do: custom welcome messages!
                 message = await channel.send(f"Welcome {member.mention} to **{member.guild.name}**!")
@@ -43,6 +52,16 @@ class Welcome(commands.Cog):
         guild_id = payload.guild_id
         settings = self.bot.guild_settings[guild_id][self.name].settings
         if settings["enabled"] == 1 and settings["prune"] == 1:
+            guild = self.bot.get_guild(guild_id)
+            if not guild:
+                guild = await self.bot.fetch_guild(guild_id)
+            # Make sure we have a guild member record for the author
+            leonof_guild_member = LeonofGuildMember(
+                db=self.bot.db,
+                member=payload.user,
+                guild=guild
+            )
+            leonof_guild_member.async_init()
             messages = WelcomeMessages(db=self.bot.db)
             message_record = await messages.read(
                 member_id=payload.user.id,
@@ -50,10 +69,13 @@ class Welcome(commands.Cog):
             )
             if message_record:
                 logger.debug(f"Deleting welcome message {message_record['id']} since member left guild {guild_id}")
-                # Get guild, channel, and message, then delete
-                guild = self.bot.get_guild(guild_id)
+                # Get channel and message, then delete
                 channel = guild.get_channel(message_record["channel_id"])
-                message = await channel.fetch_message(message_record["message_id"])
+                if not channel:
+                    channel = await guild.fetch_channel(message_record["channel_id"])
+                message = channel.get_message(message_record["message_id"])
+                if not message:
+                    message = await channel.fetch_message(message_record["message_id"])
                 await messages.delete(
                     member_id=payload.user.id,
                     guild_id=guild_id
@@ -162,7 +184,7 @@ class WelcomeMessages():
                 (member_id, guild_id)
             )
             if cur.rowcount != 1:
-                raise LeonofError(f"Found more than one welcome message")
+                raise LeonofError(f"Found more or fewer than one welcome message")
             else:
                 return await cur.fetchone()
 

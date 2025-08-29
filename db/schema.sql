@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS reputation_points
 
 CREATE TABLE IF NOT EXISTS reputation_reaction_history
 (
-    reaction_id bigint PRIMARY KEY,
+    reaction_id bigserial PRIMARY KEY,
     author_id bigint NOT NULL,
     reacter_id bigint NOT NULL,
     message_id bigint NOT NULL,

@@ -135,7 +135,7 @@ class LeonofGuildMember():
             logger.debug(f"Creating member record for member {self.member.id} and guild {self.guild.id} if it doesn't already exist")
             res = await cur.execute(
                 "INSERT INTO guild_members (member_id, guild_id, global_name) VALUES (%s, %s, %s) ON CONFLICT (member_id, guild_id) DO NOTHING",
-                (self.guild.id, self.member.id, self.member.global_name)
+                (self.member.id, self.guild.id, self.member.global_name)
             )
             logger.debug(res)
 

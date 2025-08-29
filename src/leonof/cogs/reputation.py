@@ -8,6 +8,7 @@ import psycopg
 from datetime import datetime, timezone
 from discord.ext import commands
 from leonof.util import LeonofGuildMember, logger
+from operator import itemgetter
 from psycopg import sql
 from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
@@ -32,11 +33,24 @@ class Reputation(commands.Cog):
                 and payload.emoji.name in settings["reactions"]
             ):
                 # Get message object
-                channel = await self.bot.fetch_channel(payload.channel_id)
+                channel = self.bot.get_channel(payload.channel_id)
+                if not channel:
+                    channel = await self.bot.fetch_channel(payload.channel_id)
                 message = await channel.fetch_message(payload.message_id)
                 # Get author member object
-                guild = await self.bot.fetch_guild(guild_id)
-                author_member = await guild.fetch_member(payload.message_author_id)
+                guild = self.bot.get_guild(guild_id)
+                if not guild:
+                    guild = await self.bot.fetch_guild(guild_id)
+                author_member = guild.get_member(payload.message_author_id)
+                if not author_member:
+                    author_member = await guild.fetch_member(payload.message_author_id)
+                # Make sure we have a guild member record for the author
+                leonof_guild_member = LeonofGuildMember(
+                    db=self.bot.db,
+                    member=author_member,
+                    guild=guild
+                )
+                await leonof_guild_member.async_init()
                 # Create object to manage author reputation
                 author = ReputationUser(self.bot.db, settings, author_member, guild)
                 await author.async_init()
@@ -51,24 +65,37 @@ class Reputation(commands.Cog):
     async def on_raw_reaction_remove(self, payload):
         if payload.emoji.is_unicode_emoji():
             guild_id = payload.guild_id
-            ext_settings = self.bot.guild_settings[guild_id][self.name]
-            settings = ext_settings["settings"]
-
-            # Check message eligibility
-            if self.message_eligible(message, reacter):
-                user_rep = LeonofUserReputation(
-                    settings=self.bot.guild_settings[guild.id].settings["reputation"],
+            settings = self.bot.guild_settings[guild_id][self.name].settings
+            if settings["enabled"]:
+                # Get message object
+                channel = self.bot.get_channel(payload.channel_id)
+                if not channel:
+                    channel = await self.bot.fetch_channel(payload.channel_id)
+                message = await channel.fetch_message(payload.message_id)
+                # Get author member object
+                guild = self.bot.get_guild(guild_id)
+                if not guild:
+                    guild = await self.bot.fetch_guild(guild_id)
+                author_member = guild.get_member(message.author.id)
+                if not author_member:
+                    author_member = await guild.fetch_member(message.author.id)
+                reacter_member = guild.get_member(payload.user_id)
+                if not reacter_member:
+                    reacter_member = await guild.fetch_member(payload.user_id)
+                # Make sure we have a guild member record for the author
+                leonof_guild_member = LeonofGuildMember(
                     db=self.bot.db,
-                    member=message.author
+                    member=author_member,
+                    guild=guild
                 )
-                await user_rep.async_init()
-                points_history_row = await user_rep.get_reaction_history(message.author.id, reacter.id, message.id, payload.emoji.name)
-                points_given = points_history_row["points_given"]
-                logger.debug(points_given)
-                if points_given:
-                    logger.debug(f"Removing {points_given} from member {message.author.id}")
-                    await user_rep.remove_points(points_given)
-                    await user_rep.delete_reaction_history(message.author.id, reacter.id, message.id, guild.id, payload.emoji.name)
+                await leonof_guild_member.async_init()
+                # Create object to manage author reputation
+                author = ReputationUser(self.bot.db, settings, author_member, guild)
+                await author.async_init()
+                # Remove points from author
+                await author.lose_reaction(message=message, emoji=payload.emoji.name, reacter=reacter_member)
+            else:
+                logger.debug(f"Emoji {payload.emoji.name} is not configured to grant any points in guild {payload.guild_id}")
         else:
             logger.warning("Only unicode emoji are supported right now")
 
@@ -151,6 +178,8 @@ class Reputation(commands.Cog):
         await ext_settings.set("max_message_reputation_per_reacter", points)
         await ctx.send(f"Set max message reputation per reacter to {points} points.", ephemeral=True)
 
+    # This is not implemented yet! I'm not sure if I want to bot to be DMing users.
+    # It might be better to just have a help command that sends an ephemeral help message.
     @commands.has_guild_permissions(administrator=True)
     @reputation_set.command(name="first_time_message")
     async def reputation_set_first_time_message(self, ctx, enabled: bool):
@@ -359,7 +388,12 @@ class Reputation(commands.Cog):
     @commands.has_guild_permissions(administrator=True)
     @reputation.command(name="points")
     async def reputation_points(self, ctx, member: discord.Member, points: int):
-        await ctx.send(f"Not implemented yet.", ephemeral=True)
+        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
+        settings = ext_settings.settings
+        await ctx.send(f"Setting {member.name}’s points to {points}.", ephemeral=True)
+        receiver = ReputationUser(self.bot.db, settings, member, ctx.guild)
+        await receiver.async_init()
+        await receiver.set_points(points)
         
     # /reputation view me|member (can be used by non-admins!)
 
@@ -370,42 +404,161 @@ class Reputation(commands.Cog):
 
     @reputation_view.command(name="me")
     async def reputation_view_me(self, ctx):
-        await ctx.send(f"Not implemented yet.", ephemeral=True)
+        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
+        settings = ext_settings.settings
+        # Make sure we have a guild member record for the author
+        leonof_guild_member = LeonofGuildMember(
+            db=self.bot.db,
+            member=ctx.author,
+            guild=ctx.guild
+        )
+        await leonof_guild_member.async_init()
+        rep_user = ReputationUser(self.bot.db, settings, ctx.author, ctx.guild)
+        await rep_user.async_init()
+        embed = discord.Embed(
+            title="Reputation",
+            description=f"{ctx.author.mention}’s current reputation.",
+            color=discord.Color.blurple()
+        )
+        if ctx.author.avatar:
+            embed.set_thumbnail(url=ctx.author.avatar.url)
+        embed.add_field(
+            name="Points",
+            value=rep_user.points_received
+        )
+        embed.add_field(
+            name="Level",
+            value=rep_user.level
+        )
+        embed.add_field(
+            name="Points until next level",
+            value=rep_user.points_for_next_level
+        )
+        await ctx.send(embed=embed, ephemeral=True)
 
     @reputation_view.command(name="member")
     async def reputation_view_member(self, ctx, member: discord.Member):
-        if member.id == ctx.author.id:
-            await ctx.send("Use `/reputation view me` to view your own reputation points!", ephemeral=True)
-        else:
-            await ctx.send(f"Not implemented yet.", ephemeral=True)
+        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
+        settings = ext_settings.settings
+        # Make sure we have a guild member record for the requested member
+        leonof_guild_member = LeonofGuildMember(
+            db=self.bot.db,
+            member=member,
+            guild=ctx.guild
+        )
+        await leonof_guild_member.async_init()
+        rep_user = ReputationUser(self.bot.db, settings, member, ctx.guild)
+        await rep_user.async_init()
+        embed = discord.Embed(
+            title="Reputation",
+            description=f"{member.mention}’s current reputation.",
+            color=discord.Color.blurple()
+        )
+        if member.avatar:
+            embed.set_thumbnail(url=member.avatar.url)
+        embed.add_field(
+            name="Points",
+            value=rep_user.points_received
+        )
+        embed.add_field(
+            name="Level",
+            value=rep_user.level
+        )
+        embed.add_field(
+            name="Points until next level",
+            value=rep_user.points_for_next_level
+        )
+        await ctx.send(embed=embed)
+
+    @reputation_view.command(name="reactions")
+    async def reputation_view_reactions(self, ctx):
+        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
+        settings = ext_settings.settings
+        rep_reactions = []
+        for emoji, points in settings["reactions"].items():
+            rep_reactions.append({"emoji": emoji, "points": points})
+        embed = discord.Embed(
+            title=f"Reputation Reactions",
+            description="These are the configured reactions and how many points each of them will give.",
+            color=discord.Color.blurple()
+        )
+        if ctx.guild.icon:
+            embed.set_thumbnail(url=ctx.guild.icon.url)
+        sorted_reactions = sorted(rep_reactions, key=itemgetter("points"))  # Sort by points
+        field_values = []
+        for reaction in sorted_reactions:
+            field_values.append(f"{reaction['emoji']} - {reaction['points']} points")
+        embed.add_field(
+            name="Reactions",
+            value="\n".join(field_values),
+            inline=False
+        )
+        await ctx.send(embed=embed)
+
+    @reputation_view.command(name="roles")
+    async def reputation_view_roles(self, ctx):
+        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
+        settings = ext_settings.settings
+        rep_roles = []
+        for role_id, level in settings["roles"].items():
+            role = ctx.guild.get_role(role_id)
+            if not role:
+                role = await ctx.guild.fetch_role(role_id)
+            rep_roles.append({"role": role, "level": level})
+
+        embed = discord.Embed(
+            title=f"Reputation Roles",
+            description="These are the roles you can earn by reaching certain levels.",
+            color=discord.Color.blurple()
+        )
+        if ctx.guild.icon:
+            embed.set_thumbnail(url=ctx.guild.icon.url)
+        sorted_roles = sorted(rep_roles, key=itemgetter("level"))  # Sort by level
+        field_values = []
+        for role in sorted_roles:
+            field_values.append(f"{role['role'].mention} - Level {role['level']}")
+        embed.add_field(
+            name="Roles",
+            value="\n".join(field_values),
+            inline=False
+        )
+        await ctx.send(embed=embed)
 
     @reputation_view.command(name="top")
     async def reputation_view_top(self, ctx, top: int = 10):
+        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
+        settings = ext_settings.settings
         if top > 25 or top < 1:
             await ctx.send("You can view anywhere from the top 1 to the top 25 members.", ephemeral=True)
         else:
-            await ctx.send(f"Not implemented yet.", ephemeral=True)
-#             top_members = await self.bot.guild_settings[ctx.guild.id].get_reputation_leaders(top)
-#             # guild = self.bot.get_guild(ctx.guild.id)
-#             top_embed = discord.Embed(
-#                 title=f"Top {len(top_members)} reputation earners in {ctx.guild.name}",
-#                 # description=f"These are the top {len(top_members)} reputation earnings in {ctx.guild.name}.",
-#                 color=discord.Color.blurple()
-#             )
-#             if ctx.guild.icon:
-#                 top_embed.set_thumbnail(url=ctx.guild.icon.url)
-#             levels = json.loads(self.bot.guild_settings[ctx.guild.id].settings["reputation"]["levels"])
-#             embed_values = []
-#             for i, top_member in enumerate(top_members):
-#                 member = ctx.guild.get_member(top_member["member_id"])
-#                 level = bisect.bisect(levels, top_member["points"])
-#                 embed_values.append(f"{i + 1}. {member.mention} - {top_member['points']} points (Level {level})")
-#             top_embed.add_field(
-#                 name=f"Standings",
-#                 value="\n".join(embed_values),
-#                 inline=False
-#             )
-#             await ctx.send(embed=top_embed)
+            db_points = DbReputationPoints(self.bot.db, ctx.guild.id)
+            top_25 = await db_points.read_top_25()
+            top_requested = top_25[:top]
+            top_members = []
+            for record in top_requested:
+                member = ctx.guild.get_member(record["member_id"])
+                if not member:
+                    member = await ctx.guild.fetch_member(record["member_id"])
+                top_members.append({"member": member, "points": record["points_received"]})
+
+            top_embed = discord.Embed(
+                title=f"Top {len(top_members)} reputation earners in {ctx.guild.name}",
+                # description=f"These are the top {len(top_members)} reputation earnings in {ctx.guild.name}.",
+                color=discord.Color.blurple()
+            )
+            if ctx.guild.icon:
+                top_embed.set_thumbnail(url=ctx.guild.icon.url)
+            levels = settings["levels"]
+            embed_values = []
+            for i, top_member in enumerate(top_members):
+                level = bisect.bisect(levels, top_member["points"])
+                embed_values.append(f"{i + 1}. {top_member['member'].mention} - {top_member['points']} points (Level {level})")
+            top_embed.add_field(
+                name=f"Standings",
+                value="\n".join(embed_values),
+                inline=False
+            )
+            await ctx.send(embed=top_embed)
 
     # /reputation settings
 
@@ -445,7 +598,8 @@ class ReputationUser():
         self.points_received = None
         # self.points_given = None
         self.level = None
-        self.reputation_roles = []
+        self.points_for_next_level = None
+        # self.reputation_roles = []
 
     async def async_init(self):
         """
@@ -454,44 +608,96 @@ class ReputationUser():
         reputation_points and reputation_reaction_history database tables (db_points and
         db_reaction_history, respectively).
         """
-        self.db_points = DbReputationPoints(self.db, self.member.id, self.guild.id)
-        await self.db_points.create()
-        points_row = await self.db_points.read()
+        self.db_points = DbReputationPoints(self.db, self.guild.id)
+        await self.db_points.create(self.member.id)
+        points_row = await self.db_points.read(self.member.id)
         self.points_received = points_row["points_received"] if points_row else None
         # self.points_given = points_row["points_given"]
         # Set initial level based on points received
         self.level = self.get_level(points_row["points_received"]) if points_row else None
-        await self.recalculate_roles()
+        self.points_for_next_level = self.get_points_for_next_level(points_row["points_received"]) if points_row else None
+        # await self.recalculate_roles()
         self.db_reaction_history = DbReputationReactionHistory(self.db)
 
     def get_level(self, points):
         return bisect.bisect(self.settings["levels"], points)
 
+    def get_points_for_next_level(self, points):
+        return self.settings["levels"][bisect.bisect(self.settings["levels"], points)]
+
+    async def recalculate_level(self):
+        old_level = self.level
+        self.level = self.get_level(self.points_received)
+        if self.settings["announcements"] and self.level != old_level:
+            announcements_channel = self.guild.get_channel(self.settings["announcements_channel_id"])
+            if not announcements_channel:
+                announcements_channel = await self.guild.fetch_channel(self.settings["announcements_channel_id"])
+            if self.level > old_level:
+                await announcements_channel.send(f"🎉 {self.member.mention}’s level went from {old_level} → {self.level}!")
+            else:
+                await announcements_channel.send(f"📉 {self.member.mention}’s level went from {old_level} → {self.level}.")
+
     async def recalculate_roles(self):
         # Set roles
-        roles_by_level = {}
-        for role_id, role_level in self.settings["roles"].items():
-            if role_level not in roles_by_level:
-                roles_by_level[role_level] = []
-            roles_by_level[role_level].append(role_id)
-
-        role_ids_from_level = [
-            role_id for role_id, level
+        roles_from_level = [
+            {"id": role_id, "level": level} for role_id, level
             in self.settings["roles"].items()
-            if level >= self.level
+            if self.level >= level
         ]
-        current_role_ids = [role.id for role in self.member.roles]
-        for role_id in role_ids_from_level:
-            if role_id not in current_role_ids:
-                # To-do: send message here to announcements channel about gaining a role
-                role_to_add = await self.guild.fetch_role(role_id)
+
+        # If role stacking isn't enabled only include the highest level's role
+        if not self.settings["stack"] and len(roles_from_level) > 1:
+            sorted_roles_from_level = sorted(roles_from_level, key=itemgetter("level"))
+            roles_from_level = [sorted_roles_from_level[-1]]
+
+        current_role_ids = [str(role.id) for role in self.member.roles]
+
+        # Add roles if needed
+        for role in roles_from_level:
+            if role["id"] not in current_role_ids:
+                role_to_add = self.guild.get_role(int(role["id"]))
+                if not role_to_add:
+                    role_to_add = await self.guild.fetch_role(int(role["id"]))
                 await self.member.add_roles(role_to_add)
+                if self.settings["announcements"]:
+                    announcements_channel = self.guild.get_channel(self.settings["announcements_channel_id"])
+                    if not announcements_channel:
+                        announcements_channel = await self.guild.fetch_channel(self.settings["announcements_channel_id"])
+                    await announcements_channel.send(f"🏅 {self.member.mention} gained the role {role_to_add.mention}!")
+
+        # Remove roles if needed
+        for role_id in current_role_ids:
+            # Ignore roles that aren't controlled by Leonof
+            if str(role_id) in self.settings["roles"] and role_id not in [role["id"] for role in roles_from_level]:
+                logger.debug(f"Removing role {role_id} from member {self.member.id}")
+                role_to_remove = self.guild.get_role(int(role_id))
+                if not role_to_remove:
+                    role_to_remove = await self.guild.fetch_role(int(role_id))
+                await self.member.remove_roles(role_to_remove)
+                if self.settings["announcements"]:
+                    announcements_channel = self.guild.get_channel(self.settings["announcements_channel_id"])
+                    if not announcements_channel:
+                        announcements_channel = await self.guild.fetch_channel(self.settings["announcements_channel_id"])
+                    await announcements_channel.send(f"❌ {self.member.mention} lost the role {role_to_remove.mention}.")
+
+    async def set_points(self, points: int):
+        if self.db_points:
+            await self.db_points.set(self.member.id, "points_received", points)
+            if self.settings["verbose_messages"]:
+                verbose_channel = self.guild.get_channel(self.settings["verbose_messages_channel_id"])
+                if not verbose_channel:
+                    verbose_channel = await self.guild.fetch_channel(self.settings["verbose_messages_channel_id"])
+                await verbose_channel.send(f"💻 An admin just set {self.member.mention}’s total points to {points}.")
+                points_row = await self.db_points.read(self.member.id)
+                self.points_received = points_row["points_received"] if points_row else None
+                await self.recalculate_level()
+                await self.recalculate_roles()
 
     async def receive_reaction(self, message: discord.Message, emoji: str, reacter: discord.Member):
         if self.message_eligible(message, reacter):
             if self.db_points:
                 points = self.settings["reactions"][emoji]
-                await self.db_points.add("points_received", points)
+                await self.db_points.add(self.member.id, "points_received", points)
                 await self.db_reaction_history.create(
                     self.member.id,
                     reacter.id,
@@ -501,8 +707,48 @@ class ReputationUser():
                     points
                 )
                 if self.settings["verbose_messages"]:
-                    verbose_channel = await self.guild.fetch_channel(self.settings["verbose_channel_id"])
-                    await verbose_channel.send(f"{emoji} {self.member.mention} just received {points} points from {reacter.mention} on {message.jump_url}!")
+                    verbose_channel = self.guild.get_channel(self.settings["verbose_messages_channel_id"])
+                    if not verbose_channel:
+                        verbose_channel = await self.guild.fetch_channel(self.settings["verbose_messages_channel_id"])
+                    await verbose_channel.send(f"🎁 {reacter.display_name} just gave {self.member.mention} {points} points by reacting to {message.jump_url} with {emoji}!")
+                points_row = await self.db_points.read(self.member.id)
+                self.points_received = points_row["points_received"] if points_row else None
+                await self.recalculate_level()
+                await self.recalculate_roles()
+            else:
+                logger.error("Error finding DbReputationPoints object")
+
+    async def lose_reaction(self, message: discord.Message, emoji: str, reacter: discord.Member):
+        if self.message_eligible(message, reacter):
+            if self.db_points:
+                # TBD: Checking if points were given for the reaction
+                history = await self.db_reaction_history.read(
+                    self.member.id,
+                    reacter.id,
+                    message.id,
+                    self.guild.id,
+                    emoji
+                )
+                if history:
+                    await self.db_points.subtract(
+                        self.member.id,
+                        "points_received",
+                        history["points"]
+                    )
+                    await self.db_reaction_history.delete(
+                        self.member.id,
+                        reacter.id,
+                        message.id,
+                        self.guild.id,
+                        emoji
+                    )
+                    if self.settings["verbose_messages"]:
+                        verbose_channel = self.guild.get_channel(self.settings["verbose_messages_channel_id"])
+                        if not verbose_channel:
+                            verbose_channel = await self.guild.fetch_channel(self.settings["verbose_messages_channel_id"])
+                        await verbose_channel.send(f"🙅 {reacter.display_name} just took away {history['points']} points from {self.member.mention} by removing {emoji} from {message.jump_url}!")
+                    await self.recalculate_level()
+                    await self.recalculate_roles()
             else:
                 logger.error("Error finding DbReputationPoints object")
 
@@ -511,15 +757,15 @@ class ReputationUser():
         max_age_minutes = self.settings["max_message_age_minutes"]
         # Message author did not add reaction themselves
         if message.author.id == reacter.id:
-            logger.debug(f"Reaction by {reacter.id} to their own message does not grant reputation points")
+            logger.debug(f"Reaction (or removal) by {reacter.id} to their own message does not grant reputation points")
             eligible = False
         # Message author is not a bot or system user
         elif message.author.bot or message.author.system:
-            logger.debug(f"Reaction by {reacter.id} to a bot or system user does not grant reputation points")
+            logger.debug(f"Reaction (or removal) by {reacter.id} to a bot or system user does not grant reputation points")
             eligible = False
         # Message is less than max message age
         elif message_age.total_seconds() / 60 > max_age_minutes:
-            logger.debug(f"Reaction to a message older than {max_age_minutes} minutes does not grant reputation points")
+            logger.debug(f"Reaction to (or removal from) a message older than {max_age_minutes} minutes does not grant reputation points")
             eligible = False
         else:
             eligible = True
@@ -529,36 +775,48 @@ class ReputationUser():
 
 
 class DbReputationPoints():
-    def __init__(self, db: psycopg.AsyncConnection, member_id: int, guild_id: int):
+    def __init__(self, db: psycopg.AsyncConnection, guild_id: int):
         self.db = db
         self.table = "reputation_points"
-        # await self.recalculate()
-        self.member_id = member_id
         self.guild_id = guild_id
 
-    async def create(self):
-        logger.debug(f"Creating reputation points record for member {self.member_id} if it doesn't already exist")
+    # Create
+
+    async def create(self, member_id):
+        logger.debug(f"Creating reputation points record for member {member_id} if it doesn't already exist")
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 sql.SQL("INSERT INTO {} (member_id, guild_id) VALUES (%s, %s) ON CONFLICT (member_id, guild_id) DO NOTHING").format(
                     sql.Identifier(self.table)
                 ),
-                (self.member_id, self.guild_id)
+                (member_id, self.guild_id)
             )
 
-    async def read(self) -> DictRow | None:
+    # Read
+
+    async def read(self, member_id) -> DictRow | None:
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 sql.SQL("SELECT * FROM {} WHERE member_id = %s and guild_id = %s").format(
                     sql.Identifier(self.table)
                 ),
-                (self.member_id, self.guild_id)
+                (member_id, self.guild_id)
             )
             return await cur.fetchone()
 
+    async def read_top_25(self):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                sql.SQL("SELECT * FROM {} WHERE guild_id = %s AND points_received > 0 ORDER BY points_received DESC LIMIT 25").format(
+                    sql.Identifier(self.table)
+                ),
+                (self.guild_id,)
+            )
+            return await cur.fetchall()
+
     # Update
 
-    async def add(self, points_type: str, points_to_add: int):
+    async def add(self, member_id: int, points_type: str, points_to_add: int):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 sql.SQL("UPDATE {} SET {} = {} + %s WHERE member_id = %s and guild_id = %s").format(
@@ -566,10 +824,10 @@ class DbReputationPoints():
                     sql.Identifier(points_type),
                     sql.Identifier(points_type)
                 ),
-                (points_to_add, self.member_id, self.guild_id)
+                (points_to_add, member_id, self.guild_id)
             )
 
-    async def subtract(self, points_type: str, points_to_add: int):
+    async def subtract(self, member_id: int, points_type: str, points_to_add: int):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 sql.SQL("UPDATE {} SET {} = {} - %s WHERE member_id = %s and guild_id = %s").format(
@@ -577,7 +835,17 @@ class DbReputationPoints():
                     sql.Identifier(points_type),
                     sql.Identifier(points_type)
                 ),
-                (points_to_add, self.member_id, self.guild_id)
+                (points_to_add, member_id, self.guild_id)
+            )
+
+    async def set(self, member_id: int, points_type: str, points_value: int):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                sql.SQL("UPDATE {} SET {} = %s WHERE member_id = %s and guild_id = %s").format(
+                    sql.Identifier(self.table),
+                    sql.Identifier(points_type)
+                ),
+                (points_value, member_id, self.guild_id)
             )
 
 

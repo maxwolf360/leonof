@@ -59,6 +59,7 @@ Reputation roles can be associated with reputation levels to grant the designate
 * `/reputation points <member> <points>`
 * `/reputation view me`
 * `/reputation view member <member>`
+* `/reputation view roles`
 * `/reputation view top [top]`
 * `/reputation settings show`
 * `/reputation settings import <json>`
@@ -105,9 +106,9 @@ pip install --force-reinstall . && leonof -v
 
 ## To-do (small tasks)
 
-- [ ] Write classes for different configuration items/database tables so getting/setting them is abstracted from SQL queries (consider an abstract SQL item class?)
+- [x] Write classes for different configuration items/database tables so getting/setting them is abstracted from SQL queries (consider an abstract SQL item class?)
     - [ ] Create cleanup of old welcome_messages records so there aren't multiple for a single user if they don't get removed successfully on leaving a server
-- [ ] Add reaction score feature
+- [x] Add reaction score feature
 - [ ] Make welcome message customizable
 - [ ] Create import settings feature
 - [x] Fix double log messages
@@ -117,17 +118,16 @@ pip install --force-reinstall . && leonof -v
 - [ ] Add rate limiting for gaining points (e.g. only once per minute)
 - [ ] Add randomness to points (e.g. MEE6 gives you between 15-25 points per message by default)
 - [ ] Add points for other behaviors (sending media messages)
-- [ ] Use embeds for messages to look fancier
+- [x] Use embeds for messages to look fancier
 - [ ] Make customizable or at least nice-looking banners for level-ups and levels that grant roles especially
-- [ ] Delete users from points table if their points become 0
+- [x] ~~Delete users from points table if their points become 0~~
 - [x] Reorganize reputation subcommands (probably put a lot under a `set` parent command)
-- [ ] Consider reorganizing classes that abstract database queries to be a class per DB table
+- [x] Consider reorganizing classes that abstract database queries to be a class per DB table
 - [ ] Error out when setting something and a row for the guild doesn't exist
-
-### To-dos (picking back up August 2025)
-
-- [ ] Implement first time reacter messages (only setting exists now)
-- [ ] Implement `/reputation points`
+- [ ] Have all instances of fetch_* functions first try get_* to load from the cache, and fall back to calling the API with fetch_* as necessary
+- [ ] Implement first time reacter messages (only setting exists now) (rethink this and maybe just implement a help command)
+- [ ] Add roles to /reputation view me/member commands
+- [ ] Add top channel(s) to /reputation view top...
 
 ## Larger features/extension to implement
 
