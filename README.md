@@ -84,7 +84,7 @@ source .venv/bin/activate
 pip install .
 ```
 
-Create a configuration file at `~/.config/leonof.toml` and populuate it with the following:
+Create a configuration file at `~/.config/leonof.toml` and populate it with the following:
 
 ```toml
 [bot]
