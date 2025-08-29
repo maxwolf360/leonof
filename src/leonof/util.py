@@ -137,7 +137,6 @@ class LeonofGuildMember():
                 "INSERT INTO guild_members (member_id, guild_id, global_name) VALUES (%s, %s, %s) ON CONFLICT (member_id, guild_id) DO NOTHING",
                 (self.member.id, self.guild.id, self.member.global_name)
             )
-            logger.debug(res)
 
 
 class LeonofExtensionSettings():
