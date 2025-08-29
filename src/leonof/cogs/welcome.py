@@ -3,6 +3,7 @@ import io
 import json
 import psycopg
 
+from datetime import datetime
 from discord.ext import commands
 from leonof.util import LeonofError, LeonofGuildMember, logger
 from psycopg import sql
@@ -27,7 +28,7 @@ class Welcome(commands.Cog):
                 member=member,
                 guild=member.guild
             )
-            leonof_guild_member.async_init()
+            await leonof_guild_member.async_init()
             channel = self.bot.get_channel(settings["channel_id"])
             if not channel:
                 channel = await self.bot.fetch_channel(settings["channel_id"])
@@ -44,8 +45,6 @@ class Welcome(commands.Cog):
                     )
             else:
                 logger.warning(f"Couldn't find welcome channel ID for guild {guild_id}")
-        else:
-            logger.debug(f"Welcome messages are disabled for guild {guild_id}")
 
     @commands.Cog.listener()
     async def on_raw_member_remove(self, payload):
@@ -61,7 +60,7 @@ class Welcome(commands.Cog):
                 member=payload.user,
                 guild=guild
             )
-            leonof_guild_member.async_init()
+            await leonof_guild_member.async_init()
             messages = WelcomeMessages(db=self.bot.db)
             message_record = await messages.read(
                 member_id=payload.user.id,
@@ -168,25 +167,22 @@ class WelcomeMessages():
         logger.debug(f"Creating welcome message {message_id} in guild {guild_id} for member {member_id}")
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                sql.SQL("INSERT INTO {} (welcome_message_id, member_id, guild_id, channel_id) VALUES (%s, %s, %s, %s)").format(
+                sql.SQL("INSERT INTO {} (welcome_message_id, member_id, guild_id, channel_id) VALUES (%s, %s, %s, %s, %s)").format(
                     sql.Identifier(self.table)
                 ),
-                (message_id, member_id, guild_id, channel_id)
+                (message_id, member_id, guild_id, channel_id, datetime.now(tz=timezone.utc))
             )
 
     async def read(self, member_id: int, guild_id: int) -> DictRow | None:
-        logger.debug(f"Reading welcome message for member {member_id} in guild {guild_id}")
+        logger.debug(f"Reading most recent welcome message for member {member_id} in guild {guild_id}")
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                sql.SQL("SELECT * FROM {} WHERE member_id = %s and guild_id = %s").format(
+                sql.SQL("SELECT * FROM {} WHERE member_id = %s and guild_id = %s ORDER BY date DESC LIMIT 1").format(
                     sql.Identifier(self.table)
                 ),
                 (member_id, guild_id)
             )
-            if cur.rowcount != 1:
-                raise LeonofError(f"Found more or fewer than one welcome message")
-            else:
-                return await cur.fetchone()
+            return await cur.fetchone()
 
     async def delete(self, member_id: int, guild_id: int):
         logger.debug(f"Deleting welcome message for member {member_id} in guild {guild_id}")

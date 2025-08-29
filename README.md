@@ -128,6 +128,7 @@ pip install --force-reinstall . && leonof -v
 - [ ] Implement first time reacter messages (only setting exists now) (rethink this and maybe just implement a help command)
 - [ ] Add roles to /reputation view me/member commands
 - [ ] Add top channel(s) to /reputation view top...
+- [ ] Maybe add a refresh command, or just document that roles will be recalculated after any changes by a user running /reputation view me (or another user viewing their rep)
 
 ## Larger features/extension to implement
 

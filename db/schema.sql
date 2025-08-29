@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS welcome_messages
     member_id bigint,
     guild_id bigint,
     channel_id bigint NOT NULL,
+    date timestamptz NOT NULL,
     FOREIGN KEY (member_id, guild_id) REFERENCES guild_members (member_id, guild_id)
 );
 
