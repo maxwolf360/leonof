@@ -67,7 +67,7 @@ class Welcome(commands.Cog):
                 guild_id=guild_id
             )
             if message_record:
-                logger.debug(f"Deleting welcome message {message_record['id']} since member left guild {guild_id}")
+                logger.debug(f"Deleting welcome message {message_record['welcome_message_id']} since member left guild {guild_id}")
                 # Get channel and message, then delete
                 channel = guild.get_channel(message_record["channel_id"])
                 if not channel:
