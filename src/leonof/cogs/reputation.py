@@ -201,7 +201,7 @@ class Reputation(commands.Cog):
                     auto_levels.append(int(sum(100 * (x - 1) + 75 for x in range(1, i+1))))
             elif type == "disgaea":
                 for i in range(1, max_level + 1):
-                    auto_levels.append(int(sum(100 * 0.04 * (x - 1)**3 + 0.8 * (x - 1)**2 + 2 * (x - 1) + 0.5 for x in range(1, i+1))))
+                    auto_levels.append(int(sum(100 + 0.04 * (x - 1)**3 + 0.8 * (x - 1)**2 + 2 * (x - 1) + 0.5 for x in range(1, i+1))))
             elif type == "linear":
                 for i in range(1, max_level + 1):
                     auto_levels.append(int(sum(100 + 20 * (x - 1) for x in range(1, i+1))))
