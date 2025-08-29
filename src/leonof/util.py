@@ -118,7 +118,6 @@ class LeonofGuild():
                 "INSERT INTO guilds (guild_id, name, install_date) VALUES (%s, %s, %s) ON CONFLICT (guild_id) DO NOTHING",
                 (self.guild.id, self.guild.name, datetime.now(tz=timezone.utc))
             )
-            logger.debug(res)
 
 
 class LeonofGuildMember():
