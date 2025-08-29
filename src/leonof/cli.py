@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import discord
 import json
 import psycopg
@@ -31,7 +32,10 @@ async def main(argv: list[str] = sys.argv) -> int:
     # Load config
     config_handler.load(args.config)
     config = config_handler.config
-    logger.debug(f"Got config: {json.dumps(config)}")
+    redacted_config = copy.deepcopy(config)
+    redacted_config["bot"]["db_connection_string"] = "REDACTED"
+    redacted_config["bot"]["token"] = "REDACTED"
+    logger.debug(f"Got config: {json.dumps(redacted_config)}")
 
     # Start
     async with await psycopg.AsyncConnection.connect(

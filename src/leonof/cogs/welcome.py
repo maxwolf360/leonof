@@ -3,7 +3,7 @@ import io
 import json
 import psycopg
 
-from datetime import datetime
+from datetime import datetime, timezone
 from discord.ext import commands
 from leonof.util import LeonofError, LeonofGuildMember, logger
 from psycopg import sql
