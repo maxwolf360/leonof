@@ -626,7 +626,7 @@ class ReputationUser():
         return bisect.bisect(self.settings["levels"], points)
 
     def get_points_for_next_level(self, points):
-        return self.settings["levels"][bisect.bisect(self.settings["levels"], points)]
+        return self.settings["levels"][bisect.bisect(self.settings["levels"], points)] - points
 
     async def recalculate_level(self):
         old_level = self.level
