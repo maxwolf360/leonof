@@ -73,10 +73,13 @@ class Welcome(commands.Cog):
                 if not channel:
                     channel = await guild.fetch_channel(message_record["channel_id"])
                 message = await channel.fetch_message(message_record["welcome_message_id"])
-                await messages.delete(
-                    member_id=payload.user.id,
-                    guild_id=guild_id
-                )
+                if message:
+                    await message.delete(
+                        member_id=payload.user.id,
+                        guild_id=guild_id
+                    )
+                else:
+                    logger.error(f"Couldn't find Discord message {message_record['welcome_message_id']} to delete")
             else:
                 logger.debug(f"Couldn't find welcome message to remove for member {payload.user.id} and guild {guild_id}")
         else:
