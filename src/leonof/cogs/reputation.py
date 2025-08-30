@@ -713,7 +713,7 @@ class ReputationUser():
                     verbose_channel = self.guild.get_channel(self.settings["verbose_messages_channel_id"])
                     if not verbose_channel:
                         verbose_channel = await self.guild.fetch_channel(self.settings["verbose_messages_channel_id"])
-                    await verbose_channel.send(f"🎁 {reacter.display_name} just gave {self.member.global_name} {points} points by reacting to {message.jump_url} with {emoji}!")
+                    await verbose_channel.send(f"🎁 {reacter.display_name} gave {self.member.global_name} {points} points by reacting to {message.jump_url} with {emoji}!")
                 points_row = await self.db_points.read(self.member.id)
                 self.points_received = points_row["points_received"] if points_row else None
                 await self.recalculate_level()
