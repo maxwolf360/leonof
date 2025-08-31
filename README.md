@@ -14,7 +14,7 @@ When the bot is first installed in a guild, all features are disabled. You shoul
 
 ## Commands
 
-All commands other than sync commands are implemented as hybrid commands, which means they can be used as slash commands **or** commands prefixed by the bot prefix (currently `$` is hardcoded as the bot command prefix).
+All commands other than sync commands are implemented as hybrid commands, which means they can be used as slash commands **or** commands prefixed by the bot prefix (currently `$` is hardcoded as the bot command prefix; this may be configurable in the future).
 
 The bot owner can use `$globalsync` or `$localsync` to sync slash commands (`$localsync` doesn't seem to work for some reason).
 
@@ -66,9 +66,16 @@ Reputation roles can be associated with reputation levels to grant the designate
 
 Manual curve type requires you to set the required points for each level manually.
 
-## Testing
+## Running locally
 
-To run an instance of the bot locally, first start the database:
+To run an instance of the bot locally (for testing, etc.), first populate the `.env` file at the root of the repo with a database user and password. For example:
+
+```ini
+POSTGRES_USER=leonof
+POSTGRES_PASSWORD=example-password
+```
+
+Start the database:
 
 ```sh
 docker-compose up
@@ -76,7 +83,7 @@ docker-compose up
 
 This will start a PostgreSQL server with a data directory in `db/data` and initialize the database with the schema from `db/schema.sql`.
 
-Create and activate a virtualenv and run the application:
+Create and activate a Python virtualenv and install the application directly from the repo with `pip`:
 
 ```sh
 python3 -m venv .venv
@@ -84,12 +91,12 @@ source .venv/bin/activate
 pip install .
 ```
 
-Create a configuration file at `~/.config/leonof.toml` and populate it with the following:
+Create a file at `~/.config/leonof.toml` and populate it with the following:
 
 ```toml
 [bot]
 token = "<bot token>"
-db_connection_string = "host=localhost dbname=leonof user=leonof password=<postgres password>"
+db_connection_string = "host=localhost dbname=leonof user=leonof password=example-password"
 ```
 
 Run the bot:
@@ -104,41 +111,89 @@ To reinstall the bot with the latest code and run it:
 pip install --force-reinstall . && leonof -v
 ```
 
-## To-do (small tasks)
+## Production installation
 
-- [x] Write classes for different configuration items/database tables so getting/setting them is abstracted from SQL queries (consider an abstract SQL item class?)
-    - [ ] Create cleanup of old welcome_messages records so there aren't multiple for a single user if they don't get removed successfully on leaving a server
-- [x] Add reaction score feature
-- [ ] Make welcome message customizable
-- [ ] Create import settings feature
-- [x] Fix double log messages
-- [ ] More robust permissions to commands (currently hardcoded requirements for administrator permission in a guild)
-- [x] Allow configuration of points per different reaction emoji
-- [ ] Don't reload all extensions' settings after inserting a new setting in LeonofSettings
-- [ ] Add rate limiting for gaining points (e.g. only once per minute)
-- [ ] Add randomness to points (e.g. MEE6 gives you between 15-25 points per message by default)
-- [ ] Add points for other behaviors (sending media messages)
-- [x] Use embeds for messages to look fancier
-- [ ] Make customizable or at least nice-looking banners for level-ups and levels that grant roles especially
-- [x] ~~Delete users from points table if their points become 0~~
-- [x] Reorganize reputation subcommands (probably put a lot under a `set` parent command)
-- [x] Consider reorganizing classes that abstract database queries to be a class per DB table
-- [ ] Error out when setting something and a row for the guild doesn't exist
-- [ ] Have all instances of fetch_* functions first try get_* to load from the cache, and fall back to calling the API with fetch_* as necessary
-- [ ] Implement first time reacter messages (only setting exists now) (rethink this and maybe just implement a help command)
-- [ ] Add roles to /reputation view me/member commands
-- [ ] Add top channel(s) to /reputation view top...
-- [ ] Maybe add a refresh command, or just document that roles will be recalculated after any changes by a user running /reputation view me (or another user viewing their rep)
+These steps will set up the bot to run as a systemd service and connect to a PostgreSQL database hosted on the same server. This is just one possible way to run the bot, and not necessarily the only or best way to do so. The commands below should work on modern Debian and Ubuntu versions, but can likely be adapted easily to RHEL and derivates as well.
 
-## Larger features/extension to implement
+Install PostgreSQL and Python 3 virtual environment support:
 
-- [ ] [**Moderation**] Pre-banning (banning based on Discord user ID, before a user actually joins a guild)
-- [ ] [**Moderation**] Flexible (maybe regex-based) matching of things that will mute or kick users (make the punishment flexible too)
-- [ ] [**AuditLog**] Audit log of basically all possible events on the server (publish to a designated channel)
-- [ ] [**ReactionRoles**] Role assignment based on reactions to messages
-- [ ] [**LeftOrRight**] Game that shows two images and lets users react with ⬅️ or ➡️
+```sh
+apt install postgresql python3-venv
+```
+
+Create a user to run the bot service:
+
+```sh
+useradd -d /var/lib/leonof -m --system leonof
+```
+
+Connect to the PostgreSQL server:
+
+```sh
+sudo -u postgres psql template1
+```
+
+Set the `postgres` user's password and create a user `leonof` with the appropriate permissions on the `public` schema of the database `leonof` (replace `superuser-password` and `leonof-password` with secure passwords):
+
+```sql
+ALTER USER postgres with encrypted password 'superuser-password';
+CREATE USER leonof WITH SUPERUSER PASSWORD 'leonof-password';
+CREATE DATABASE leonof;
+GRANT ALL PRIVILEGES ON DATABASE leonof to leonof;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO leonof;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO leonof;
+```
+
+Quit `psql` with `\q` and switch to the `leonof` user:
+
+```sh
+su - leonof -s /bin/bash
+```
+
+Create a virtual environment, activate it, and install Leonof directly from the repo:
+
+```sh
+cd ~
+python3 -m venv .venv
+source .venv/bin/activate
+pip3 install git+https://codeberg.org/maxwolf360/leonof.git
+```
+
+You may also clone the repo with `git` and run `pip3 install .` from the root of the repo to install.
+
+Download `db/schema.sql` from the repo and use it to create the needed database tables:
+
+```
+psql -f db/schema.sql -U postgres -d leonof -h 127.0.0.1
+```
+
+Now you're ready to create the systemd service and start it! Populate the file `/etc/systemd/system/leonof.service` with the following:
+
+```ini
+[Unit]
+Description=leonof
+After=syslog.target network.target
+
+[Service]
+Type=simple
+User=leonof
+WorkingDirectory=/var/lib/leonof
+ExecStart=/var/lib/leonof/.venv/bin/leonof -v
+Restart=on-abort
+RestartSec=30s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Reload systemd daemons and start the service. You can watch the service logs with `journalctl -fu leonof`.
+
+```sh
+systemctl daemon-reload
+systemctl start leonof
+```
 
 ## General coding practices
 
-* Avoid discord.* types in classes that represent database tables (e.g. WelcomeMessages)
-* Never write SQL inside of cogs, always create classes to wrap a database table
+* Avoid `discord.*` types in classes that represent database tables (for example, `WelcomeMessages`)
+* Never write SQL inside of cogs, always create classes to wrap CRUD operations on database tables
