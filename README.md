@@ -54,8 +54,8 @@ Reputation roles can be associated with reputation levels to grant the designate
 * `/reputation reaction add 👍 [points]`
 * `/reputation reaction remove 👍`
 * `/reputation reaction set 👍 <points>`
-* `/reputation reaction channels add <channel>`
-* `/reputation reaction channels remove <channel>`
+* `/reputation reaction_channels add <channel>`
+* `/reputation reaction_channels remove <channel>`
 * `/reputation points <member> <points>`
 * `/reputation view me`
 * `/reputation view member <member>`
@@ -65,6 +65,16 @@ Reputation roles can be associated with reputation levels to grant the designate
 * `/reputation settings import <json>`
 
 Manual curve type requires you to set the required points for each level manually.
+
+### Games
+
+* `/games enabled <bool>`
+* `/games set lor_default_duration`
+* `/games lor_channels add`
+* `/games lor_channels remove`
+* `/games lor start <left name> <left attachment> <left name> <left attachment> [<duration>]`
+* `/games lor stop <message ID>`
+* `/games lor top`
 
 ## Running locally
 

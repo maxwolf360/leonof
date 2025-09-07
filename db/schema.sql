@@ -75,3 +75,32 @@ CREATE TABLE IF NOT EXISTS reputation_reaction_history
     date timestamptz NOT NULL,
     FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
 );
+
+CREATE TABLE IF NOT EXISTS games_settings
+(
+    guild_id bigint PRIMARY KEY,
+    enabled boolean DEFAULT false,
+    lor_channels jsonb DEFAULT '[]'::jsonb NOT NULL,
+    lor_default_duration INTERVAL DEFAULT '1 day' NOT NULL,
+    FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
+);
+
+CREATE TABLE IF NOT EXISTS games_competitors
+(
+    competitor_id bigserial PRIMARY KEY,
+    competitor_name text NOT NULL,
+    competitor_avatar_filename text NOT NULL,
+    guild_id bigint NOT NULL,
+    FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
+);
+
+CREATE TABLE IF NOT EXISTS games_lor_matchups
+(
+    matchup_id bigserial PRIMARY KEY,
+    member_id bigint NOT NULL,
+    first_competitor_id bigint NOT NULL,
+    second_competitor_id bigint NOT NULL,
+    result boolean,  -- 0 for first competitor, 1 for second competitor, null for no winner
+    date timestamptz NOT NULL,
+    
+);

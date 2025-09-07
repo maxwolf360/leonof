@@ -14,7 +14,7 @@ class LeonofBot(commands.Bot):
         config: dict,
         **kwargs
     ):
-        logger.debug("Instantiating new Leonof Bot 🔴")
+        logger.debug("Instantiating new Leonof Bot 🫸🔴🫷")
         super().__init__(*args, **kwargs)
         self.db = db
         self.initial_extensions = initial_extensions

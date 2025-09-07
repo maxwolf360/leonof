@@ -636,9 +636,32 @@ class ReputationUser():
             if not announcements_channel:
                 announcements_channel = await self.guild.fetch_channel(self.settings["announcements_channel_id"])
             if self.level > old_level:
-                await announcements_channel.send(f"🎉 {self.member.mention}’s level went from {old_level} → {self.level}!")
+                embed_title = f"🎉 Level Up"
+                embed_description = f"{self.member.mention} gained a level!"
             else:
-                await announcements_channel.send(f"📉 {self.member.mention}’s level went from {old_level} → {self.level}.")
+                embed_title = f"📉 Level Lost"
+                embed_description = f"{self.member.mention} lost a level."
+            embed = discord.Embed(
+                title=embed_title,
+                description=embed_description,
+                color=discord.Color.blurple()
+            )
+            if self.member.avatar:
+                embed.set_thumbnail(url=self.member.avatar.url)
+            embed.add_field(
+                name="Old Level",
+                value=old_level
+            )
+            embed.add_field(
+                name="New Level",
+                value=self.level
+            )
+            embed.add_field(
+                name="Points until next level",
+                value=self.get_points_for_next_level(self.points_received)
+            )
+            await announcements_channel.send(embed=embed)
+            
 
     async def recalculate_roles(self):
         # Set roles
@@ -648,10 +671,14 @@ class ReputationUser():
             if self.level >= level
         ]
 
+        announce_lesser_role_removal = True
         # If role stacking isn't enabled only include the highest level's role
         if not self.settings["stack"] and len(roles_from_level) > 1:
             sorted_roles_from_level = sorted(roles_from_level, key=itemgetter("level"))
             roles_from_level = [sorted_roles_from_level[-1]]
+            # Don't send announcements about role removal if roles are lost as a result of
+            # stacking being disabled
+            announce_lesser_role_removal = False
 
         current_role_ids = [str(role.id) for role in self.member.roles]
 
@@ -666,7 +693,24 @@ class ReputationUser():
                     announcements_channel = self.guild.get_channel(self.settings["announcements_channel_id"])
                     if not announcements_channel:
                         announcements_channel = await self.guild.fetch_channel(self.settings["announcements_channel_id"])
-                    await announcements_channel.send(f"🏅 {self.member.mention} gained the role {role_to_add.mention}!")
+                    embed_title = "🏅 Role Earned"
+                    embed_description = f"{self.member.mention} earned a new role!"
+                    embed = discord.Embed(
+                        title=embed_title,
+                        description=embed_description,
+                        color=discord.Color.blurple()
+                    )
+                    if self.member.avatar:
+                        embed.set_thumbnail(url=self.member.avatar.url)
+                    embed.add_field(
+                        name="Level",
+                        value=self.level
+                    )
+                    embed.add_field(
+                        name="Role",
+                        value=role_to_add.mention
+                    )
+                    await announcements_channel.send(embed=embed)
 
         # Remove roles if needed
         for role_id in current_role_ids:
@@ -677,11 +721,28 @@ class ReputationUser():
                 if not role_to_remove:
                     role_to_remove = await self.guild.fetch_role(int(role_id))
                 await self.member.remove_roles(role_to_remove)
-                if self.settings["announcements"]:
+                if self.settings["announcements"] and announce_lesser_role_removal:
                     announcements_channel = self.guild.get_channel(self.settings["announcements_channel_id"])
                     if not announcements_channel:
                         announcements_channel = await self.guild.fetch_channel(self.settings["announcements_channel_id"])
-                    await announcements_channel.send(f"❌ {self.member.mention} lost the role {role_to_remove.mention}.")
+                    embed_title = "❌ Role Lost"
+                    embed_description = f"{self.member.mention} lost a role."
+                    embed = discord.Embed(
+                        title=embed_title,
+                        description=embed_description,
+                        color=discord.Color.blurple()
+                    )
+                    if self.member.avatar:
+                        embed.set_thumbnail(url=self.member.avatar.url)
+                    embed.add_field(
+                        name="Level",
+                        value=self.level
+                    )
+                    embed.add_field(
+                        name="Role",
+                        value=role_to_remove.mention
+                    )
+                    await announcements_channel.send(embed=embed)
 
     async def set_points(self, points: int):
         if self.db_points:
@@ -690,7 +751,14 @@ class ReputationUser():
                 verbose_channel = self.guild.get_channel(self.settings["verbose_messages_channel_id"])
                 if not verbose_channel:
                     verbose_channel = await self.guild.fetch_channel(self.settings["verbose_messages_channel_id"])
-                await verbose_channel.send(f"💻 An admin just set {self.member.mention}’s total points to {points}.")
+                embed_description = f"💻 An admin just set {self.member.mention}’s total points to {points}."
+                embed = discord.Embed(
+                    description=embed_description,
+                    color=discord.Color.blurple()
+                )
+                if self.member.avatar:
+                    embed.set_thumbnail(url=self.member.avatar.url)
+                await verbose_channel.send(embed=embed)
                 points_row = await self.db_points.read(self.member.id)
                 self.points_received = points_row["points_received"] if points_row else None
                 await self.recalculate_level()
@@ -709,15 +777,32 @@ class ReputationUser():
                     emoji,
                     points
                 )
-                if self.settings["verbose_messages"]:
-                    verbose_channel = self.guild.get_channel(self.settings["verbose_messages_channel_id"])
-                    if not verbose_channel:
-                        verbose_channel = await self.guild.fetch_channel(self.settings["verbose_messages_channel_id"])
-                    await verbose_channel.send(f"🎁 {reacter.display_name} gave {self.member.global_name} {points} points by reacting to {message.jump_url} with {emoji}!")
                 points_row = await self.db_points.read(self.member.id)
                 self.points_received = points_row["points_received"] if points_row else None
                 await self.recalculate_level()
                 await self.recalculate_roles()
+                if self.settings["verbose_messages"]:
+                    verbose_channel = self.guild.get_channel(self.settings["verbose_messages_channel_id"])
+                    if not verbose_channel:
+                        verbose_channel = await self.guild.fetch_channel(self.settings["verbose_messages_channel_id"])
+                    embed = discord.Embed(
+                        description=f"{reacter.mention} gave reputation points to {self.member.mention}!",
+                        color=discord.Color.blurple()
+                    )
+                    embed.add_field(
+                        name="Reaction",
+                        value=emoji
+                    )
+                    embed.add_field(
+                        name="Points",
+                        value=points
+                    )
+                    embed.add_field(
+                        name="Message",
+                        value=message.jump_url
+                    )
+                    embed.set_footer(text=f"{self.get_points_for_next_level(self.points_received)} points until next level.")
+                    await verbose_channel.send(embed=embed)
             else:
                 logger.error("Error finding DbReputationPoints object")
 
@@ -738,6 +823,8 @@ class ReputationUser():
                         "points_received",
                         history["points"]
                     )
+                    points_row = await self.db_points.read(self.member.id)
+                    self.points_received = points_row["points_received"] if points_row else None
                     await self.db_reaction_history.delete(
                         self.member.id,
                         reacter.id,
@@ -745,13 +832,30 @@ class ReputationUser():
                         self.guild.id,
                         emoji
                     )
+                    await self.recalculate_level()
+                    await self.recalculate_roles()
                     if self.settings["verbose_messages"]:
                         verbose_channel = self.guild.get_channel(self.settings["verbose_messages_channel_id"])
                         if not verbose_channel:
                             verbose_channel = await self.guild.fetch_channel(self.settings["verbose_messages_channel_id"])
-                        await verbose_channel.send(f"🙅 {reacter.display_name} just took away {history['points']} points from {self.member.mention} by removing {emoji} from {message.jump_url}!")
-                    await self.recalculate_level()
-                    await self.recalculate_roles()
+                        embed = discord.Embed(
+                            description=f"{reacter.mention} took away reputation points from {self.member.mention}.",
+                            color=discord.Color.blurple()
+                        )
+                        embed.add_field(
+                            name="Removed",
+                            value=emoji
+                        )
+                        embed.add_field(
+                            name="Points",
+                            value=f"-{history['points']}"
+                        )
+                        embed.add_field(
+                            name="Message",
+                            value=message.jump_url
+                        )
+                        embed.set_footer(text=f"{self.get_points_for_next_level(self.points_received)} points until next level.")
+                        await verbose_channel.send(embed=embed)
             else:
                 logger.error("Error finding DbReputationPoints object")
 
