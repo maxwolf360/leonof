@@ -5,7 +5,7 @@ import psycopg
 
 from datetime import datetime, timezone
 from discord.ext import commands
-from leonof.util import LeonofError, LeonofGuildMember, logger
+from leonof.util import LeonofGuildMember, logger
 from psycopg import sql
 from psycopg.rows import DictRow, dict_row
 

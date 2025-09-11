@@ -80,12 +80,17 @@ class ConfigHandler:
                         "name": "reputation",
                         "cog": "leonof.cogs.reputation",
                         "settings_table": "reputation_settings"
+                    },
+                    {
+                        "name": "catalog",
+                        "cog": "leonof.cogs.catalog",
+                        "settings_table": "catalog_settings"
+                    },
+                    {
+                        "name": "games",
+                        "cog": "leonof.cogs.games",
+                        "settings_table": "games_settings"
                     }
-                    # {
-                    #     "name": "games",
-                    #     "cog": "leonof.cogs.games",
-                    #     "settings_table": "games_settings"
-                    # }
                 ]
             },
         }
@@ -202,3 +207,10 @@ class LeonofExtensionSettings():
 
 class LeonofError(Exception):
     pass
+
+def make_ordinal(number: int):
+    if 11 <= (number % 100) <= 13:
+        suffix = "th"
+    else:
+        suffix = ["th", "st", "nd", "rd", "th"][min(number % 10, 4)]
+    return f"{number}{suffix}"

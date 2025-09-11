@@ -2,7 +2,8 @@ import discord
 import psycopg
 
 from discord.ext import commands
-from leonof.util import logger, LeonofExtensionSettings, LeonofGuild
+from leonof.util import logger, LeonofError, LeonofExtensionSettings, LeonofGuild
+from pathlib import Path
 
 
 class LeonofBot(commands.Bot):
@@ -14,7 +15,7 @@ class LeonofBot(commands.Bot):
         config: dict,
         **kwargs
     ):
-        logger.debug("Instantiating new Leonof Bot 🫸🔴🫷")
+        logger.info("Instantiating new Leonof Bot 🫸🔴🫷")
         super().__init__(*args, **kwargs)
         self.db = db
         self.initial_extensions = initial_extensions

@@ -1,5 +1,4 @@
 from discord.ext import commands
-from leonof.util import logger
 
 
 class Ping(commands.Cog):

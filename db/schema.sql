@@ -76,31 +76,58 @@ CREATE TABLE IF NOT EXISTS reputation_reaction_history
     FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
 );
 
+CREATE TABLE IF NOT EXISTS catalog_settings
+(
+    guild_id bigint PRIMARY KEY,
+    enabled boolean DEFAULT false,
+    FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
+);
+
+CREATE TABLE IF NOT EXISTS catalog
+(
+    profile_id bigserial PRIMARY KEY,
+    guild_id bigint,
+    name text NOT NULL,
+    dob date,
+    birthplace text,
+    socials jsonb DEFAULT '{}'::jsonb NOT NULL,
+    avatar_url text NOT NULL,
+    UNIQUE (guild_id, name),
+    FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
+);
+
 CREATE TABLE IF NOT EXISTS games_settings
 (
     guild_id bigint PRIMARY KEY,
     enabled boolean DEFAULT false,
+    catalog_integration boolean DEFAULT true,
     lor_channels jsonb DEFAULT '[]'::jsonb NOT NULL,
     lor_default_duration INTERVAL DEFAULT '1 day' NOT NULL,
+    lor_record_results boolean DEFAULT false,
+    lor_ping_role bigint,
     FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
 );
 
-CREATE TABLE IF NOT EXISTS games_competitors
+CREATE TABLE IF NOT EXISTS games_lor_records
 (
-    competitor_id bigserial PRIMARY KEY,
-    competitor_name text NOT NULL,
-    competitor_avatar_filename text NOT NULL,
+    game_id bigserial PRIMARY KEY,
     guild_id bigint NOT NULL,
-    FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
+    member_id bigint NOT NULL,
+    channel_id bigint NOT NULL,
+    left_id bigint NOT NULL,
+    right_id bigint NOT NULL,
+    winner boolean,  -- 0 for left competitor, 1 for right competitor, null for no winner
+    date timestamptz NOT NULL,
+    FOREIGN KEY (guild_id) REFERENCES guilds (guild_id),
+    FOREIGN KEY (left_id) REFERENCES catalog (profile_id) ON DELETE SET NULL,
+    FOREIGN KEY (right_id) REFERENCES catalog (profile_id) ON DELETE SET NULL
 );
 
-CREATE TABLE IF NOT EXISTS games_lor_matchups
+CREATE TABLE IF NOT EXISTS games_lor_standings
 (
-    matchup_id bigserial PRIMARY KEY,
-    member_id bigint NOT NULL,
-    first_competitor_id bigint NOT NULL,
-    second_competitor_id bigint NOT NULL,
-    result boolean,  -- 0 for first competitor, 1 for second competitor, null for no winner
-    date timestamptz NOT NULL,
-    
+    profile_id bigint PRIMARY KEY,
+    wins int DEFAULT 0 NOT NULL,
+    losses int DEFAULT 0 NOT NULL,
+    draws int DEFAULT 0 NOT NULL,
+    FOREIGN KEY (profile_id) REFERENCES catalog (profile_id) ON DELETE CASCADE
 );

@@ -66,16 +66,6 @@ Reputation roles can be associated with reputation levels to grant the designate
 
 Manual curve type requires you to set the required points for each level manually.
 
-### Games
-
-* `/games enabled <bool>`
-* `/games set lor_default_duration`
-* `/games lor_channels add`
-* `/games lor_channels remove`
-* `/games lor start <left name> <left attachment> <left name> <left attachment> [<duration>]`
-* `/games lor stop <message ID>`
-* `/games lor top`
-
 ## Running locally
 
 To run an instance of the bot locally (for testing, etc.), first populate the `.env` file at the root of the repo with a database user and password. For example:

@@ -1,7 +1,4 @@
-import json
-
 from discord.ext import commands
-from leonof.util import logger
 
 
 class Admin(commands.Cog):
