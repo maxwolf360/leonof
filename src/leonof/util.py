@@ -80,16 +80,6 @@ class ConfigHandler:
                         "name": "reputation",
                         "cog": "leonof.cogs.reputation",
                         "settings_table": "reputation_settings"
-                    },
-                    {
-                        "name": "catalog",
-                        "cog": "leonof.cogs.catalog",
-                        "settings_table": "catalog_settings"
-                    },
-                    {
-                        "name": "games",
-                        "cog": "leonof.cogs.games",
-                        "settings_table": "games_settings"
                     }
                 ]
             },
