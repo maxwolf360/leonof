@@ -535,6 +535,26 @@ class Reputation(commands.Cog):
         )
         await ctx.send(embed=embed)
 
+    @reputation_view.command(name="levels")
+    async def reputation_view_levels(self, ctx):
+        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
+        settings = ext_settings.settings
+        embed = discord.Embed(
+            title=f"Reputation Levels",
+            description="These are the number of points required to reach each level.",
+            color=discord.Color.blurple()
+        )
+        if ctx.guild.icon:
+            embed.set_thumbnail(url=ctx.guild.icon.url)
+        # Only show 25 levels
+        field_values = [f"{i + 1} - {v} Points" for i, v in enumerate(settings["levels"][:25])]
+        embed.add_field(
+            name="Levels",
+            value="\n".join(field_values),
+            inline=False
+        )
+        await ctx.send(embed=embed)
+
     @reputation_view.command(name="top")
     async def reputation_view_top(self, ctx, top: int = 10):
         ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
