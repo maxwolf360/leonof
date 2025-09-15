@@ -196,7 +196,7 @@ class ReactionRoles(commands.Cog):
             logger.debug(f"Creating new reaction roles group {name} in guild {ctx.guild.id}")
             await db_role_groups.create(
                 name=name,
-                group_type=group_type,
+                group_type=group_type.value,
                 remove_on_unreact=remove_on_unreact,
                 message_id=message.id,
                 channel_id=message.channel.id
