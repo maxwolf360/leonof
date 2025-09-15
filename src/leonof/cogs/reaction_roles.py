@@ -59,9 +59,13 @@ class ReactionRoles(commands.Cog):
                 if len(common_roles) > group["max_roles"]:
                     # Don't remove the role that was just added
                     common_roles.remove(role_to_add)
-                    reacts_to_remove = []
+                    reacts_to_remove = [] # This needs to be implemented next!!!
                 await member.add_roles(role_to_add)
-                await member.remove_roles(list(common_roles))
+                for role_id in common_roles:
+                    role_to_remove = guild.get_role(role_id)
+                    if not role_to_remove:
+                        role_to_remove = await guild.fetch_role(role_id)
+                    await member.remove_roles(role_to_remove)
                 # Remove the reaction for the role too
 
     @commands.Cog.listener()
