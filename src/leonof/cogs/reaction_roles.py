@@ -46,30 +46,37 @@ class ReactionRoles(commands.Cog):
                     f"Adding role {role_to_add.id} to user {member.id} in "
                     f"guild {guild.id}"
                 )
-                # Check for roles to remove
-                managed_roles = set(group["reactions"].values())
-                managed_member_roles = set([
-                    role.id for role in member.roles
-                    if role.id in managed_roles
-                ])
-                common_roles = set.intersection(
-                    managed_roles,
-                    managed_member_roles
-                )
-                if len(common_roles) > group["max_roles"]:
-                    # Don't remove the role that was just added
-                    common_roles.remove(role_to_add)
-                    bot_emoji_list = await self.bot.fetch_application_emojis()
-                    emoji_to_remove = discord.utils.get(bot_emoji_list, name="🟢")
-                    logger.debug(emoji_to_remove)
-                    reacts_to_remove = [] # This needs to be implemented next!!!
                 await member.add_roles(role_to_add)
-                for role_id in common_roles:
-                    role_to_remove = guild.get_role(role_id)
-                    if not role_to_remove:
-                        role_to_remove = await guild.fetch_role(role_id)
-                    await member.remove_roles(role_to_remove)
-                # Remove the reaction for the role too
+                # Check for roles to remove
+                if group["group_type"] == "single":
+                    # Get roles managed by this group
+                    managed_role_ids = set(group["reactions"].values())
+                    # Get new member roles that are managed by this group
+                    updated_member = guild.get_member(member.id)
+                    if not updated_member:
+                        updated_member = await guild.fetch_member(member.id)
+                    member_roles_to_remove = set([
+                        role for role in updated_member.roles
+                        if role.id in managed_role_ids
+                        and role.id != role_to_add.id
+                    ])
+                    for role in member_roles_to_remove:
+                        await member.remove_roles(role)
+                    # Remove the reaction for the role too
+                    reactions_to_remove = [
+                        emoji for emoji, role_id
+                        in group["reactions"].items()
+                        if role_id in [
+                            role.id for role
+                            in member_roles_to_remove
+                        ]
+                    ]
+                    channel = self.bot.get_channel(group["channel_id"])
+                    if not channel:
+                        channel = await self.bot.fetch_channel(group["channel_id"])
+                    message = await channel.fetch_message(group["message_id"])
+                    for emoji in reactions_to_remove:
+                        await message.remove_reaction(emoji, member)
 
     @commands.Cog.listener()
     async def on_raw_reaction_remove(self, payload):
@@ -91,7 +98,7 @@ class ReactionRoles(commands.Cog):
                 # Get member
                 member = guild.get_member(payload.user_id)
                 if not member:
-                    member = await guild.fetch_member(payload.message_author_id)
+                    member = await guild.fetch_member(payload.user_id)
                 # Get role
                 role_id = group['reactions'][payload.emoji.name]
                 role_to_remove = guild.get_role(role_id)
@@ -166,12 +173,18 @@ class ReactionRoles(commands.Cog):
 
     @commands.has_guild_permissions(administrator=True)
     @reaction_roles_group.command(name="add")
+    @discord.app_commands.choices(
+        group_type=[
+            discord.app_commands.Choice(name="Single", value="single"),
+            discord.app_commands.Choice(name="Multi", value="multi")
+        ]
+    )
     async def reaction_roles_group_add(
         self,
         ctx,
         name: str,
         message: discord.Message,
-        max_roles: int | None = None,
+        group_type: discord.app_commands.Choice[str],
         remove_on_unreact: bool = True
     ):
         db_role_groups = DbReactionRolesGroups(db=self.bot.db, guild_id=ctx.guild.id)
@@ -183,7 +196,7 @@ class ReactionRoles(commands.Cog):
             logger.debug(f"Creating new reaction roles group {name} in guild {ctx.guild.id}")
             await db_role_groups.create(
                 name=name,
-                max_roles=max_roles,
+                group_type=group_type,
                 remove_on_unreact=remove_on_unreact,
                 message_id=message.id,
                 channel_id=message.channel.id

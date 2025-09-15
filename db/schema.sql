@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS reaction_roles_groups
 (
     group_id bigserial PRIMARY KEY,
     group_name text NOT NULL,
-    max_roles smallint,
+    group_type text NOT NULL,
     remove_on_unreact boolean DEFAULT true,
     reactions jsonb DEFAULT '{}'::jsonb NOT NULL,
     message_id bigint NOT NULL,

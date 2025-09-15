@@ -123,13 +123,13 @@ class DbReactionRolesGroups():
 
     # Create
 
-    async def create(self, name, max_roles, remove_on_unreact, message_id, channel_id):
+    async def create(self, name, group_type, remove_on_unreact, message_id, channel_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                sql.SQL("INSERT INTO {} (group_name, max_roles, remove_on_unreact, message_id, channel_id, guild_id) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (group_name, guild_id) DO NOTHING").format(
+                sql.SQL("INSERT INTO {} (group_name, group_type, remove_on_unreact, message_id, channel_id, guild_id) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (group_name, guild_id) DO NOTHING").format(
                     sql.Identifier(self.table)
                 ),
-                (name, max_roles, remove_on_unreact, message_id, channel_id, self.guild_id)
+                (name, group_type, remove_on_unreact, message_id, channel_id, self.guild_id)
             )
 
     # Read
