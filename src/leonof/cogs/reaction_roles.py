@@ -56,7 +56,7 @@ class ReactionRoles(commands.Cog):
                     managed_roles,
                     managed_member_roles
                 )
-                if len(common_roles) > settings["max_roles"]:
+                if len(common_roles) > group["max_roles"]:
                     # Don't remove the role that was just added
                     common_roles.remove(role_to_add)
                     reacts_to_remove = []
@@ -75,6 +75,7 @@ class ReactionRoles(commands.Cog):
                 settings["enabled"]
                 and group
                 and payload.emoji.name in group["reactions"]
+                and group["remove_on_unreact"]
             ):
                 # Get guild
                 guild = self.bot.get_guild(guild_id)
