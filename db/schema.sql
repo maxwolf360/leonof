@@ -75,3 +75,24 @@ CREATE TABLE IF NOT EXISTS reputation_reaction_history
     date timestamptz NOT NULL,
     FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
 );
+
+CREATE TABLE IF NOT EXISTS reaction_roles_settings
+(
+    guild_id bigint PRIMARY KEY,
+    enabled boolean DEFAULT false,
+    FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
+);
+
+CREATE TABLE IF NOT EXISTS reaction_roles_groups
+(
+    group_id bigserial PRIMARY KEY,
+    group_name text NOT NULL,
+    max_roles smallint,
+    remove_on_unreact boolean DEFAULT true,
+    reactions jsonb DEFAULT '{}'::jsonb NOT NULL,
+    message_id bigint NOT NULL,
+    channel_id bigint NOT NULL,
+    guild_id bigint NOT NULL,
+    UNIQUE (guild_id, group_name),
+    FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
+);

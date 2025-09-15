@@ -114,3 +114,64 @@ class DbReputationReactionHistory():
                 ),
                 (author_id, reacter_id, message_id, guild_id, emoji)
             )
+
+class DbReactionRolesGroups():
+    def __init__(self, db: psycopg.AsyncConnection, guild_id: int):
+        self.db = db
+        self.table = "reaction_roles_groups"
+        self.guild_id = guild_id
+
+    # Create
+
+    async def create(self, name, max_roles, remove_on_unreact, message_id, channel_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                sql.SQL("INSERT INTO {} (group_name, max_roles, remove_on_unreact, message_id, channel_id, guild_id) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (group_name, guild_id) DO NOTHING").format(
+                    sql.Identifier(self.table)
+                ),
+                (name, max_roles, remove_on_unreact, message_id, channel_id, self.guild_id)
+            )
+
+    # Read
+
+    async def read(self, name) -> DictRow | None:
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                sql.SQL("SELECT * FROM {} WHERE group_name = %s and guild_id = %s").format(
+                    sql.Identifier(self.table)
+                ),
+                (name, self.guild_id)
+            )
+            return await cur.fetchone()
+
+    async def read_by_message_id(self, message_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                sql.SQL("SELECT * FROM {} WHERE message_id = %s AND guild_id = %s").format(
+                    sql.Identifier(self.table)
+                ),
+                (message_id, self.guild_id)
+            )
+            return await cur.fetchone()
+
+    # Update
+
+    async def set_reactions(self, name, reactions: dict[str, int]):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                sql.SQL( "UPDATE {} SET reactions = %s WHERE group_name = %s and guild_id = %s").format(
+                    sql.Identifier(self.table)
+                ),
+                (Jsonb(reactions), name, self.guild_id)
+            )
+
+    # Delete
+
+    async def remove(self, name):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                sql.SQL("DELETE FROM {} WHERE group_name = %s and guild_id = %s").format(
+                    sql.Identifier(self.table)
+                ),
+                (name, self.guild_id)
+            )

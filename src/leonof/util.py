@@ -80,6 +80,11 @@ class ConfigHandler:
                         "name": "reputation",
                         "cog": "leonof.cogs.reputation",
                         "settings_table": "reputation_settings"
+                    },
+                    {
+                        "name": "reaction_roles",
+                        "cog": "leonof.cogs.reaction_roles",
+                        "settings_table": "reaction_roles_settings"
                     }
                 ]
             },

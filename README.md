@@ -66,6 +66,12 @@ Reputation roles can be associated with reputation levels to grant the designate
 
 Manual curve type requires you to set the required points for each level manually.
 
+### Reaction roles
+
+Reaction roles work by adding reaction groups to messages. A reaction group is a set of emoji (which must not overlap with the emoji of any other reaction group on the same message) and associated settings. Settings are to remove a role on reaction removal, the maximum number of reactions per reaction group for a single user (if this is unset, allow any number), and each emoji's role to assign.
+
+
+
 ## Running locally
 
 To run an instance of the bot locally (for testing, etc.), first populate the `.env` file at the root of the repo with a database user and password. For example:
