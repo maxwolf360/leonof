@@ -59,6 +59,9 @@ class ReactionRoles(commands.Cog):
                 if len(common_roles) > group["max_roles"]:
                     # Don't remove the role that was just added
                     common_roles.remove(role_to_add)
+                    bot_emoji_list = await self.bot.fetch_application_emojis()
+                    emoji_to_remove = discord.utils.get(bot_emoji_list, name="🟢")
+                    logger.debug(emoji_to_remove)
                     reacts_to_remove = [] # This needs to be implemented next!!!
                 await member.add_roles(role_to_add)
                 for role_id in common_roles:
