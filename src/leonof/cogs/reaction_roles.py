@@ -137,7 +137,7 @@ class ReactionRoles(commands.Cog):
         if not ctx.invoked_subcommand:
             await ctx.send("Invalid subcommand!", ephemeral=True)
 
-    # /reaction_roles embed add
+    # /reaction_roles embed add/edit
 
     @reaction_roles.group(name="embed")
     async def reaction_roles_embed(self, ctx):
@@ -163,6 +163,26 @@ class ReactionRoles(commands.Cog):
             embed.set_thumbnail(url=ctx.guild.icon.url)
         await channel.send(embed=embed)
         await ctx.send(f"Sent embed to use for reaction roles in {channel.mention}.", ephemeral=True)
+
+    @commands.has_guild_permissions(administrator=True)
+    @reaction_roles_embed.command(name="edit")
+    async def reaction_roles_embed_edit(
+        self,
+        ctx,
+        message: discord.Message,
+        title: str,
+        source_message: discord.Message,
+        show_icon: bool = False
+    ):
+        embed = discord.Embed(
+            title=title,
+            description=source_message.content,
+            color=discord.Color.blurple()
+        )
+        if ctx.guild.icon and show_icon:
+            embed.set_thumbnail(url=ctx.guild.icon.url)
+        await message.edit(embed=embed)
+        await ctx.send(f"Edited embed {message.jump_url}.", ephemeral=True)
 
     # /reaction_roles group add|remove
 

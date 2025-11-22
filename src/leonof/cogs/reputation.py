@@ -568,10 +568,13 @@ class Reputation(commands.Cog):
                 top_requested = top_25[:top]
                 top_members = []
                 for record in top_requested:
-                    member = ctx.guild.get_member(record["member_id"])
-                    if not member:
-                        member = await ctx.guild.fetch_member(record["member_id"])
-                    top_members.append({"member": member, "points": record["points_received"]})
+                    try:
+                        member = ctx.guild.get_member(record["member_id"])
+                        if not member:
+                            member = await ctx.guild.fetch_member(record["member_id"])
+                        top_members.append({"member": member, "points": record["points_received"]})
+                    except discord.NotFound:
+                        top_members.append({"member": None, "points": record["points_received"]})
 
                 top_embed = discord.Embed(
                     title=f"Top {len(top_members)} reputation earners in {ctx.guild.name}",
@@ -584,7 +587,11 @@ class Reputation(commands.Cog):
                 embed_values = []
                 for i, top_member in enumerate(top_members):
                     level = bisect.bisect(levels, top_member["points"])
-                    embed_values.append(f"{i + 1}. {top_member['member'].mention} - {top_member['points']} points (Level {level})")
+                    if member:
+                        mention = top_member['member'].mention
+                    else:
+                        mention = "Unknown member"
+                    embed_values.append(f"{i + 1}. {mention} - {top_member['points']} points (Level {level})")
                 top_embed.add_field(
                     name=f"Standings",
                     value="\n".join(embed_values),
