@@ -587,7 +587,7 @@ class Reputation(commands.Cog):
                 embed_values = []
                 for i, top_member in enumerate(top_members):
                     level = bisect.bisect(levels, top_member["points"])
-                    if member:
+                    if top_member['member']:
                         mention = top_member['member'].mention
                     else:
                         mention = "Unknown member"
