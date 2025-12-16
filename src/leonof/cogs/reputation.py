@@ -37,25 +37,29 @@ class Reputation(commands.Cog):
                     if not channel:
                         channel = await self.bot.fetch_channel(payload.channel_id)
                     message = await channel.fetch_message(payload.message_id)
-                    # Get author member object
-                    guild = self.bot.get_guild(guild_id)
-                    if not guild:
-                        guild = await self.bot.fetch_guild(guild_id)
-                    author_member = guild.get_member(payload.message_author_id)
-                    if not author_member:
-                        author_member = await guild.fetch_member(payload.message_author_id)
-                    # Make sure we have a guild member record for the author
-                    leonof_guild_member = LeonofGuildMember(
-                        db=self.bot.db,
-                        member=author_member,
-                        guild=guild
-                    )
-                    await leonof_guild_member.async_init()
-                    # Create object to manage author reputation
-                    author = ReputationUser(self.bot.db, settings, author_member, guild)
-                    await author.async_init()
-                    # Award points to author
-                    await author.receive_reaction(message=message, emoji=payload.emoji.name, reacter=payload.member)
+                    # Check if message has attachments
+                    if message.attachments:
+                        # Get author member object
+                        guild = self.bot.get_guild(guild_id)
+                        if not guild:
+                            guild = await self.bot.fetch_guild(guild_id)
+                        author_member = guild.get_member(payload.message_author_id)
+                        if not author_member:
+                            author_member = await guild.fetch_member(payload.message_author_id)
+                        # Make sure we have a guild member record for the author
+                        leonof_guild_member = LeonofGuildMember(
+                            db=self.bot.db,
+                            member=author_member,
+                            guild=guild
+                        )
+                        await leonof_guild_member.async_init()
+                        # Create object to manage author reputation
+                        author = ReputationUser(self.bot.db, settings, author_member, guild)
+                        await author.async_init()
+                        # Award points to author
+                        await author.receive_reaction(message=message, emoji=payload.emoji.name, reacter=payload.member)
+                    else:
+                        logger.debug(f"Reaction {payload.emoji.name} to message {message.id} with no attachments does not grant points")
                 else:
                     logger.debug(f"Emoji {payload.emoji.name} is either not supported or is not configured to grant any points in guild {payload.guild_id}")
 
@@ -70,28 +74,32 @@ class Reputation(commands.Cog):
                 if not channel:
                     channel = await self.bot.fetch_channel(payload.channel_id)
                 message = await channel.fetch_message(payload.message_id)
-                # Get author member object
-                guild = self.bot.get_guild(guild_id)
-                if not guild:
-                    guild = await self.bot.fetch_guild(guild_id)
-                author_member = guild.get_member(message.author.id)
-                if not author_member:
-                    author_member = await guild.fetch_member(message.author.id)
-                reacter_member = guild.get_member(payload.user_id)
-                if not reacter_member:
-                    reacter_member = await guild.fetch_member(payload.user_id)
-                # Make sure we have a guild member record for the author
-                leonof_guild_member = LeonofGuildMember(
-                    db=self.bot.db,
-                    member=author_member,
-                    guild=guild
-                )
-                await leonof_guild_member.async_init()
-                # Create object to manage author reputation
-                author = ReputationUser(self.bot.db, settings, author_member, guild)
-                await author.async_init()
-                # Remove points from author
-                await author.lose_reaction(message=message, emoji=payload.emoji.name, reacter=reacter_member)
+                # Check if message has attachments
+                if message.attachments:
+                    # Get author member object
+                    guild = self.bot.get_guild(guild_id)
+                    if not guild:
+                        guild = await self.bot.fetch_guild(guild_id)
+                    author_member = guild.get_member(message.author.id)
+                    if not author_member:
+                        author_member = await guild.fetch_member(message.author.id)
+                    reacter_member = guild.get_member(payload.user_id)
+                    if not reacter_member:
+                        reacter_member = await guild.fetch_member(payload.user_id)
+                    # Make sure we have a guild member record for the author
+                    leonof_guild_member = LeonofGuildMember(
+                        db=self.bot.db,
+                        member=author_member,
+                        guild=guild
+                    )
+                    await leonof_guild_member.async_init()
+                    # Create object to manage author reputation
+                    author = ReputationUser(self.bot.db, settings, author_member, guild)
+                    await author.async_init()
+                    # Remove points from author
+                    await author.lose_reaction(message=message, emoji=payload.emoji.name, reacter=reacter_member)
+                else:
+                    logger.debug(f"Removal of reaction {payload.emoji.name} from message {message.id} with no attachments does not affect points")
             else:
                 logger.debug(f"Emoji {payload.emoji.name} is either not supported or is not configured to grant any points in guild {payload.guild_id}")
 
