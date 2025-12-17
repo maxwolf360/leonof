@@ -37,7 +37,8 @@ class Reputation(commands.Cog):
                     if not channel:
                         channel = await self.bot.fetch_channel(payload.channel_id)
                     message = await channel.fetch_message(payload.message_id)
-                    logger.debug(message)
+                    logger.debug(message.attachments)
+                    logger.debug(message.embeds)
                     # Check if message has attachments
                     if message.attachments:
                         # Get author member object
