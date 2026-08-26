@@ -30,6 +30,7 @@ class ReactionRoles(commands.Cog):
                 settings["enabled"]
                 and group
                 and payload.emoji.name in group["reactions"]
+                and payload.user_id != self.bot.user.id
             ):
                 # Get guild
                 guild = self.bot.get_guild(guild_id)
@@ -89,6 +90,7 @@ class ReactionRoles(commands.Cog):
                 settings["enabled"]
                 and group
                 and payload.emoji.name in group["reactions"]
+                and payload.user_id != self.bot.user.id
                 and group["remove_on_unreact"]
             ):
                 # Get guild
