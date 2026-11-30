@@ -297,6 +297,10 @@ class PanelView(ui.LayoutView):
         heading = PAGES[self.page]
         if self.page == "home":
             heading = f"{interaction.user.mention}'s {heading}"
+        elif self.page == "points":
+            heading = f"<@{self.member_id}>'s points"
+        elif self.page == "wallet":
+            heading = f"{interaction.user.mention}'s wallet"
         elif self.page == "reaction_groups" and self.group:
             parent = "reaction_groups"
             heading = title(self.group[:100])
@@ -733,10 +737,10 @@ class PanelView(ui.LayoutView):
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
             details.append(f"**Included role:** <@&{role_id}>")
-        if item["owned"]:
-            details.append("**Owned**")
         if shop or admin:
             details.append(f"**Price:** {amount_label(item['price'], settings)}")
+        if shop and item["owned"]:
+            details.append("*Owned*")
         if admin:
             details.append("**Listed**" if item["listed"] else "**Unlisted**")
         return "\n".join(details)
@@ -884,7 +888,7 @@ class PanelView(ui.LayoutView):
         if member:
             user = reputation.points_user(extension.settings, member)
             await user.async_init()
-            text = (f"{member.mention}\n**Reputation points:** {user.points_received:,}\n"
+            text = (f"**Reputation points:** {user.points_received:,}\n"
                     f"**Activity points:** {user.activity_points:,}\n**Level:** {user.level}")
             if user.points_for_next_level is not None:
                 text += f"\n\n*{user.points_for_next_level:,} points until next level.*"
