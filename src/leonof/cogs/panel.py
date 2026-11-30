@@ -6,10 +6,11 @@ import re
 
 from collections import defaultdict
 from copy import deepcopy
-from mimetypes import guess_type
+from mimetypes import guess_extension, guess_type
 
 import discord
 import emoji
+from aiohttp import ClientError
 from discord import app_commands, ui
 from discord.ext import commands
 from psycopg.types.json import Jsonb
@@ -126,6 +127,16 @@ def avatar_thumbnail(member):
     return ui.Thumbnail(member.display_avatar.url, description=f"{member.display_name}’s avatar")
 
 
+async def collectible_image_file(attachment):
+    content_type = (attachment.content_type or "").partition(";")[0].strip().lower()
+    if content_type in ("", "application/octet-stream"):
+        content_type = guess_type(attachment.filename)[0] or ""
+    if not content_type.startswith("image/"):
+        raise ValueError("Upload an image file.")
+    filename = f"collectible-image{guess_extension(content_type) or ''}"
+    return await attachment.to_file(filename=filename)
+
+
 def channel_name(channel_id):
     return f"<#{channel_id}>" if channel_id else "No channel selected"
 
@@ -205,6 +216,7 @@ class PanelView(ui.LayoutView):
         self.limit = limit
         self.exchange = exchange
         self.before = before
+        self.image_file = None
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
 
@@ -289,7 +301,9 @@ class PanelView(ui.LayoutView):
                 navigation.insert(0, self.link(parent, f"Back to {PAGES[parent].lower()}"))
             self.container.add_item(ui.Separator())
             self.row(*navigation)
-        await interaction.edit_original_response(view=self, allowed_mentions=NO_MENTIONS)
+        attachments = [self.image_file] if self.image_file is not None else []
+        self.image_file = None
+        await interaction.edit_original_response(view=self, attachments=attachments, allowed_mentions=NO_MENTIONS)
 
     async def open_page(self, interaction, page, **state):
         if page not in PAGES or not await self.allowed(interaction, admin=page in ADMIN_PAGES):
@@ -669,17 +683,14 @@ class PanelView(ui.LayoutView):
 
         index = min(self.index, len(items) - 1)
         item = items[index]
-        image_url = await self.collectible_image_url(item["image"])
+        self.image_file = await self.load_collectible_image(item["image"])
         details = f"### {title(item['title'])}\n{item['description']}"
-        if shop and image_url:
-            self.section(details, ui.Thumbnail(image_url, description=item["title"]))
+        if self.image_file is not None:
+            self.section(details, ui.Thumbnail(self.image_file, description=item["title"]))
         else:
-            if image_url:
-                picture = discord.MediaGalleryItem(image_url, description=item["title"])
-                self.container.add_item(ui.MediaGallery(picture))
             self.text(details)
-        if admin and not image_url:
-            self.text("Edit the item to upload an image.")
+            if admin:
+                self.text("Artwork unavailable. Use **Edit item** to upload an image.")
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
             self.text(f"**Included role:** <@&{role_id}>")
@@ -731,19 +742,19 @@ class PanelView(ui.LayoutView):
             forward.disabled = index == len(items) - 1
             self.row(back, forward)
 
-    async def collectible_image_url(self, link):
+    async def load_collectible_image(self, link):
+        if not link.startswith("https://discord.com/channels/"):
+            return None
         try:
             post = await self.message_from_link(link)
-        except (ValueError, discord.HTTPException):
+            if post.author.id != self.bot.user.id or not post.attachments:
+                raise ValueError("The storage message has no Leonof image attachment.")
+            return await collectible_image_file(post.attachments[0])
+        except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
+            logger.warning(f"Could not load collectible image at {link}: {error}")
             return None
-        if post.author.id == self.bot.user.id and post.attachments:
-            return post.attachments[0].url
-        return None
 
     async def upload_collectible_image(self, attachment, heading):
-        content_type = attachment.content_type or guess_type(attachment.filename)[0]
-        if not content_type or not content_type.startswith("image/"):
-            raise ValueError("Upload an image file.")
         channel_id = self.extension("currency").settings["media_channel_id"]
         if channel_id is None:
             raise ValueError("Choose a media storage channel before uploading an image.")
@@ -760,12 +771,16 @@ class PanelView(ui.LayoutView):
             raise ValueError(
                 "Leonof needs to view the media storage channel, send messages, attach files, and read its message history."
             )
-        file = await attachment.to_file()
+        file = await collectible_image_file(attachment)
         post = await channel.send(
             view=message_view(f"Collectible image for **{title(heading)}**", filename=file.filename),
             file=file,
             allowed_mentions=NO_MENTIONS,
         )
+        if not post.attachments:
+            post = await channel.fetch_message(post.id)
+            if not post.attachments:
+                raise ValueError("Discord did not save the image in the media storage channel.")
         return post.jump_url
 
     def item_form(self, db, item=None):
