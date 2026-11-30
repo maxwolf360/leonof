@@ -670,10 +670,14 @@ class PanelView(ui.LayoutView):
         index = min(self.index, len(items) - 1)
         item = items[index]
         image_url = await self.collectible_image_url(item["image"])
-        if image_url:
-            picture = discord.MediaGalleryItem(image_url, description=item["title"])
-            self.container.add_item(ui.MediaGallery(picture))
-        self.text(f"### {title(item['title'])}\n{item['description']}")
+        details = f"### {title(item['title'])}\n{item['description']}"
+        if shop and image_url:
+            self.section(details, ui.Thumbnail(image_url, description=item["title"]))
+        else:
+            if image_url:
+                picture = discord.MediaGalleryItem(image_url, description=item["title"])
+                self.container.add_item(ui.MediaGallery(picture))
+            self.text(details)
         if admin and not image_url:
             self.text("Edit the item to upload an image.")
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
