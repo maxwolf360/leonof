@@ -56,10 +56,10 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             gallery = payload["components"][0]["components"][1]
             self.assertEqual(gallery["items"][0]["media"]["url"], "attachment://collectible-image.png")
 
-        image = await view.load_collectible_image(link)
+        image = await view.load_collectible_image(link, 1)
 
         self.assertIsNotNone(image)
-        self.assertEqual(image.filename, "collectible-image.png")
+        self.assertEqual(image.filename, "collectible-1.png")
         self.assertEqual(image.fp.read(), image_bytes)
         image.close()
         channel.fetch_message.assert_awaited_once_with(stored.id)

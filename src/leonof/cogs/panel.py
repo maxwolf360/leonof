@@ -83,6 +83,12 @@ ACTIVITY_CHANNELS = [
 ]
 NO_MENTIONS = discord.AllowedMentions.none()
 PAGE_SIZE = 15
+COLLECTIBLES_PER_PAGE = 3
+# Reserve space for headings, status messages, and navigation within Discord's 4,000-character limit.
+COLLECTIBLE_PAGE_TEXT_BUDGET = 3600
+COLLECTIBLE_ARTWORK_NOTICE = "\nArtwork unavailable. Use **Edit item** to upload an image."
+# Leave room for components and multipart overhead within Discord's 25 MiB message limit.
+COLLECTIBLE_UPLOAD_BUDGET = 24 * 1024 * 1024
 CURVES = {
     "arcane": lambda level: 100 * level + 75,
     "disgaea": lambda level: 100 + 0.04 * level**3 + 0.8 * level**2 + 2 * level + 0.5,
@@ -128,13 +134,13 @@ def avatar_thumbnail(member):
     return ui.Thumbnail(member.display_avatar.url, description=f"{member.display_name}’s avatar")
 
 
-def collectible_image_filename(filename, content_type):
+def collectible_image_filename(filename, content_type, *, stem="collectible-image"):
     content_type = (content_type or "").partition(";")[0].strip().lower()
     if content_type in ("", "application/octet-stream"):
         content_type = guess_type(filename)[0] or ""
     if not content_type.startswith("image/"):
         raise ValueError("Upload an image file.")
-    return f"collectible-image{guess_extension(content_type) or ''}"
+    return f"{stem}{guess_extension(content_type) or ''}"
 
 
 def stored_collectible_media(message):
@@ -227,7 +233,7 @@ class PanelView(ui.LayoutView):
         self.limit = limit
         self.exchange = exchange
         self.before = before
-        self.image_file = None
+        self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
 
@@ -312,8 +318,7 @@ class PanelView(ui.LayoutView):
                 navigation.insert(0, self.link(parent, f"Back to {PAGES[parent].lower()}"))
             self.container.add_item(ui.Separator())
             self.row(*navigation)
-        attachments = [self.image_file] if self.image_file is not None else []
-        self.image_file = None
+        attachments, self.image_files = self.image_files, []
         await interaction.edit_original_response(view=self, attachments=attachments, allowed_mentions=NO_MENTIONS)
 
     async def open_page(self, interaction, page, **state):
@@ -677,10 +682,11 @@ class PanelView(ui.LayoutView):
             self.disabled(interaction, "The shop is disabled in this server.")
             return
         items = await db.items(None if admin else self.owner, owned_only=self.page == "collection", admin=admin)
+        wallet_balance = 0
         if shop:
             items = [item for item in items if item["listed"]]
-            wallet = await db.wallet(self.owner)
-            self.text(f"**Wallet:** {amount_label(wallet['balance'], settings)}")
+            wallet_balance = (await db.wallet(self.owner))["balance"]
+            self.text(f"**Wallet:** {amount_label(wallet_balance, settings)}")
         if admin:
             media_channel_id = settings["media_channel_id"]
             self.text(f"**Media storage channel:** {channel_name(media_channel_id)}")
@@ -692,26 +698,61 @@ class PanelView(ui.LayoutView):
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
             return
 
-        index = min(self.index, len(items) - 1)
-        item = items[index]
-        self.image_file = await self.load_collectible_image(item["image"])
-        details = f"### {title(item['title'])}\n{item['description']}"
-        if self.image_file is not None:
-            self.section(details, ui.Thumbnail(self.image_file, description=item["title"]))
-        else:
-            self.text(details)
-            if admin:
-                self.text("Artwork unavailable. Use **Edit item** to upload an image.")
+        pages = [[]]
+        page_length = 0
+        for item in items:
+            details = self.collectible_details(item, settings)
+            length = len(details) + (len(COLLECTIBLE_ARTWORK_NOTICE) if admin else 0)
+            if pages[-1] and (
+                len(pages[-1]) == COLLECTIBLES_PER_PAGE or page_length + length > COLLECTIBLE_PAGE_TEXT_BUDGET
+            ):
+                pages.append([])
+                page_length = 0
+            pages[-1].append((item, details))
+            page_length += length
+
+        final = len(pages) - 1
+        self.index = min(self.index, final)
+        for item, details in pages[self.index]:
+            self.container.add_item(ui.Separator())
+            await self.show_item(item, details, currency, db, wallet_balance)
+
+        if final:
+            self.container.add_item(ui.Separator())
+            self.text(f"Page {self.index + 1} of {final + 1}")
+            back = self.link(self.page, "Previous", index=self.index - 1)
+            forward = self.link(self.page, "Next", index=self.index + 1)
+            back.disabled = self.index == 0
+            forward.disabled = self.index == final
+            self.row(back, forward)
+
+    def collectible_details(self, item, settings):
+        shop = self.page == "shop"
+        admin = self.page == "manage_shop"
+        details = [f"### {title(item['title'])}", item["description"]]
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
-            self.text(f"**Included role:** <@&{role_id}>")
+            details.append(f"**Included role:** <@&{role_id}>")
         if item["owned"]:
-            self.text("**Owned**")
+            details.append("**Owned**")
         if shop or admin:
-            self.text(f"**Price:** {amount_label(item['price'], settings)}")
+            details.append(f"**Price:** {amount_label(item['price'], settings)}")
         if admin:
-            self.text("**Listed**" if item["listed"] else "**Unlisted**")
+            details.append("**Listed**" if item["listed"] else "**Unlisted**")
+        return "\n".join(details)
 
+    async def show_item(self, item, details, currency, db, wallet_balance):
+        shop = self.page == "shop"
+        admin = self.page == "manage_shop"
+        image = await self.load_collectible_image(item["image"], item["item_id"])
+        if image is not None:
+            self.section(details, ui.Thumbnail(image, description=item["title"]))
+        else:
+            if admin:
+                details += COLLECTIBLE_ARTWORK_NOTICE
+            self.text(details)
+
+        if admin:
             async def toggle_item(event):
                 async def action():
                     await db.set_listed(item["item_id"], not item["listed"])
@@ -726,7 +767,7 @@ class PanelView(ui.LayoutView):
                 await self.change(event, lambda: currency.buy(event.user, item))
 
             purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
-            purchase.disabled = wallet["balance"] < item["price"]
+            purchase.disabled = wallet_balance < item["price"]
             self.row(purchase)
         elif item["role_pending"]:
             async def claim_role(event):
@@ -739,21 +780,7 @@ class PanelView(ui.LayoutView):
 
             self.row(self.button("Claim role", claim_role))
 
-        if len(items) > 1:
-            self.text(f"Item {index + 1} of {len(items)}")
-
-            async def previous(event):
-                await self.open_page(event, self.page, index=index - 1)
-
-            async def following(event):
-                await self.open_page(event, self.page, index=index + 1)
-
-            back, forward = self.button("Previous", previous), self.button("Next", following)
-            back.disabled = index == 0
-            forward.disabled = index == len(items) - 1
-            self.row(back, forward)
-
-    async def load_collectible_image(self, link):
+    async def load_collectible_image(self, link, item_id):
         if not link.startswith("https://discord.com/channels/"):
             return None
         try:
@@ -762,10 +789,16 @@ class PanelView(ui.LayoutView):
             if (post.author.id != self.bot.user.id or media is None or media.attachment_id is None
                     or not media.url.startswith("https://")):
                 raise ValueError("The storage message has no Leonof gallery image.")
-            filename = collectible_image_filename(urlsplit(media.url).path, media.content_type)
+            filename = collectible_image_filename(
+                urlsplit(media.url).path, media.content_type, stem=f"collectible-{item_id}",
+            )
             # discord.py does not bind a connection state to media parsed from message components.
             image = await self.bot.http.get_from_cdn(media.url)
-            return discord.File(io.BytesIO(image), filename=filename)
+            if sum(file.fp.getbuffer().nbytes for file in self.image_files) + len(image) > COLLECTIBLE_UPLOAD_BUDGET:
+                return media.url
+            file = discord.File(io.BytesIO(image), filename=filename)
+            self.image_files.append(file)
+            return file
         except (ValueError, discord.DiscordException, ClientError, TimeoutError) as error:
             logger.warning(f"Could not load collectible image at {link}: {error}")
             return None
