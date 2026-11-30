@@ -9,4 +9,4 @@ services:
     env_file: ".env"
     volumes:
       - ${PWD}/db/data:/var/lib/postgresql/data
-      - ${PWD}/db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+      - ${PWD}/src/leonof/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro

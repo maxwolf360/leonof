@@ -40,8 +40,12 @@ class ArgHandler:
         self.parser = argparse.ArgumentParser(
             formatter_class=argparse.ArgumentDefaultsHelpFormatter
         )
-
-    def parse(self, args: list) -> None:
+        self.parser.add_argument(
+            "command",
+            nargs="?",
+            choices=("update-schema",),
+            help="Apply the PostgreSQL schema and exit. Omit to start the bot.",
+        )
         self.parser.add_argument(
             "-c", "--config",
             action="store",
@@ -54,6 +58,8 @@ class ArgHandler:
             default=False,
             help="Enable verbose mode"
         )
+
+    def parse(self, args: list) -> None:
         self.parsed_args = self.parser.parse_args(args)
 
 

@@ -4,15 +4,17 @@ Discord puppet-master.
 
 ## SQL
 
-Only supports PostgreSQL. The database schema is in `db/schema.sql`.
+Leonof uses PostgreSQL. The Python package includes the database schema.
 
 A connection string is required in the configuration file.
 
-For an existing installation, reapply `db/schema.sql` before starting the updated bot. The schema update preserves reputation settings, balances, and reaction history. New activity and currency balances start at zero.
+For a new database or after upgrading Leonof, apply the schema before starting the bot. The command uses the database connection from `~/.config/leonof.toml`. Use `-c` to select a different configuration file.
 
 ```sh
-psql -d leonof -v ON_ERROR_STOP=1 -1 -f db/schema.sql
+leonof update-schema
 ```
+
+Leonof applies the schema in a single transaction, then exits. Existing records are preserved.
 
 ## Discord panel
 
@@ -63,7 +65,7 @@ Start the database:
 docker-compose up
 ```
 
-This will start a PostgreSQL server with a data directory in `db/data` and initialize the database with the schema from `db/schema.sql`.
+This starts PostgreSQL with a data directory in `db/data` and applies the packaged schema when creating a new database.
 
 Create and activate a Python virtualenv and install the application directly from the repo with `pip`:
 
@@ -143,10 +145,10 @@ pip3 install git+https://codeberg.org/maxwolf360/leonof.git
 
 You may also clone the repo with `git` and run `pip3 install .` from the root of the repo to install.
 
-Download `db/schema.sql` from the repo and use it to create the needed database tables:
+Create `~/.config/leonof.toml` with the bot token and PostgreSQL connection string as shown above, then initialize the schema:
 
-```
-psql -f db/schema.sql -U postgres -d leonof -h 127.0.0.1
+```sh
+leonof update-schema
 ```
 
 Now you're ready to create the systemd service and start it! Populate the file `/etc/systemd/system/leonof.service` with the following:
