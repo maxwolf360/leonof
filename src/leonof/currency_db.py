@@ -118,7 +118,7 @@ class DbCurrency:
             )
         else:
             await self.db.execute(
-                """UPDATE shop_items SET title = %s, description = %s, image = %s, price = %s, role_id = %s
+                """UPDATE shop_items SET title = %s, description = %s, image = COALESCE(%s, image), price = %s, role_id = %s
                    WHERE guild_id = %s AND item_id = %s""",
                 (title, description, image, price, role_id, self.guild_id, item_id),
             )

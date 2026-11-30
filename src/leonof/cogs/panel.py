@@ -6,7 +6,7 @@ import re
 
 from collections import defaultdict
 from copy import deepcopy
-from urllib.parse import urlsplit
+from mimetypes import guess_type
 
 import discord
 import emoji
@@ -106,8 +106,24 @@ def unicode_emoji(value):
     return reaction
 
 
+def reputation_emoji_key(value):
+    value = value.strip()
+    custom = discord.PartialEmoji.from_str(value)
+    if custom.id is not None and value == str(custom):
+        return str(custom.id)
+    if re.fullmatch(r"[0-9]{13,20}", value):
+        return str(int(value))
+    if emoji.is_emoji(value):
+        return value
+    raise ValueError("Enter a Unicode emoji, a custom emoji, or its Discord ID.")
+
+
 def title(value):
     return discord.utils.escape_markdown(value)
+
+
+def avatar_thumbnail(member):
+    return ui.Thumbnail(member.display_avatar.url, description=f"{member.display_name}’s avatar")
 
 
 def channel_name(channel_id):
@@ -161,7 +177,7 @@ class PanelForm(ui.Modal):
         self.submit = submit
         self.check = check
         for name, item in fields:
-            if not isinstance(item, ui.TextInput):
+            if not isinstance(item, (ui.TextInput, ui.FileUpload)):
                 item.required = item.min_values > 0
             self.add_item(ui.Label(text=name, component=item))
 
@@ -226,6 +242,12 @@ class PanelView(ui.LayoutView):
     def reputation_cog(self):
         return self.bot.get_cog("Reputation")
 
+    def reputation_emoji_label(self, key):
+        if key.isascii() and key.isdecimal():
+            custom = self.bot.get_emoji(int(key))
+            return str(custom) if custom else f"Custom emoji `{key}`"
+        return key
+
     def groups(self):
         return DbReactionRolesGroups(self.bot.db, self.guild.id)
 
@@ -244,7 +266,9 @@ class PanelView(ui.LayoutView):
     async def render(self, interaction, status=None):
         parent = SETTINGS_PARENTS.get(self.page, "home")
         heading = PAGES[self.page]
-        if self.page == "reaction_groups" and self.group:
+        if self.page == "home":
+            heading = f"{interaction.user.mention}'s {heading}"
+        elif self.page == "reaction_groups" and self.group:
             parent = "reaction_groups"
             heading = title(self.group[:100])
 
@@ -409,44 +433,42 @@ class PanelView(ui.LayoutView):
         member = interaction.user
         reputation = self.extension("reputation")
         currency = self.extension("currency")
-        summary = [f"### {title(member.display_name)}"]
+        summary = []
         if reputation:
             points = DbReputationPoints(self.bot.db, self.guild.id)
             balance = await points.read(self.owner) or {"points_received": 0, "activity_points": 0}
             settings = reputation.settings
             level = bisect.bisect(settings["levels"], level_points(settings, balance))
             summary.extend([
-                f"**Reputation points** {balance['points_received'] or 0:,} · **Activity points** {balance['activity_points']:,}",
-                f"**Level** {level}",
+                f"**Reputation points:** {balance['points_received'] or 0:,}",
+                f"**Activity points:** {balance['activity_points']:,}",
+                f"**Level:** {level}",
             ])
         if currency:
             db = self.bot.get_cog("Currency").db(self.guild.id)
             wallet = await db.wallet(self.owner)
-            summary.append(f"**Wallet** {amount_label(wallet['balance'], currency.settings)}")
+            summary.append(f"**Wallet:** {amount_label(wallet['balance'], currency.settings)}")
 
-        self.section("\n".join(summary), ui.Thumbnail(
-            member.display_avatar.url, description=f"{member.display_name}’s avatar",
-        ))
-        self.container.add_item(ui.Separator())
+        self.section("\n".join(summary) or "No balances are available in this server.", avatar_thumbnail(member))
+        if summary:
+            self.container.add_item(ui.Separator())
 
         if reputation:
-            self.text("**Points and levels**\nCheck balances, standings, and how points are earned.")
+            self.text("### Points and levels")
             self.row(
                 self.link("points", "My points"),
                 self.link("leaderboard", "Leaderboard"),
                 self.link("rules", "Point rules"),
             )
         if currency:
-            self.text("**Currency and shop**\nClaim payday, exchange points, and collect items.")
+            self.text("### Currency and shop")
             self.row(self.link("wallet"), self.link("shop"), self.link("collection"))
         if interaction.permissions.administrator:
-            self.container.add_item(ui.Separator())
-            self.section(
-                "### Server administration\nTurn features on or off and configure them for this server.",
-                self.link("settings", style=discord.ButtonStyle.primary),
-            )
             self.container.add_item(ui.Separator(spacing=discord.SeparatorSpacing.small))
-            self.row(self.link("status", "Ping bot"))
+            self.row(
+                self.link("settings", style=discord.ButtonStyle.primary),
+                self.link("status", "Ping bot"),
+            )
 
     async def show_settings(self, interaction):
         self.section(
@@ -490,8 +512,11 @@ class PanelView(ui.LayoutView):
         self.section("**Posts**\nPublish or edit messages for reaction role groups.", self.link("reaction_posts", "Manage posts"))
         self.row(self.export("reaction_roles"))
 
-    def disabled(self, interaction, message):
-        self.text(message)
+    def disabled(self, interaction, message, *, accessory=None):
+        if accessory is None:
+            self.text(message)
+        else:
+            self.section(message, accessory)
         if interaction.permissions.administrator:
             self.row(self.link("features", style=discord.ButtonStyle.primary))
 
@@ -503,15 +528,15 @@ class PanelView(ui.LayoutView):
         settings = currency.settings(self.guild.id)
         db = currency.db(self.guild.id)
         wallet = await db.wallet(self.owner)
-        self.text(f"**{title(settings['name'])} balance** {amount_label(wallet['balance'], settings)}")
+        self.text(f"**{title(settings['name'])} balance:** {amount_label(wallet['balance'], settings)}")
         if self.exchange:
             quote = self.exchange
             self.text(
                 f"Exchange **{quote.points:,} {quote.source} points** for **{quote.currency}**.\n"
-                f"**Level** {quote.old_level} → {quote.new_level}"
+                f"**Level:** {quote.old_level} → {quote.new_level}"
             )
             if quote.lost_roles:
-                self.text("**Roles you’ll lose** " + ", ".join(f"<@&{role_id}>" for role_id in quote.lost_roles))
+                self.text("**Roles you’ll lose:** " + ", ".join(f"<@&{role_id}>" for role_id in quote.lost_roles))
 
             async def confirm(event):
                 await self.change(event, lambda: currency.confirm_exchange(event.user, quote))
@@ -531,10 +556,10 @@ class PanelView(ui.LayoutView):
                 pending = await db.pending_reputation(self.owner)
                 reputation = balance["points_received"] or 0
                 self.text(
-                    f"**Available to exchange** {max(0, reputation - pending):,} reputation points · "
-                    f"{balance['activity_points']:,} activity points"
+                    f"**Reputation points available:** {max(0, reputation - pending):,}\n"
+                    f"**Activity points available:** {balance['activity_points']:,}"
                 )
-            self.text(f"**Exchange rate** {settings['points_per_currency']:,} points per {amount_label(1, settings)}")
+            self.text(f"**Exchange rate:** {settings['points_per_currency']:,} points per {amount_label(1, settings)}")
 
             async def quote(event, source, points):
                 return await currency.exchange_quote(event.user, source[0], integer(points, "Points", minimum=1))
@@ -549,7 +574,7 @@ class PanelView(ui.LayoutView):
                     await self.change(event, lambda: currency.claim_payday(event.user))
 
                 controls.append(self.button("Claim payday", payday, style=discord.ButtonStyle.primary))
-                self.text(f"**Payday** {amount_label(settings['payday_amount'], settings)} every 24 hours")
+                self.text(f"**Payday:** {amount_label(settings['payday_amount'], settings)} every 24 hours")
             self.row(*controls)
         else:
             self.disabled(interaction, "Currency is disabled in this server.")
@@ -584,9 +609,9 @@ class PanelView(ui.LayoutView):
     async def show_currency(self, interaction):
         settings = self.bot.get_cog("Currency").settings(self.guild.id)
         self.text(
-            f"**Currency** {title(settings['name'])} · {title(settings['symbol'])}\n"
-            f"**Payday allowance** {amount_label(settings['payday_amount'], settings)}\n"
-            f"**Exchange rate** {settings['points_per_currency']:,} points per {amount_label(1, settings)}"
+            f"**Currency:** {title(settings['name'])} ({title(settings['symbol'])})\n"
+            f"**Payday allowance:** {amount_label(settings['payday_amount'], settings)}\n"
+            f"**Exchange rate:** {settings['points_per_currency']:,} points per {amount_label(1, settings)}"
         )
 
         async def edit(event, name, symbol, payday, rate):
@@ -630,8 +655,13 @@ class PanelView(ui.LayoutView):
         if shop:
             items = [item for item in items if item["listed"]]
             wallet = await db.wallet(self.owner)
-            self.text(f"**Wallet** {amount_label(wallet['balance'], settings)}")
+            self.text(f"**Wallet:** {amount_label(wallet['balance'], settings)}")
         if admin:
+            media_channel_id = settings["media_channel_id"]
+            self.text(f"**Media storage channel:** {channel_name(media_channel_id)}")
+            self.channel_setting("currency", "media_channel_id", "Media storage channel")
+            if not media_channel_id:
+                self.text("Choose a media storage channel to upload collectible images.")
             self.row(self.item_form(db))
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
@@ -639,20 +669,20 @@ class PanelView(ui.LayoutView):
 
         index = min(self.index, len(items) - 1)
         item = items[index]
-        if item["image"].startswith("https://"):
-            picture = discord.MediaGalleryItem(item["image"], description=item["title"])
+        image_url = await self.collectible_image_url(item["image"])
+        if image_url:
+            picture = discord.MediaGalleryItem(image_url, description=item["title"])
             self.container.add_item(ui.MediaGallery(picture))
-            icon = ""
-        else:
-            icon = item["image"] + " "
-        self.text(f"### {icon}{title(item['title'])}\n{item['description']}")
+        self.text(f"### {title(item['title'])}\n{item['description']}")
+        if admin and not image_url:
+            self.text("Edit the item to upload an image.")
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
-            self.text(f"**Included role** <@&{role_id}>")
+            self.text(f"**Included role:** <@&{role_id}>")
         if item["owned"]:
             self.text("**Owned**")
         if shop or admin:
-            self.text(f"**Price** {amount_label(item['price'], settings)}")
+            self.text(f"**Price:** {amount_label(item['price'], settings)}")
         if admin:
             self.text("**Listed**" if item["listed"] else "**Unlisted**")
 
@@ -697,38 +727,80 @@ class PanelView(ui.LayoutView):
             forward.disabled = index == len(items) - 1
             self.row(back, forward)
 
+    async def collectible_image_url(self, link):
+        try:
+            post = await self.message_from_link(link)
+        except (ValueError, discord.HTTPException):
+            return None
+        if post.author.id == self.bot.user.id and post.attachments:
+            return post.attachments[0].url
+        return None
+
+    async def upload_collectible_image(self, attachment, heading):
+        content_type = attachment.content_type or guess_type(attachment.filename)[0]
+        if not content_type or not content_type.startswith("image/"):
+            raise ValueError("Upload an image file.")
+        channel_id = self.extension("currency").settings["media_channel_id"]
+        if channel_id is None:
+            raise ValueError("Choose a media storage channel before uploading an image.")
+        try:
+            channel = self.guild.get_channel(channel_id) or await self.guild.fetch_channel(channel_id)
+        except discord.NotFound:
+            raise ValueError("The media storage channel no longer exists. Choose another channel.") from None
+        if not isinstance(channel, discord.TextChannel):
+            raise ValueError("Choose a text channel for media storage.")
+
+        permissions = channel.permissions_for(self.guild.me)
+        if not all((permissions.view_channel, permissions.send_messages, permissions.attach_files,
+                    permissions.read_message_history)):
+            raise ValueError(
+                "Leonof needs to view the media storage channel, send messages, attach files, and read its message history."
+            )
+        file = await attachment.to_file()
+        post = await channel.send(
+            view=message_view(f"Collectible image for **{title(heading)}**", filename=file.filename),
+            file=file,
+            allowed_mentions=NO_MENTIONS,
+        )
+        return post.jump_url
+
     def item_form(self, db, item=None):
         values = item or {}
         role_id = values.get("role_id")
         role = self.guild.get_role(role_id) if role_id else None
+        can_upload = bool(self.extension("currency").settings["media_channel_id"])
 
-        async def save(event, heading, description, image, price, roles):
-            heading, description, image = heading.strip(), description.strip(), image.strip()
+        async def save(event, heading, description, price, roles, images=()):
+            heading, description = heading.strip(), description.strip()
             if not heading or not description:
                 raise ValueError("Enter an item title and description.")
-            if not emoji.is_emoji(image):
-                address = urlsplit(image)
-                if address.scheme != "https" or not address.hostname or address.username or any(c.isspace() for c in image):
-                    raise ValueError("Enter an HTTPS image link or one Unicode emoji.")
-                image = address.geturl()
+            if not item and not images:
+                raise ValueError("Upload an image for this item.")
             price = integer(price, "Price", minimum=1)
             selected = roles[0] if roles else None
             if selected and not selected.is_assignable():
                 raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
+            image = await self.upload_collectible_image(images[0], heading) if images else None
             await db.save_item(
                 values.get("item_id"), heading, description, image, price, selected.id if selected else None,
             )
             return "Item saved."
 
-        return self.form("Edit item" if item else "Add item", [
+        fields = [
             ("Title", text_input(values.get("title"))),
             ("Description", text_input(values.get("description"), limit=1000, paragraph=True)),
-            ("Image URL or emoji", text_input(values.get("image"), limit=500)),
             ("Price in currency units", text_input(values.get("price"))),
             ("Included role (optional)", ui.RoleSelect(
                 min_values=0, default_values=[discord.Object(id=role_id)] if role else [],
             )),
-        ], save)
+        ]
+        if can_upload:
+            fields.append(("Replacement image" if item else "Image", ui.FileUpload(
+                required=item is None, min_values=0 if item else 1, max_values=1,
+            )))
+        button = self.form("Edit item" if item else "Add item", fields, save)
+        button.disabled = item is None and not can_upload
+        return button
 
     async def show_status(self, interaction):
         self.text("Pong 🏓")
@@ -736,18 +808,18 @@ class PanelView(ui.LayoutView):
     async def show_points(self, interaction):
         extension = self.extension("reputation")
         if not extension or not extension.settings["enabled"]:
-            self.disabled(interaction, "Points are disabled in this server.")
+            self.disabled(interaction, "Points are disabled in this server.", accessory=avatar_thumbnail(interaction.user))
             return
         reputation = self.reputation_cog()
         member = await reputation.fetch_member(self.guild, self.member_id)
         if member:
             user = reputation.points_user(extension.settings, member)
             await user.async_init()
-            text = (f"{member.mention}\n**Reputation points** {user.points_received:,}\n"
-                    f"**Activity points** {user.activity_points:,}\n**Level** {user.level}")
+            text = (f"{member.mention}\n**Reputation points:** {user.points_received:,}\n"
+                    f"**Activity points:** {user.activity_points:,}\n**Level:** {user.level}")
             if user.points_for_next_level is not None:
-                text += f"\n**Points until next level** {user.points_for_next_level:,}"
-            self.text(text)
+                text += f"\n\n*{user.points_for_next_level:,} points until next level.*"
+            self.section(text, avatar_thumbnail(member))
         else:
             self.text("That member is no longer in this server.")
 
@@ -797,7 +869,7 @@ class PanelView(ui.LayoutView):
             tabs.append(button)
         self.row(*tabs)
         if self.rule == "reactions":
-            lines = [f"{reaction} · {points:,} points"
+            lines = [f"{self.reputation_emoji_label(reaction)} · {points:,} points"
                      for reaction, points in sorted(settings["reactions"].items(), key=lambda entry: entry[1])]
         elif self.rule == "levels":
             lines = [f"Level {level} · {points:,} points" for level, points in enumerate(settings["levels"], start=1)]
@@ -813,8 +885,8 @@ class PanelView(ui.LayoutView):
             return
         settings = extension.settings
         self.text(
-            f"**Channel** {channel_name(settings['channel_id'])}\n"
-            f"**Remove messages when members leave** {toggle_status(settings['prune'])}"
+            f"**Channel:** {channel_name(settings['channel_id'])}\n"
+            f"**Remove messages when members leave:** {toggle_status(settings['prune'])}"
         )
         self.channel_setting("welcome", "channel_id", "Welcome channel")
         self.row(
@@ -828,7 +900,7 @@ class PanelView(ui.LayoutView):
             self.text("Reputation is unavailable.")
             return
         settings = extension.settings
-        self.text(f"### Eligible messages\n**Maximum message age** {settings['max_message_age_minutes']} min")
+        self.text(f"### Eligible messages\n**Maximum message age:** {settings['max_message_age_minutes']} min")
 
         async def age(event, value):
             minutes = integer(value, "Maximum message age", maximum=10080)
@@ -842,25 +914,29 @@ class PanelView(ui.LayoutView):
         self.container.add_item(ui.Separator())
         self.text("### Emoji awards")
         awards = list(settings["reactions"].items())
-        self.text("\n".join(f"{reaction} · {points:,} points" for reaction, points in awards[:10]) or "No awards configured.")
+        self.text("\n".join(
+            f"{self.reputation_emoji_label(reaction)} · {points:,} points" for reaction, points in awards[:10]
+        ) or "No awards configured.")
 
         async def set_reaction(event, value, amount):
-            reaction = unicode_emoji(value)
+            reaction = reputation_emoji_key(value)
             points = integer(amount, "Reputation points", minimum=-(2**31) + 1)
             reactions = {**self.extension("reputation").settings["reactions"], reaction: points}
-            return await self.save("reputation", {"reactions": Jsonb(reactions)}, f"{reaction} is worth {points:,} reputation points.")
+            label = self.reputation_emoji_label(reaction)
+            return await self.save("reputation", {"reactions": Jsonb(reactions)}, f"{label} is worth {points:,} reputation points.")
 
         async def remove_reaction(event, value):
-            reaction = unicode_emoji(value)
+            reaction = reputation_emoji_key(value)
             reactions = dict(self.extension("reputation").settings["reactions"])
             if reaction not in reactions:
                 raise ValueError("That reaction is not configured.")
             del reactions[reaction]
-            return await self.save("reputation", {"reactions": Jsonb(reactions)}, f"Removed {reaction} from reputation reactions.")
+            label = self.reputation_emoji_label(reaction)
+            return await self.save("reputation", {"reactions": Jsonb(reactions)}, f"Removed {label} from reputation reactions.")
 
         buttons = [
-            self.form("Set emoji points", [("Emoji", text_input()), ("Reputation points", text_input(1))], set_reaction),
-            self.form("Remove emoji points", [("Emoji", text_input())], remove_reaction),
+            self.form("Set emoji points", [("Emoji or custom emoji ID", text_input()), ("Reputation points", text_input(1))], set_reaction),
+            self.form("Remove emoji points", [("Emoji or custom emoji ID", text_input())], remove_reaction),
         ]
         if len(awards) > 10:
             buttons.append(self.link("rules", "View all emoji awards"))
@@ -908,7 +984,7 @@ class PanelView(ui.LayoutView):
             ("activity_reaction_points", "Points per reaction added", 0),
             ("activity_reaction_cap", "Reaction points cap per message", 0),
         ]
-        self.text("### Awards and limits\n" + "\n".join(f"**{label}** {settings[key]}" for key, label, _ in fields))
+        self.text("### Awards and limits\n" + "\n".join(f"**{label}:** {settings[key]}" for key, label, _ in fields))
         self.channel_list("activity_channels", ACTIVITY_CHANNELS)
 
         async def awards(event, *values):
@@ -931,9 +1007,9 @@ class PanelView(ui.LayoutView):
         sources = {"both": "Reputation and activity", "reputation": "Reputation only", "activity": "Activity only"}
         curves = {"manual": "Manual", "arcane": "Arcane", "disgaea": "Disgaea", "linear": "Linear", "mee6": "MEE6"}
         self.text(
-            f"### Progression\n**Points that count** {sources[settings['level_points']]}\n"
-            f"**Level curve** {curves.get(settings['curve_type'], title(settings['curve_type']))}\n"
-            f"**Configured levels** {len(settings['levels'])}"
+            f"### Progression\n**Points that count:** {sources[settings['level_points']]}\n"
+            f"**Level curve:** {curves.get(settings['curve_type'], title(settings['curve_type']))}\n"
+            f"**Configured levels:** {len(settings['levels'])}"
         )
 
         async def source(event, values):
@@ -974,7 +1050,7 @@ class PanelView(ui.LayoutView):
             self.row(*level_buttons)
 
         self.container.add_item(ui.Separator())
-        self.text(f"### Level roles\n**Role stacking** {toggle_status(settings['stack'])}")
+        self.text(f"### Level roles\n**Role stacking:** {toggle_status(settings['stack'])}")
         role_buttons = [self.toggle("reputation", "stack", "Role stacking")]
         if settings["roles"]:
             role_buttons.append(self.link("rules", "View level roles", rule="roles"))
@@ -1129,8 +1205,8 @@ class PanelView(ui.LayoutView):
             return
         self.text(
             f"[View post]({self.post_link(group)})\n"
-            f"**Roles per member** {'One' if group['group_type'] == 'single' else 'Multiple'}\n"
-            f"**Remove role when reaction is removed** {toggle_status(group['remove_on_unreact'])}"
+            f"**Roles per member:** {'One' if group['group_type'] == 'single' else 'Multiple'}\n"
+            f"**Remove role when reaction is removed:** {toggle_status(group['remove_on_unreact'])}"
         )
         self.list_page([f"{reaction} · <@&{role_id}>" for reaction, role_id in group["reactions"].items()], group=self.group)
 

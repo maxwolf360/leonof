@@ -28,7 +28,7 @@ Choose a channel in **Welcome settings**, then enable welcome messages in **Feat
 
 ### Points and levels
 
-Reputation points come from configured emoji reactions to your messages in the server's reputation reaction channels. The message must have an attachment or embed and be within the configured age limit. Only reactions from other users count.
+Reputation points come from configured emoji reactions to your messages in the server's reputation reaction channels. The message must have an attachment or embed and be within the configured age limit. Only reactions from other users count. In **Reputation reactions**, enter a Unicode emoji or paste a custom emoji or its Discord ID to set an award.
 
 Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award when Leonof receives it. Those two awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
 
@@ -48,7 +48,9 @@ Each server has its own currency settings, member wallets, shop listings, and co
 
 The **Wallet** shows the balance, transaction history, and how many points are available to exchange. Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
 
-Use **Manage shop** to add and edit items. Each item has a title, description, HTTPS image link or Unicode emoji, price, and optional Discord role. Any member who can afford a listed item can buy one copy. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
+In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof needs permission to view that channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can fetch fresh image URLs for the shop and collections. Edit an item to replace its image. Items with older URL or emoji artwork can be given an uploaded image from the same form.
+
+Each item has a title, description, image, price, and optional Discord role. Any member who can afford a listed item can buy one copy. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
 
 ## Running locally
 

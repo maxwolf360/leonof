@@ -92,10 +92,10 @@ class Reputation(commands.Cog):
         if not settings.get("enabled"):
             return
 
-        reaction = payload.emoji.name
+        reaction_key = str(payload.emoji.id or payload.emoji.name)
         member = payload.member
-        reputation = payload.emoji.is_unicode_emoji() and (
-            removed or (payload.channel_id in settings["reaction_channels"] and reaction in settings["reactions"])
+        reputation = removed or (
+            payload.channel_id in settings["reaction_channels"] and reaction_key in settings["reactions"]
         )
         activity = (
             not removed and member is not None and not member.bot and not member.system
@@ -107,7 +107,6 @@ class Reputation(commands.Cog):
             return
 
         # Keep rapid adds and removals in gateway order across message fetches.
-        reaction_key = str(payload.emoji.id or reaction)
         key = (payload.message_id, payload.user_id, reaction_key)
         lock = self.reaction_locks.setdefault(key, asyncio.Lock())
         async with lock:
@@ -122,10 +121,8 @@ class Reputation(commands.Cog):
                 author = await self.fetch_member(message.guild, message.author.id)
                 if author:
                     user = self.points_user(settings, author)
-                    if removed:
-                        await user.lose_reaction(message, reaction, payload.user_id)
-                    else:
-                        await user.receive_reaction(message, reaction, payload.user_id)
+                    update = user.lose_reaction if removed else user.receive_reaction
+                    await update(message, reaction_key, payload.user_id, label=str(payload.emoji))
 
             if activity:
                 user = self.points_user(settings, member)
@@ -217,9 +214,9 @@ class ReputationUser:
             heading, change = "🎉 Level Up", "gained a level!"
         else:
             heading, change = "📉 Level Lost", "lost a level."
-        text = f"## {heading}\n{self.member.mention} {change}\n**Level** {old_level} → {self.level}"
+        text = f"## {heading}\n{self.member.mention} {change}\n**Level:** {old_level} → {self.level}"
         if self.points_for_next_level is not None:
-            text += f"\n**Points until next level** {self.points_for_next_level}"
+            text += f"\n\n*{self.points_for_next_level:,} points until next level.*"
         await self.send_notice("announcements_channel_id", text, thumbnail=True)
 
     async def send_notice(self, setting, text, *, thumbnail=False):
@@ -307,27 +304,27 @@ class ReputationUser:
             if await self.db_activity_history.award(message.id, reaction, points, datetime.now(timezone.utc)):
                 await self.refresh_progress()
 
-    async def receive_reaction(self, message: discord.Message, emoji: str, reacter_id: int):
+    async def receive_reaction(self, message: discord.Message, reaction_key: str, reacter_id: int, *, label: str):
         async with self.lock:
             await self.async_init()
-            points = self.settings["reactions"][emoji]
+            points = self.settings["reactions"][reaction_key]
             deadline = message.created_at + timedelta(minutes=self.settings["max_message_age_minutes"])
             awarded = await self.db_reaction_history.award(
-                self.member.id, reacter_id, message.id, self.guild.id, emoji, points, deadline
+                self.member.id, reacter_id, message.id, self.guild.id, reaction_key, points, deadline
             )
             if awarded:
                 await self.refresh_progress()
-                await self.announce_reaction(message, emoji, reacter_id, points, removed=False)
+                await self.announce_reaction(message, label, reacter_id, points, removed=False)
 
-    async def lose_reaction(self, message: discord.Message, emoji: str, reacter_id: int):
+    async def lose_reaction(self, message: discord.Message, reaction_key: str, reacter_id: int, *, label: str):
         async with self.lock:
             await self.async_init()
             points = await self.db_reaction_history.revoke(
-                self.member.id, reacter_id, message.id, self.guild.id, emoji
+                self.member.id, reacter_id, message.id, self.guild.id, reaction_key
             )
             if points is not None:
                 await self.refresh_progress()
-                await self.announce_reaction(message, emoji, reacter_id, points, removed=True)
+                await self.announce_reaction(message, label, reacter_id, points, removed=True)
 
     async def announce_reaction(self, message, emoji, reacter_id, points, *, removed):
         if not self.settings["verbose_messages"]:
@@ -339,7 +336,7 @@ class ReputationUser:
             description = f"<@{reacter_id}> gave reputation points to {self.member.mention}!"
         outcome = "Removed" if removed else "Reaction"
         amount = -points if removed else points
-        text = f"{description}\n**{outcome}** {emoji} · **Points** {amount}\n[View message]({message.jump_url})"
+        text = f"{description}\n**{outcome}:** {emoji}\n**Points:** {amount:,}\n**Message:** {message.jump_url}"
         if self.points_for_next_level is not None:
-            text += f"\n{self.points_for_next_level} points until next level."
+            text += f"\n\n*{self.points_for_next_level:,} points until next level.*"
         await self.send_notice("verbose_messages_channel_id", text)

@@ -150,6 +150,8 @@ CREATE TABLE IF NOT EXISTS currency_settings
     points_per_currency int NOT NULL DEFAULT 1 CHECK (points_per_currency > 0)
 );
 
+ALTER TABLE currency_settings ADD COLUMN IF NOT EXISTS media_channel_id bigint;
+
 CREATE TABLE IF NOT EXISTS currency_balances
 (
     guild_id bigint,
