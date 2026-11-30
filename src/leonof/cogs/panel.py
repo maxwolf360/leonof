@@ -22,7 +22,7 @@ from leonof.util import logger
 
 
 PAGES = {
-    "home": "Leonof",
+    "home": "Dashboard",
     "points": "Member points",
     "leaderboard": "Reputation leaderboard",
     "rules": "Reactions, levels, and roles",
@@ -63,6 +63,7 @@ SETTINGS_PARENTS = {
     "currency": "currency_settings",
     "manage_shop": "currency_settings",
 }
+ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"status"}
 FEATURES = {
     "welcome": ("Welcome messages", "welcome", "Greet new members and remove their welcome messages when they leave."),
     "reputation": ("Points", "points_settings", "Set up reputation, activity, levels, and point announcements."),
@@ -219,8 +220,8 @@ class PanelView(ui.LayoutView):
 
         return self.button(label or PAGES[page], navigate, style=style)
 
-    def section(self, text, button):
-        self.container.add_item(ui.Section(ui.TextDisplay(text), accessory=button))
+    def section(self, text, accessory):
+        self.container.add_item(ui.Section(ui.TextDisplay(text), accessory=accessory))
 
     def reputation_cog(self):
         return self.bot.get_cog("Reputation")
@@ -238,7 +239,7 @@ class PanelView(ui.LayoutView):
         return True
 
     async def interaction_check(self, interaction):
-        return await self.allowed(interaction, admin=self.page in SETTINGS_PARENTS)
+        return await self.allowed(interaction, admin=self.page in ADMIN_PAGES)
 
     async def render(self, interaction, status=None):
         parent = SETTINGS_PARENTS.get(self.page, "home")
@@ -267,7 +268,7 @@ class PanelView(ui.LayoutView):
         await interaction.edit_original_response(view=self, allowed_mentions=NO_MENTIONS)
 
     async def open_page(self, interaction, page, **state):
-        if page not in PAGES or not await self.allowed(interaction, admin=page in SETTINGS_PARENTS):
+        if page not in PAGES or not await self.allowed(interaction, admin=page in ADMIN_PAGES):
             return
         await interaction.response.defer()
         await PanelView(self.cog, interaction, page, **state).render(interaction)
@@ -405,15 +406,37 @@ class PanelView(ui.LayoutView):
             self.select(ui.Select(placeholder="Remove configured channels", options=options, max_values=len(options)), remove_configured)
 
     async def show_home(self, interaction):
-        self.text("### Member tools")
-        if self.extension("reputation"):
+        member = interaction.user
+        reputation = self.extension("reputation")
+        currency = self.extension("currency")
+        summary = [f"### {title(member.display_name)}"]
+        if reputation:
+            points = DbReputationPoints(self.bot.db, self.guild.id)
+            balance = await points.read(self.owner) or {"points_received": 0, "activity_points": 0}
+            settings = reputation.settings
+            level = bisect.bisect(settings["levels"], level_points(settings, balance))
+            summary.extend([
+                f"**Reputation points** {balance['points_received'] or 0:,} · **Activity points** {balance['activity_points']:,}",
+                f"**Level** {level}",
+            ])
+        if currency:
+            db = self.bot.get_cog("Currency").db(self.guild.id)
+            wallet = await db.wallet(self.owner)
+            summary.append(f"**Wallet** {amount_label(wallet['balance'], currency.settings)}")
+
+        self.section("\n".join(summary), ui.Thumbnail(
+            member.display_avatar.url, description=f"{member.display_name}’s avatar",
+        ))
+        self.container.add_item(ui.Separator())
+
+        if reputation:
             self.text("**Points and levels**\nCheck balances, standings, and how points are earned.")
             self.row(
                 self.link("points", "My points"),
                 self.link("leaderboard", "Leaderboard"),
                 self.link("rules", "Point rules"),
             )
-        if self.extension("currency"):
+        if currency:
             self.text("**Currency and shop**\nClaim payday, exchange points, and collect items.")
             self.row(self.link("wallet"), self.link("shop"), self.link("collection"))
         if interaction.permissions.administrator:
@@ -422,7 +445,8 @@ class PanelView(ui.LayoutView):
                 "### Server administration\nTurn features on or off and configure them for this server.",
                 self.link("settings", style=discord.ButtonStyle.primary),
             )
-        self.row(self.link("status"))
+            self.container.add_item(ui.Separator(spacing=discord.SeparatorSpacing.small))
+            self.row(self.link("status", "Ping bot"))
 
     async def show_settings(self, interaction):
         self.section(
