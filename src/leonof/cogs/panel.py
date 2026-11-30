@@ -1,0 +1,1043 @@
+import asyncio
+import bisect
+import io
+import json
+import re
+
+from collections import defaultdict
+from copy import deepcopy
+from urllib.parse import urlsplit
+
+import discord
+import emoji
+from discord import app_commands, ui
+from discord.ext import commands
+from psycopg.types.json import Jsonb
+
+from leonof.cogs.currency import Exchange, amount_label
+from leonof.cogs.reputation import level_points
+from leonof.db import DbReactionRolesGroups, DbReputationPoints
+from leonof.messages import message_view
+from leonof.util import logger
+
+
+PAGES = {
+    "points": "Member points",
+    "leaderboard": "Reputation leaderboard",
+    "rules": "Reactions, levels, and roles",
+    "wallet": "Wallet",
+    "shop": "Shop",
+    "collection": "My collection",
+    "status": "Bot status",
+    "welcome": "Welcome settings",
+    "reputation": "Reputation settings",
+    "activity": "Activity settings",
+    "leveling": "Leveling settings",
+    "reaction_roles": "Reaction roles",
+    "currency": "Currency settings",
+    "manage_shop": "Manage shop",
+}
+ADMIN_PAGES = {"welcome", "reputation", "activity", "leveling", "reaction_roles", "currency", "manage_shop"}
+CURRENCY_PAGES = {"wallet", "shop", "collection", "currency", "manage_shop"}
+TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
+ACTIVITY_CHANNELS = [
+    *TEXT_CHANNELS,
+    discord.ChannelType.public_thread,
+    discord.ChannelType.private_thread,
+    discord.ChannelType.news_thread,
+    discord.ChannelType.voice,
+    discord.ChannelType.stage_voice,
+]
+NO_MENTIONS = discord.AllowedMentions.none()
+PAGE_SIZE = 15
+CURVES = {
+    "arcane": lambda level: 100 * level + 75,
+    "disgaea": lambda level: 100 + 0.04 * level**3 + 0.8 * level**2 + 2 * level + 0.5,
+    "linear": lambda level: 100 + 20 * level,
+    "mee6": lambda level: 5 * level**2 + 50 * level + 100,
+}
+
+
+def integer(value, label, *, minimum=0, maximum=2**31 - 1):
+    try:
+        result = int(value)
+    except ValueError:
+        raise ValueError(f"{label} must be a whole number.") from None
+    if not minimum <= result <= maximum:
+        raise ValueError(f"{label} must be between {minimum:,} and {maximum:,}.")
+    return result
+
+
+def unicode_emoji(value):
+    reaction = value.strip()
+    if not emoji.is_emoji(reaction):
+        raise ValueError("Enter one Unicode emoji.")
+    return reaction
+
+
+def title(value):
+    return discord.utils.escape_markdown(value)
+
+
+def channel_name(channel_id):
+    return f"<#{channel_id}>" if channel_id else "No channel selected"
+
+
+def toggle_status(enabled):
+    return "On" if enabled else "Off"
+
+
+def text_input(default=None, *, limit=100, paragraph=False, required=True):
+    return ui.TextInput(
+        default=str(default) if default is not None else None,
+        max_length=limit,
+        style=discord.TextStyle.paragraph if paragraph else discord.TextStyle.short,
+        required=required,
+    )
+
+
+def choices(options, current=None):
+    return [discord.SelectOption(label=label, value=value, default=value == current) for value, label in options.items()]
+
+
+async def ephemeral(interaction, text):
+    params = {"view": message_view(text), "ephemeral": True, "allowed_mentions": NO_MENTIONS}
+    if interaction.response.is_done():
+        await interaction.followup.send(**params)
+    else:
+        await interaction.response.send_message(**params)
+
+
+class Panel(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.guild_locks = defaultdict(asyncio.Lock)
+
+    @app_commands.command(name="leonof", description="Open Leonof's points and server settings panel")
+    @app_commands.guild_only()
+    async def leonof(self, interaction: discord.Interaction):
+        if interaction.guild_id not in self.bot.guild_settings:
+            await ephemeral(interaction, "Leonof is still loading settings for this server. Try again shortly.")
+            return
+        await interaction.response.defer(ephemeral=True)
+        await PanelView(self, interaction, "points").render(interaction)
+
+
+class PanelForm(ui.Modal):
+    def __init__(self, label, fields, submit, check):
+        super().__init__(title=label, timeout=300)
+        self.fields = fields
+        self.submit = submit
+        self.check = check
+        for name, item in fields:
+            if not isinstance(item, ui.TextInput):
+                item.required = item.min_values > 0
+            self.add_item(ui.Label(text=name, component=item))
+
+    async def interaction_check(self, interaction):
+        return await self.check(interaction)
+
+    async def on_submit(self, interaction):
+        values = [item.value if isinstance(item, ui.TextInput) else item.values for _, item in self.fields]
+        await self.submit(interaction, *values)
+
+
+class PanelView(ui.LayoutView):
+    def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
+                 exchange=None, before=None):
+        super().__init__(timeout=600)
+        self.cog = cog
+        self.bot = cog.bot
+        self.guild = interaction.guild
+        self.owner = interaction.user.id
+        self.page = page
+        self.index = index
+        self.member_id = member_id or self.owner
+        self.group = group
+        self.rule = rule
+        self.limit = limit
+        self.exchange = exchange
+        self.before = before
+        self.container = ui.Container(accent_color=discord.Color.blurple())
+        self.add_item(self.container)
+
+    def extension(self, name):
+        extension = self.bot.guild_settings.get(self.guild.id, {}).get(name)
+        return extension if extension and extension.settings else None
+
+    def button(self, label, callback, *, style=discord.ButtonStyle.secondary):
+        item = ui.Button(label=label, style=style)
+        item.callback = callback
+        return item
+
+    def select(self, item, callback):
+        async def selected(interaction):
+            await callback(interaction, item.values)
+
+        item.callback = selected
+        self.row(item)
+
+    def row(self, *items):
+        self.container.add_item(ui.ActionRow(*items))
+
+    def text(self, text):
+        self.container.add_item(ui.TextDisplay(text))
+
+    def reputation_cog(self):
+        return self.bot.get_cog("Reputation")
+
+    def groups(self):
+        return DbReactionRolesGroups(self.bot.db, self.guild.id)
+
+    async def allowed(self, interaction, *, admin=False):
+        if interaction.guild_id != self.guild.id or interaction.user.id != self.owner:
+            await ephemeral(interaction, "Open your own panel with /leonof.")
+            return False
+        if admin and not interaction.permissions.administrator:
+            await ephemeral(interaction, "Server administrator permission is required.")
+            return False
+        return True
+
+    async def interaction_check(self, interaction):
+        return await self.allowed(interaction, admin=self.page in ADMIN_PAGES)
+
+    async def render(self, interaction, status=None):
+        self.text(f"## {PAGES[self.page]}")
+        available = {
+            page: label for page, label in PAGES.items()
+            if (page not in ADMIN_PAGES or interaction.permissions.administrator)
+            and (page not in CURRENCY_PAGES or self.extension("currency"))
+        }
+
+        async def navigate(event, values):
+            await self.open_page(event, values[0])
+
+        self.select(ui.Select(placeholder="Go to a page", options=choices(available, self.page)), navigate)
+        if status:
+            self.text(status)
+        await getattr(self, f"show_{self.page}")(interaction)
+        await interaction.edit_original_response(view=self, allowed_mentions=NO_MENTIONS)
+
+    async def open_page(self, interaction, page, **state):
+        if page not in PAGES or not await self.allowed(interaction, admin=page in ADMIN_PAGES):
+            return
+        await interaction.response.defer()
+        await PanelView(self.cog, interaction, page, **state).render(interaction)
+
+    async def change(self, interaction, action):
+        if not await self.interaction_check(interaction):
+            return
+        await interaction.response.defer()
+        try:
+            async with self.cog.guild_locks[self.guild.id]:
+                status = await action()
+        except ValueError as error:
+            status = f"**Unable to save**\n{error}"
+        except discord.HTTPException as error:
+            logger.warning(f"Discord rejected a panel action in guild {self.guild.id}: {error}")
+            status = "Discord could not complete the request. Check Leonof’s channel and role permissions."
+        except Exception:
+            logger.exception(f"Panel action failed in guild {self.guild.id}")
+            status = "Leonof could not save that change."
+        exchange = status if isinstance(status, Exchange) else None
+        await PanelView(
+            self.cog, interaction, self.page, index=self.index,
+            group=self.group, exchange=exchange, before=self.before,
+        ).render(interaction, None if exchange else status)
+
+    def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary):
+        async def open_form(interaction):
+            if not await self.interaction_check(interaction):
+                return
+
+            async def submit(event, *values):
+                await self.change(event, lambda: action(event, *values))
+
+            await interaction.response.send_modal(PanelForm(label, deepcopy(fields), submit, self.interaction_check))
+
+        return self.button(label, open_form, style=style)
+
+    async def save(self, extension, changes, status="Settings saved."):
+        await self.extension(extension).update(changes)
+        return status
+
+    def toggle(self, extension, field, label):
+        async def update(interaction):
+            async def action():
+                enabled = not self.extension(extension).settings[field]
+                return await self.save(extension, {field: enabled}, f"{label} is {toggle_status(enabled).lower()}.")
+
+            await self.change(interaction, action)
+
+        enabled = self.extension(extension).settings[field]
+        return self.button(f"{'Disable' if enabled else 'Enable'} {label.lower()}", update)
+
+    def export(self, extension):
+        async def send(interaction):
+            if not await self.allowed(interaction, admin=True):
+                return
+            settings = dict(self.extension(extension).settings)
+            del settings["guild_id"]
+            filename = f"{extension}_settings.json"
+            data = io.BytesIO(json.dumps(settings, indent=4, ensure_ascii=False).encode())
+            await interaction.response.send_message(
+                view=message_view("## Settings export", filename=filename),
+                file=discord.File(data, filename=filename),
+                ephemeral=True,
+                allowed_mentions=NO_MENTIONS,
+            )
+
+        return self.button("Export settings", send)
+
+    def list_page(self, lines, **state):
+        final = max(0, (len(lines) - 1) // PAGE_SIZE)
+        index = min(self.index, final)
+        start = index * PAGE_SIZE
+        body = "\n".join(lines[start:start + PAGE_SIZE])
+        self.text(body or "None configured.")
+        if final:
+            self.text(f"Page {index + 1} of {final + 1}")
+
+            async def previous(interaction):
+                await self.open_page(interaction, self.page, index=index - 1, **state)
+
+            async def following(interaction):
+                await self.open_page(interaction, self.page, index=index + 1, **state)
+
+            back, forward = self.button("Previous", previous), self.button("Next", following)
+            back.disabled = index == 0
+            forward.disabled = index == final
+            self.row(back, forward)
+        return start
+
+    def channel_setting(self, extension, field, label):
+        async def update(interaction, channels):
+            channel_id = channels[0].id if channels else None
+            await self.change(interaction, lambda: self.save(extension, {field: channel_id}))
+
+        selected = self.extension(extension).settings[field]
+        channel = self.guild.get_channel(selected) if selected else None
+        self.select(ui.ChannelSelect(
+            placeholder=label, channel_types=TEXT_CHANNELS, min_values=0, default_values=[channel] if channel else [],
+        ), update)
+
+    def channel_list(self, field, channel_types):
+        settings = self.extension("reputation").settings
+        configured = settings[field]
+        self.text("**Configured channels**")
+        start = self.list_page([channel_name(channel_id) for channel_id in configured])
+
+        async def update(interaction, channels, *, remove):
+            async def action():
+                current = self.extension("reputation").settings[field]
+                selected = {channel.id for channel in channels}
+                edited = [channel_id for channel_id in current if channel_id not in selected] if remove else sorted(set(current) | selected)
+                return await self.save("reputation", {field: Jsonb(edited)})
+
+            await self.change(interaction, action)
+
+        async def add(interaction, channels):
+            await update(interaction, channels, remove=False)
+
+        async def remove(interaction, channels):
+            await update(interaction, channels, remove=True)
+
+        self.select(ui.ChannelSelect(placeholder="Add channels", channel_types=channel_types, max_values=25), add)
+        if configured:
+            options = []
+            for channel_id in configured[start:start + PAGE_SIZE]:
+                channel = self.guild.get_channel_or_thread(channel_id)
+                label = f"#{channel.name}" if channel else f"Deleted channel {channel_id}"
+                options.append(discord.SelectOption(label=label[:100], value=str(channel_id)))
+
+            async def remove_configured(interaction, values):
+                await remove(interaction, [discord.Object(id=int(value)) for value in values])
+
+            self.select(ui.Select(placeholder="Remove configured channels", options=options, max_values=len(options)), remove_configured)
+
+    async def show_wallet(self, interaction):
+        currency = self.bot.get_cog("Currency")
+        if currency is None:
+            self.text("Currency is unavailable.")
+            return
+        settings = currency.settings(self.guild.id)
+        db = currency.db(self.guild.id)
+        wallet = await db.wallet(self.owner)
+        self.text(f"**{title(settings['name'])} balance** {amount_label(wallet['balance'], settings)}")
+        if self.exchange:
+            quote = self.exchange
+            self.text(
+                f"Exchange **{quote.points:,} {quote.source} points** for **{quote.currency}**.\n"
+                f"**Level** {quote.old_level} → {quote.new_level}"
+            )
+            if quote.lost_roles:
+                self.text("**Roles you’ll lose** " + ", ".join(f"<@&{role_id}>" for role_id in quote.lost_roles))
+
+            async def confirm(event):
+                await self.change(event, lambda: currency.confirm_exchange(event.user, quote))
+
+            async def cancel(event):
+                await self.open_page(event, "wallet")
+
+            self.row(
+                self.button("Confirm exchange", confirm, style=discord.ButtonStyle.primary),
+                self.button("Cancel", cancel),
+            )
+            return
+
+        if settings["enabled"]:
+            balance = await DbReputationPoints(self.bot.db, self.guild.id).read(self.owner)
+            if balance:
+                pending = await db.pending_reputation(self.owner)
+                reputation = balance["points_received"] or 0
+                self.text(
+                    f"**Available to exchange** {max(0, reputation - pending):,} reputation points · "
+                    f"{balance['activity_points']:,} activity points"
+                )
+            self.text(f"**Exchange rate** {settings['points_per_currency']:,} points per {amount_label(1, settings)}")
+
+            async def quote(event, source, points):
+                return await currency.exchange_quote(event.user, source[0], integer(points, "Points", minimum=1))
+
+            exchange = self.form("Exchange points", [
+                ("Points to use", ui.Select(options=choices({"reputation": "Reputation", "activity": "Activity"}))),
+                ("Number of points", text_input()),
+            ], quote)
+            controls = [exchange]
+            if settings["payday_amount"]:
+                async def payday(event):
+                    await self.change(event, lambda: currency.claim_payday(event.user))
+
+                controls.append(self.button("Claim payday", payday, style=discord.ButtonStyle.primary))
+                self.text(f"**Payday** {amount_label(settings['payday_amount'], settings)} every 24 hours")
+            self.row(*controls)
+        else:
+            self.text("Currency is disabled in this server.")
+
+        history = await db.history(self.owner, self.before)
+        self.text("**Transaction history**")
+        lines = []
+        for entry in history[:15]:
+            kind = entry["kind"]
+            if kind == "payday":
+                label = "Payday"
+            elif kind == "purchase":
+                label = title((entry["title"] or "Shop purchase")[:100])
+            else:
+                label = f"Exchanged {entry['points_spent']:,} {kind} points"
+            sign = "+" if entry["amount"] > 0 else "−"
+            amount = amount_label(abs(entry["amount"]), settings)
+            lines.append(f"{discord.utils.format_dt(entry['date'], 'd')} · {label} · {sign}{amount}")
+        self.text("\n".join(lines) or "No transactions yet.")
+        if len(history) > 15 or self.before:
+            async def older(event):
+                await self.open_page(event, "wallet", before=history[14]["transaction_id"])
+
+            async def newest(event):
+                await self.open_page(event, "wallet")
+
+            buttons = [self.button("Older transactions", older)] if len(history) > 15 else []
+            if self.before:
+                buttons.append(self.button("Latest transactions", newest))
+            self.row(*buttons)
+
+    async def show_currency(self, interaction):
+        settings = self.bot.get_cog("Currency").settings(self.guild.id)
+        self.text(
+            f"**Currency** {title(settings['name'])} · {title(settings['symbol'])}\n"
+            f"**Enabled** {toggle_status(settings['enabled'])}\n"
+            f"**Payday allowance** {amount_label(settings['payday_amount'], settings)}\n"
+            f"**Exchange rate** {settings['points_per_currency']:,} points per {amount_label(1, settings)}"
+        )
+
+        async def edit(event, name, symbol, payday, rate):
+            name, symbol = name.strip(), symbol.strip()
+            if not name or not symbol or "\n" in name or "\n" in symbol:
+                raise ValueError("Enter a currency name and symbol.")
+            changes = {
+                "name": name,
+                "symbol": symbol,
+                "payday_amount": integer(payday, "Payday allowance"),
+                "points_per_currency": integer(rate, "Points per currency unit", minimum=1),
+            }
+            return await self.save("currency", changes)
+
+        self.row(self.toggle("currency", "enabled", "Currency"), self.form("Edit currency", [
+            ("Currency name", text_input(settings["name"], limit=50)),
+            ("Currency symbol", text_input(settings["symbol"], limit=12)),
+            ("Payday allowance (0 disables it)", text_input(settings["payday_amount"])),
+            ("Points per currency unit", text_input(settings["points_per_currency"])),
+        ], edit))
+
+    async def show_shop(self, interaction):
+        await self.show_items(interaction)
+
+    async def show_collection(self, interaction):
+        await self.show_items(interaction)
+
+    async def show_manage_shop(self, interaction):
+        await self.show_items(interaction)
+
+    async def show_items(self, interaction):
+        currency = self.bot.get_cog("Currency")
+        settings = currency.settings(self.guild.id)
+        db = currency.db(self.guild.id)
+        shop = self.page == "shop"
+        admin = self.page == "manage_shop"
+        if shop and not settings["enabled"]:
+            self.text("The shop is disabled in this server.")
+            return
+        items = await db.items(None if admin else self.owner, owned_only=self.page == "collection", admin=admin)
+        if shop:
+            items = [item for item in items if item["listed"]]
+            wallet = await db.wallet(self.owner)
+            self.text(f"**Wallet** {amount_label(wallet['balance'], settings)}")
+        if admin:
+            self.row(self.item_form(db))
+        if not items:
+            self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
+            return
+
+        index = min(self.index, len(items) - 1)
+        item = items[index]
+        if item["image"].startswith("https://"):
+            picture = discord.MediaGalleryItem(item["image"], description=item["title"])
+            self.container.add_item(ui.MediaGallery(picture))
+            icon = ""
+        else:
+            icon = item["image"] + " "
+        self.text(f"### {icon}{title(item['title'])}\n{item['description']}")
+        role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
+        if role_id:
+            self.text(f"**Included role** <@&{role_id}>")
+        if item["owned"]:
+            self.text("**Owned**")
+        if shop or admin:
+            self.text(f"**Price** {amount_label(item['price'], settings)}")
+        if admin:
+            self.text("**Listed**" if item["listed"] else "**Unlisted**")
+
+            async def toggle_item(event):
+                async def action():
+                    await db.set_listed(item["item_id"], not item["listed"])
+                    return "Listing updated."
+
+                await self.change(event, action)
+
+            action = "Unlist item" if item["listed"] else "List item"
+            self.row(self.item_form(db, item), self.button(action, toggle_item))
+        elif shop and not item["owned"]:
+            async def buy(event):
+                await self.change(event, lambda: currency.buy(event.user, item))
+
+            purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
+            purchase.disabled = wallet["balance"] < item["price"]
+            self.row(purchase)
+        elif item["role_pending"]:
+            async def claim_role(event):
+                async def action():
+                    if not await currency.deliver_role(event.user, item["item_id"]):
+                        raise ValueError("Leonof could not grant this role. Ask a server administrator to check its permissions.")
+                    return "Your purchased role was granted."
+
+                await self.change(event, action)
+
+            self.row(self.button("Claim role", claim_role))
+
+        if len(items) > 1:
+            self.text(f"Item {index + 1} of {len(items)}")
+
+            async def previous(event):
+                await self.open_page(event, self.page, index=index - 1)
+
+            async def following(event):
+                await self.open_page(event, self.page, index=index + 1)
+
+            back, forward = self.button("Previous", previous), self.button("Next", following)
+            back.disabled = index == 0
+            forward.disabled = index == len(items) - 1
+            self.row(back, forward)
+
+    def item_form(self, db, item=None):
+        values = item or {}
+        role_id = values.get("role_id")
+        role = self.guild.get_role(role_id) if role_id else None
+
+        async def save(event, heading, description, image, price, roles):
+            heading, description, image = heading.strip(), description.strip(), image.strip()
+            if not heading or not description:
+                raise ValueError("Enter an item title and description.")
+            if not emoji.is_emoji(image):
+                address = urlsplit(image)
+                if address.scheme != "https" or not address.hostname or address.username or any(c.isspace() for c in image):
+                    raise ValueError("Enter an HTTPS image link or one Unicode emoji.")
+                image = address.geturl()
+            price = integer(price, "Price", minimum=1)
+            selected = roles[0] if roles else None
+            if selected and not selected.is_assignable():
+                raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
+            await db.save_item(
+                values.get("item_id"), heading, description, image, price, selected.id if selected else None,
+            )
+            return "Item saved."
+
+        return self.form("Edit item" if item else "Add item", [
+            ("Title", text_input(values.get("title"))),
+            ("Description", text_input(values.get("description"), limit=1000, paragraph=True)),
+            ("Image URL or emoji", text_input(values.get("image"), limit=500)),
+            ("Price in currency units", text_input(values.get("price"))),
+            ("Included role (optional)", ui.RoleSelect(
+                min_values=0, default_values=[discord.Object(id=role_id)] if role else [],
+            )),
+        ], save)
+
+    async def show_status(self, interaction):
+        self.text("Pong 🏓")
+
+    async def show_points(self, interaction):
+        extension = self.extension("reputation")
+        if not extension or not extension.settings["enabled"]:
+            self.text("Points are disabled in this server.")
+            return
+        reputation = self.reputation_cog()
+        member = await reputation.fetch_member(self.guild, self.member_id)
+        if member:
+            user = reputation.points_user(extension.settings, member)
+            await user.async_init()
+            text = (f"{member.mention}\n**Reputation points** {user.points_received:,}\n"
+                    f"**Activity points** {user.activity_points:,}\n**Level** {user.level}")
+            if user.points_for_next_level is not None:
+                text += f"\n**Points until next level** {user.points_for_next_level:,}"
+            self.text(text)
+        else:
+            self.text("That member is no longer in this server.")
+
+        async def view_member(event, members):
+            await self.open_page(event, "points", member_id=members[0].id)
+
+        self.select(ui.UserSelect(placeholder="View a member"), view_member)
+        if self.member_id != self.owner:
+            async def my_points(event):
+                await self.open_page(event, "points")
+
+            self.row(self.button("My points", my_points))
+
+    async def show_leaderboard(self, interaction):
+        extension = self.extension("reputation")
+        if not extension or not extension.settings["enabled"]:
+            self.text("Points are disabled in this server.")
+            return
+        settings = extension.settings
+        points = DbReputationPoints(self.bot.db, self.guild.id)
+        leaders = (await points.read_top_25())[:self.limit]
+        lines = []
+        for i, row in enumerate(leaders, start=1):
+            name = f"<@{row['member_id']}>" if self.guild.get_member(row["member_id"]) else "Unknown member"
+            level = bisect.bisect(settings["levels"], level_points(settings, row))
+            lines.append(f"{i}. {name} · {row['points_received']:,} points · Level {level}")
+        self.text("\n".join(lines) or "No reputation points yet.")
+
+        async def set_limit(event, values):
+            await self.open_page(event, "leaderboard", limit=int(values[0]))
+
+        sizes = {str(size): f"Top {size}" for size in range(1, 26)}
+        self.select(ui.Select(placeholder="Choose leaderboard size", options=choices(sizes, str(self.limit))), set_limit)
+
+    async def show_rules(self, interaction):
+        extension = self.extension("reputation")
+        if not extension:
+            self.text("Reputation is unavailable.")
+            return
+        settings = extension.settings
+        sections = {"reactions": "Reputation reactions", "levels": "Level thresholds", "roles": "Level roles"}
+
+        async def show_rule(event, values):
+            await self.open_page(event, "rules", rule=values[0])
+
+        self.select(ui.Select(options=choices(sections, self.rule)), show_rule)
+        if self.rule == "reactions":
+            lines = [f"{reaction} · {points:,} points"
+                     for reaction, points in sorted(settings["reactions"].items(), key=lambda entry: entry[1])]
+        elif self.rule == "levels":
+            lines = [f"Level {level} · {points:,} points" for level, points in enumerate(settings["levels"], start=1)]
+        else:
+            lines = [f"<@&{role_id}> · Level {level}"
+                     for role_id, level in sorted(settings["roles"].items(), key=lambda entry: entry[1])]
+        self.list_page(lines, rule=self.rule)
+
+    async def show_welcome(self, interaction):
+        extension = self.extension("welcome")
+        if not extension:
+            self.text("Welcome is unavailable.")
+            return
+        settings = extension.settings
+        self.text(
+            f"**Welcome messages** {toggle_status(settings['enabled'])}\n"
+            f"**Channel** {channel_name(settings['channel_id'])}\n"
+            f"**Remove messages when members leave** {toggle_status(settings['prune'])}"
+        )
+        self.channel_setting("welcome", "channel_id", "Welcome channel")
+        self.row(
+            self.toggle("welcome", "enabled", "Welcome messages"),
+            self.toggle("welcome", "prune", "Pruning"),
+            self.export("welcome"),
+        )
+
+    async def show_reputation(self, interaction):
+        extension = self.extension("reputation")
+        if not extension:
+            self.text("Reputation is unavailable.")
+            return
+        settings = extension.settings
+        self.text(
+            f"**Reputation and activity points** {toggle_status(settings['enabled'])}\n"
+            f"**Maximum message age** {settings['max_message_age_minutes']} min\n"
+            f"**Level and role announcements** {toggle_status(settings['announcements'])} · "
+            f"{channel_name(settings['announcements_channel_id'])}\n"
+            f"**Verbose point messages** {toggle_status(settings['verbose_messages'])} · "
+            f"{channel_name(settings['verbose_messages_channel_id'])}"
+        )
+        self.row(
+            self.toggle("reputation", "enabled", "Points"),
+            self.toggle("reputation", "announcements", "Announcements"),
+            self.toggle("reputation", "verbose_messages", "Verbose messages"),
+        )
+        self.channel_setting("reputation", "announcements_channel_id", "Announcements channel")
+        self.channel_setting("reputation", "verbose_messages_channel_id", "Verbose point messages channel")
+        self.channel_list("reaction_channels", TEXT_CHANNELS)
+
+        async def age(event, value):
+            minutes = integer(value, "Maximum message age", maximum=10080)
+            return await self.save("reputation", {"max_message_age_minutes": minutes})
+
+        async def set_reaction(event, value, amount):
+            reaction = unicode_emoji(value)
+            points = integer(amount, "Reputation points", minimum=-(2**31) + 1)
+            reactions = {**self.extension("reputation").settings["reactions"], reaction: points}
+            return await self.save("reputation", {"reactions": Jsonb(reactions)}, f"{reaction} is worth {points:,} reputation points.")
+
+        async def remove_reaction(event, value):
+            reaction = unicode_emoji(value)
+            reactions = dict(self.extension("reputation").settings["reactions"])
+            if reaction not in reactions:
+                raise ValueError("That reaction is not configured.")
+            del reactions[reaction]
+            return await self.save("reputation", {"reactions": Jsonb(reactions)}, f"Removed {reaction} from reputation reactions.")
+
+        self.row(
+            self.form("Set message age", [("Maximum age in minutes", text_input(settings["max_message_age_minutes"]))], age),
+            self.form("Set emoji points", [("Emoji", text_input()), ("Reputation points", text_input(1))], set_reaction),
+            self.form("Remove emoji points", [("Emoji", text_input())], remove_reaction),
+        )
+
+        async def edit_points(event, members, value):
+            current = self.extension("reputation").settings
+            if not current["enabled"]:
+                raise ValueError("Enable points first.")
+            points = integer(value, "Reputation points")
+            member = await self.reputation_cog().fetch_member(self.guild, members[0].id)
+            if member is None:
+                raise ValueError("That member is no longer in this server.")
+            await self.reputation_cog().points_user(current, member).set_points(points)
+            return f"Set {member.mention}’s reputation points to {points:,}."
+
+        self.row(
+            self.form("Adjust member points", [("Member", ui.UserSelect()), ("Reputation points", text_input())], edit_points),
+            self.export("reputation"),
+        )
+
+    async def show_activity(self, interaction):
+        extension = self.extension("reputation")
+        if not extension:
+            self.text("Activity is unavailable.")
+            return
+        settings = extension.settings
+        fields = [
+            ("activity_message_points", "Points per message", 0),
+            ("activity_media_points", "Extra points for image or video", 0),
+            ("activity_message_cooldown_seconds", "Message cooldown in seconds", 1),
+            ("activity_reaction_points", "Points per reaction added", 0),
+            ("activity_reaction_cap", "Reaction points cap per message", 0),
+        ]
+        self.text("\n".join(f"**{label}** {settings[key]}" for key, label, _ in fields))
+        self.channel_list("activity_channels", ACTIVITY_CHANNELS)
+
+        async def awards(event, *values):
+            changes = {
+                key: integer(value, label, minimum=minimum)
+                for (key, label, minimum), value in zip(fields, values)
+            }
+            return await self.save("reputation", changes)
+
+        self.row(self.form("Edit activity awards", [
+            (label, text_input(settings[key])) for key, label, _ in fields
+        ], awards))
+
+    async def show_leveling(self, interaction):
+        extension = self.extension("reputation")
+        if not extension:
+            self.text("Leveling is unavailable.")
+            return
+        settings = extension.settings
+        sources = {"both": "Reputation and activity", "reputation": "Reputation only", "activity": "Activity only"}
+        curves = {"manual": "Manual", "arcane": "Arcane", "disgaea": "Disgaea", "linear": "Linear", "mee6": "MEE6"}
+        self.text(
+            f"**Points that count** {sources[settings['level_points']]}\n"
+            f"**Level curve** {curves.get(settings['curve_type'], title(settings['curve_type']))}\n"
+            f"**Configured levels** {len(settings['levels'])}\n"
+            f"**Role stacking** {toggle_status(settings['stack'])}"
+        )
+
+        async def source(event, values):
+            await self.change(event, lambda: self.save(
+                "reputation", {"level_points": values[0]},
+                "Level points updated. Recalculate roles to apply the change to existing members.",
+            ))
+
+        async def curve(event, values):
+            selected = values[0]
+            changes = {"curve_type": selected}
+            if selected in CURVES:
+                formula = CURVES[selected]
+                changes["levels"] = Jsonb([int(sum(formula(x) for x in range(level))) for level in range(1, 101)])
+            await self.change(event, lambda: self.save(
+                "reputation", changes, "Level curve updated. Recalculate roles to apply the change to existing members.",
+            ))
+
+        self.select(ui.Select(placeholder="Points that count toward levels", options=choices(sources, settings["level_points"])), source)
+        self.select(ui.Select(placeholder="Choose a level curve", options=choices(curves, settings["curve_type"])), curve)
+        self.row(self.toggle("reputation", "stack", "Role stacking"))
+
+        async def thresholds(event, value):
+            if self.extension("reputation").settings["curve_type"] != "manual":
+                raise ValueError("Select the Manual curve before editing thresholds.")
+            levels = sorted(integer(item.strip(), "Level threshold") for item in value.split(",")) if value.strip() else []
+            return await self.save("reputation", {"levels": Jsonb(levels)}, "Thresholds saved. Recalculate roles to apply them.")
+
+        if settings["curve_type"] == "manual":
+            current = ", ".join(str(points) for points in settings["levels"])
+            self.row(self.form("Edit thresholds", [
+                ("Comma-separated point thresholds", text_input(current if len(current) <= 4000 else None,
+                                                                 limit=4000, paragraph=True, required=False))
+            ], thresholds))
+
+        async def set_role(event, roles, value):
+            role = roles[0]
+            if not role.is_assignable():
+                raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
+            level = integer(value, "Level")
+            configured = {**self.extension("reputation").settings["roles"], str(role.id): level}
+            return await self.save("reputation", {"roles": Jsonb(configured)}, f"Set {role.mention} at level {level}.")
+
+        async def remove_role(event, roles):
+            role = roles[0]
+            configured = dict(self.extension("reputation").settings["roles"])
+            if str(role.id) not in configured:
+                raise ValueError("That role is not configured for a level.")
+            del configured[str(role.id)]
+            return await self.save("reputation", {"roles": Jsonb(configured)}, f"Removed {role.mention} from level roles.")
+
+        async def recalculate(event):
+            async def action():
+                if not self.extension("reputation").settings["enabled"]:
+                    raise ValueError("Enable points first.")
+                updated, failed = await self.reputation_cog().recalculate_guild_roles(self.guild)
+                result = f"Recalculated level roles for {updated} members."
+                if failed:
+                    result += f" Could not update roles for {failed} members."
+                return result
+
+            await self.change(event, action)
+
+        self.row(
+            self.form("Set level role", [("Role", ui.RoleSelect()), ("Level", text_input())], set_role),
+            self.form("Remove level role", [("Role", ui.RoleSelect())], remove_role),
+            self.button("Recalculate roles", recalculate, style=discord.ButtonStyle.primary),
+        )
+
+    async def show_reaction_roles(self, interaction):
+        extension = self.extension("reaction_roles")
+        if not extension:
+            self.text("Reaction Roles is unavailable.")
+            return
+        if self.group:
+            await self.show_reaction_group()
+            return
+
+        groups = await self.groups().read_all()
+        self.text(f"**Reaction roles** {toggle_status(extension.settings['enabled'])}")
+        start = self.list_page([
+            f"**{title(group['group_name'][:65])}** · [View post]({self.post_link(group)})"
+            for group in groups
+        ])
+        listed = groups[start:start + PAGE_SIZE]
+        if listed:
+            options = [discord.SelectOption(label=group["group_name"][:100] or "Unnamed group", value=str(i))
+                       for i, group in enumerate(listed)]
+
+            async def manage(event, values):
+                await self.open_page(event, self.page, group=listed[int(values[0])]["group_name"])
+
+            self.select(ui.Select(placeholder="Manage a reaction role group", options=options), manage)
+
+        async def new_group(event, name, link, kind, remove):
+            name = name.strip()
+            if not name:
+                raise ValueError("Enter a group name.")
+            message = await self.message_from_link(link)
+            created = await self.groups().create(name, kind[0], remove[0] == "yes", message.id, message.channel.id)
+            if not created:
+                raise ValueError("A reaction role group already uses that name.")
+            return f"Created **{title(name)}** for [this post]({message.jump_url})."
+
+        async def publish(event, channels, heading, body, source, icon):
+            target = channels[0]
+            channel = self.guild.get_channel(target.id) or await self.guild.fetch_channel(target.id)
+            post = await channel.send(view=await self.post_view(heading, body, source, icon), allowed_mentions=NO_MENTIONS)
+            return f"Published [the reaction role post]({post.jump_url})."
+
+        async def edit(event, link, heading, body, source, icon):
+            post = await self.message_from_link(link)
+            if post.author.id != self.bot.user.id:
+                raise ValueError("Select a post authored by Leonof.")
+            await post.edit(
+                content=None, embed=None, attachments=[],
+                view=await self.post_view(heading, body, source, icon), allowed_mentions=NO_MENTIONS,
+            )
+            return f"Updated [the reaction role post]({post.jump_url})."
+
+        def post_fields():
+            return [
+                ("Title", text_input(limit=200)),
+                ("Body (or supply a source link)", text_input(limit=3600, paragraph=True, required=False)),
+                ("Source message link", text_input(limit=250, required=False)),
+                ("Show server icon", ui.Select(options=choices({"yes": "Yes", "no": "No"}, "no"))),
+            ]
+
+        self.row(self.toggle("reaction_roles", "enabled", "Reaction roles"), self.export("reaction_roles"))
+        self.row(
+            self.form("Create group", [
+                ("Group name", text_input()),
+                ("Message link", text_input(limit=250)),
+                ("Roles per member", ui.Select(options=choices({"single": "One", "multi": "Multiple"}, "multi"))),
+                ("Remove role when reaction is removed", ui.Select(options=choices({"yes": "Yes", "no": "No"}, "yes"))),
+            ], new_group),
+            self.form("Publish post", [("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)), *post_fields()], publish),
+            self.form("Edit post", [("Message link", text_input(limit=250)), *post_fields()], edit),
+        )
+
+    def post_link(self, group):
+        return f"https://discord.com/channels/{self.guild.id}/{group['channel_id']}/{group['message_id']}"
+
+    async def post_view(self, heading, body, source, icon):
+        heading, body = heading.strip(), body.strip()
+        if source.strip():
+            if body:
+                raise ValueError("Enter a body or a source message link.")
+            message = await self.message_from_link(source)
+            body = message.content.strip()
+        if not heading or not body:
+            raise ValueError("Enter a title and body.")
+        if len(heading) + len(body) + 4 > 4000:
+            raise ValueError("The title and body must fit within 4,000 characters.")
+        thumbnail = str(self.guild.icon.url) if self.guild.icon and icon[0] == "yes" else None
+        return message_view(f"## {heading}\n{body}", thumbnail=thumbnail)
+
+    async def message_from_link(self, link):
+        match = re.fullmatch(
+            r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?",
+            link.strip(),
+        )
+        if not match or int(match[1]) != self.guild.id:
+            raise ValueError("Enter a Discord message link from this server.")
+        try:
+            channel_id = int(match[2])
+            channel = self.guild.get_channel_or_thread(channel_id) or await self.guild.fetch_channel(channel_id)
+            if isinstance(channel, discord.abc.Messageable):
+                return await channel.fetch_message(int(match[3]))
+        except discord.NotFound:
+            pass
+        raise ValueError("That message could not be found in this server.")
+
+    async def show_reaction_group(self):
+        db_groups = self.groups()
+        group = await db_groups.read(self.group)
+
+        async def back(event):
+            await self.open_page(event, self.page)
+
+        self.row(self.button("All groups", back))
+        if not group:
+            self.text("This group no longer exists.")
+            return
+        self.text(
+            f"### {title(group['group_name'][:100])}\n"
+            f"[View post]({self.post_link(group)})\n"
+            f"**Roles per member** {'One' if group['group_type'] == 'single' else 'Multiple'}\n"
+            f"**Remove role when reaction is removed** {toggle_status(group['remove_on_unreact'])}"
+        )
+        self.list_page([f"{reaction} · <@&{role_id}>" for reaction, role_id in group["reactions"].items()], group=self.group)
+
+        async def get_group():
+            current = await db_groups.read(self.group)
+            if not current:
+                raise ValueError("This group no longer exists.")
+            return current
+
+        async def set_reaction(event, value, roles):
+            reaction = unicode_emoji(value)
+            role = roles[0]
+            if not role.is_assignable():
+                raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
+            current = await get_group()
+            existing = await db_groups.read_by_message_id(current["message_id"], reaction)
+            if existing and existing["group_id"] != current["group_id"]:
+                raise ValueError("This emoji belongs to another group on the same post.")
+            message = await self.message_from_link(self.post_link(current))
+            await message.add_reaction(reaction)
+            reactions = {**current["reactions"], reaction: role.id}
+            await db_groups.set_reactions(self.group, reactions)
+            return f"Set {reaction} to give {role.mention}."
+
+        async def remove_reaction(event, value):
+            reaction = unicode_emoji(value)
+            current = await get_group()
+            reactions = dict(current["reactions"])
+            if reaction not in reactions:
+                raise ValueError("That emoji is not configured in this group.")
+            try:
+                message = await self.message_from_link(self.post_link(current))
+                await message.clear_reaction(reaction)
+            except ValueError:
+                pass  # A deleted Discord message must not prevent removing its configuration.
+            del reactions[reaction]
+            await db_groups.set_reactions(self.group, reactions)
+            return f"Removed {reaction} from the group."
+
+        async def remove_group(event, confirmation):
+            if confirmation.strip() != "REMOVE":
+                raise ValueError("Type REMOVE to confirm.")
+            await get_group()
+            await db_groups.remove(self.group)
+            return f"Removed **{title(self.group[:100])}**."
+
+        async def edit_options(event, kind, remove):
+            await get_group()
+            await db_groups.set_options(self.group, kind[0], remove[0] == "yes")
+            return "Group settings saved."
+
+        self.row(self.form("Edit group settings", [
+            ("Roles per member", ui.Select(options=choices({"single": "One", "multi": "Multiple"}, group["group_type"]))),
+            ("Remove role when reaction is removed", ui.Select(options=choices(
+                {"yes": "Yes", "no": "No"}, "yes" if group["remove_on_unreact"] else "no"
+            ))),
+        ], edit_options))
+        self.row(
+            self.form("Set reaction role", [("Emoji", text_input()), ("Role", ui.RoleSelect())], set_reaction),
+            self.form("Remove reaction role", [("Emoji", text_input())], remove_reaction),
+            self.form("Remove group", [("Type REMOVE to confirm", text_input())], remove_group, style=discord.ButtonStyle.danger),
+        )
+
+
+async def setup(bot):
+    await bot.add_cog(Panel(bot))

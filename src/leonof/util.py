@@ -67,11 +67,6 @@ class ConfigHandler:
             "bot": {
                 "extensions": [
                     {
-                        "name": "ping",
-                        "cog": "leonof.cogs.ping",
-                        "settings_table": None
-                    },
-                    {
                         "name": "welcome",
                         "cog": "leonof.cogs.welcome",
                         "settings_table": "welcome_settings"
@@ -85,6 +80,16 @@ class ConfigHandler:
                         "name": "reaction_roles",
                         "cog": "leonof.cogs.reaction_roles",
                         "settings_table": "reaction_roles_settings"
+                    },
+                    {
+                        "name": "currency",
+                        "cog": "leonof.cogs.currency",
+                        "settings_table": "currency_settings"
+                    },
+                    {
+                        "name": "panel",
+                        "cog": "leonof.cogs.panel",
+                        "settings_table": None
                     }
                 ]
             },
@@ -180,24 +185,19 @@ class LeonofExtensionSettings():
                 else:
                     self.settings = await cur.fetchone()
 
-    async def set(self, setting: str, value: int|str|bool):
-        """
-        Sets a setting value and reloads settings for the extension.
-        """
-        if self.extension["settings_table"]:
-            logger.debug(f"Setting {self.extension['name']} extension setting {setting} in table {self.extension['settings_table']} to {value} for guild {self.guild.id}")
-            async with self.db.cursor(row_factory=dict_row) as cur:
-                await cur.execute(
-                    sql.SQL("UPDATE {} SET {} = %s WHERE guild_id = %s").format(
-                        sql.Identifier(self.extension["settings_table"]),
-                        sql.Identifier(setting)
-                    ),
-                    (value, self.guild.id)
-                )
-            logger.debug(f"Reloading {self.extension['settings_table']} record for guild {self.guild.id}")
-            await self.reload()
-        else:
-            logger.warn(f"There is no settings table for extension {self.extension['name']}")
+    async def update(self, changes: dict):
+        table = self.extension["settings_table"]
+        columns = sql.SQL(", ").join(
+            sql.SQL("{} = %s").format(sql.Identifier(key)) for key in changes
+        )
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                sql.SQL("UPDATE {} SET {} WHERE guild_id = %s RETURNING *").format(
+                    sql.Identifier(table), columns
+                ),
+                (*changes.values(), self.guild.id)
+            )
+            self.settings = await cur.fetchone()
 
 
 class LeonofError(Exception):

@@ -1,10 +1,9 @@
 import discord
-import io
-import json
 import psycopg
 
 from datetime import datetime, timezone
 from discord.ext import commands
+from leonof.messages import message_view
 from leonof.util import LeonofGuildMember, logger
 from psycopg import sql
 from psycopg.rows import DictRow, dict_row
@@ -20,8 +19,9 @@ class Welcome(commands.Cog):
     @commands.Cog.listener()
     async def on_member_join(self, member):
         guild_id = member.guild.id
-        settings = self.bot.guild_settings[guild_id][self.name].settings
-        if settings["enabled"] == 1:
+        extension = self.bot.guild_settings.get(guild_id, {}).get(self.name)
+        settings = extension.settings if extension else {}
+        if settings.get("enabled") and settings["channel_id"]:
             # Make sure we have a guild member record for the author
             leonof_guild_member = LeonofGuildMember(
                 db=self.bot.db,
@@ -33,8 +33,11 @@ class Welcome(commands.Cog):
             if not channel:
                 channel = await self.bot.fetch_channel(settings["channel_id"])
             if channel:
-                # To-do: custom welcome messages!
-                message = await channel.send(f"Welcome {member.mention} to **{member.guild.name}**!")
+                guild_name = discord.utils.escape_markdown(member.guild.name)
+                message = await channel.send(
+                    view=message_view(f"Welcome {member.mention} to **{guild_name}**!"),
+                    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]),
+                )
                 if settings["prune"] == 1:
                     welcome_messages = WelcomeMessages(db=self.bot.db)
                     await welcome_messages.create(
@@ -49,8 +52,9 @@ class Welcome(commands.Cog):
     @commands.Cog.listener()
     async def on_raw_member_remove(self, payload):
         guild_id = payload.guild_id
-        settings = self.bot.guild_settings[guild_id][self.name].settings
-        if settings["enabled"] == 1 and settings["prune"] == 1:
+        extension = self.bot.guild_settings.get(guild_id, {}).get(self.name)
+        settings = extension.settings if extension else {}
+        if settings.get("enabled") and settings["prune"]:
             guild = self.bot.get_guild(guild_id)
             if not guild:
                 guild = await self.bot.fetch_guild(guild_id)
@@ -81,70 +85,6 @@ class Welcome(commands.Cog):
                 logger.debug(f"Couldn't find welcome message to remove for member {payload.user.id} and guild {guild_id}")
         else:
             logger.debug(f"Welcome extension or pruning is disabled for guild {guild_id}")
-
-    # Commands
-
-    @commands.hybrid_group(
-        name="welcome",
-        with_app_command=True,
-        description="Configures welcome messages"
-    )
-    async def welcome(self, ctx):
-        if not ctx.invoked_subcommand:
-            await ctx.send("Invalid subcommand!", ephemeral=True)
-
-    # /welcome enabled
-
-    @commands.has_guild_permissions(administrator=True)
-    @welcome.command(name="enabled")
-    async def welcome_enabled(self, ctx, enabled: bool):
-        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
-        await ext_settings.set("enabled", True if enabled else False)
-        await ctx.send("Welcome messages enabled." if enabled else "Welcome messages disabled.", ephemeral=True)
-
-    # /welcome set
-
-    @welcome.group(name="set")
-    async def welcome_set(self, ctx):
-        if not ctx.invoked_subcommand:
-            await ctx.send("Invalid subcommand!", ephemeral=True)
-
-    @commands.has_guild_permissions(administrator=True)
-    @welcome_set.command(name="channel")
-    async def welcome_set_channel(self, ctx, channel: discord.TextChannel):
-        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
-        await ext_settings.set("channel_id", channel.id)
-        await ctx.send(f"Welcome channel set to {channel.mention}.", ephemeral=True)
-
-    @commands.has_guild_permissions(administrator=True)
-    @welcome_set.command(name="pruning")
-    async def welcome_set_pruning(self, ctx, enabled: bool):
-        ext_settings = self.bot.guild_settings[ctx.guild.id][self.name]
-        await ext_settings.set("prune", True if enabled else False)
-        await ctx.send("Pruning of welcome messages enabled." if enabled else "Pruning of welcome messages disabled.", ephemeral=True)
-
-    # /welcome settings
-
-    @welcome.group(name="settings")
-    async def welcome_settings(self, ctx):
-        if not ctx.invoked_subcommand:
-            await ctx.send("Invalid subcommand!", ephemeral=True)
-
-    @commands.has_guild_permissions(administrator=True)
-    @welcome_settings.command(name="show")
-    async def welcome_settings_show(self, ctx):
-        settings = self.bot.guild_settings[ctx.guild.id][self.name].settings
-        settings_dict = {k: settings[k] for k in settings.keys()}
-        del settings_dict["guild_id"]  # No need to show guild ID
-        settings_json = json.dumps(settings_dict, indent=4)
-        settings_io = io.BytesIO(settings_json.encode())
-        settings_file = discord.File(settings_io, filename="welcome_settings.json")
-        await ctx.send(file=settings_file, ephemeral=True)
-
-    @commands.has_guild_permissions(administrator=True)
-    @welcome_settings.command(name="import")
-    async def welcome_settings_import(self, ctx, json: str):
-        await ctx.send(f"Not implemented yet.", ephemeral=True)
 
 
 async def setup(bot):

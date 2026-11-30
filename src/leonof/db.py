@@ -1,6 +1,6 @@
 import psycopg
 
-from datetime import datetime, timezone
+from datetime import datetime
 from leonof.util import logger
 from psycopg import sql
 from psycopg.rows import DictRow, dict_row
@@ -47,29 +47,12 @@ class DbReputationPoints():
             )
             return await cur.fetchall()
 
+    async def member_ids(self):
+        async with self.db.cursor() as cur:
+            await cur.execute("SELECT member_id FROM reputation_points WHERE guild_id = %s", (self.guild_id,))
+            return [row[0] for row in await cur.fetchall()]
+
     # Update
-
-    async def add(self, member_id: int, points_type: str, points_to_add: int):
-        async with self.db.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                sql.SQL("UPDATE {} SET {} = {} + %s WHERE member_id = %s and guild_id = %s").format(
-                    sql.Identifier(self.table),
-                    sql.Identifier(points_type),
-                    sql.Identifier(points_type)
-                ),
-                (points_to_add, member_id, self.guild_id)
-            )
-
-    async def subtract(self, member_id: int, points_type: str, points_to_add: int):
-        async with self.db.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                sql.SQL("UPDATE {} SET {} = {} - %s WHERE member_id = %s and guild_id = %s").format(
-                    sql.Identifier(self.table),
-                    sql.Identifier(points_type),
-                    sql.Identifier(points_type)
-                ),
-                (points_to_add, member_id, self.guild_id)
-            )
 
     async def set(self, member_id: int, points_type: str, points_value: int):
         async with self.db.cursor(row_factory=dict_row) as cur:
@@ -82,38 +65,98 @@ class DbReputationPoints():
             )
 
 
-class DbReputationReactionHistory():
+class DbActivityHistory:
+    def __init__(self, db: psycopg.AsyncConnection, guild_id: int, member_id: int):
+        self.db = db
+        self.guild_id = guild_id
+        self.member_id = member_id
+
+    async def reaction_points(self, message_id: int) -> int:
+        async with self.db.cursor() as cur:
+            await cur.execute(
+                """SELECT COALESCE(SUM(points), 0) FROM activity_history
+                   WHERE guild_id = %s AND member_id = %s AND message_id = %s AND reaction <> ''""",
+                (self.guild_id, self.member_id, message_id)
+            )
+            return (await cur.fetchone())[0]
+
+    async def last_message_award(self) -> datetime | None:
+        async with self.db.cursor() as cur:
+            await cur.execute(
+                """SELECT date FROM activity_history
+                   WHERE guild_id = %s AND member_id = %s AND reaction = ''
+                   ORDER BY date DESC LIMIT 1""",
+                (self.guild_id, self.member_id)
+            )
+            row = await cur.fetchone()
+            return row[0] if row else None
+
+    async def award(self, message_id: int, reaction: str, points: int, date: datetime) -> bool:
+        async with self.db.cursor() as cur:
+            await cur.execute(
+                """WITH award AS (
+                       INSERT INTO activity_history (guild_id, member_id, message_id, reaction, points, date)
+                       VALUES (%s, %s, %s, %s, %s, %s)
+                       ON CONFLICT DO NOTHING
+                       RETURNING guild_id, member_id, points
+                   )
+                   UPDATE reputation_points AS balance
+                   SET activity_points = balance.activity_points + award.points
+                   FROM award
+                   WHERE balance.guild_id = award.guild_id AND balance.member_id = award.member_id""",
+                (self.guild_id, self.member_id, message_id, reaction, points, date)
+            )
+            return cur.rowcount == 1
+
+
+class DbReputationReactionHistory:
     def __init__(self, db: psycopg.AsyncConnection):
         self.db = db
-        self.table = "reputation_reaction_history"
 
-    async def create(self, author_id: int, reacter_id: int, message_id: int, guild_id: int, emoji: str, points: int):
-        async with self.db.cursor(row_factory=dict_row) as cur:
+    async def award(self, author_id: int, reacter_id: int, message_id: int, guild_id: int,
+                    emoji: str, points: int, reversible_until: datetime) -> bool:
+        async with self.db.cursor() as cur:
             await cur.execute(
-                sql.SQL("INSERT INTO {} (author_id, reacter_id, message_id, guild_id, emoji, points, date) VALUES (%s, %s, %s, %s, %s, %s, %s)").format(
-                    sql.Identifier(self.table)
-                ),
-                (author_id, reacter_id, message_id, guild_id, emoji, points, datetime.now(tz=timezone.utc))
+                """WITH award AS (
+                       INSERT INTO reputation_reaction_history
+                           (author_id, reacter_id, message_id, guild_id, emoji, points, date, reversible_until)
+                       SELECT %s, %s, %s, %s, %s, %s, now(), %s
+                       WHERE %s > now() AND NOT EXISTS (
+                           SELECT 1 FROM reputation_reaction_history
+                           WHERE author_id = %s AND reacter_id = %s AND message_id = %s AND guild_id = %s AND emoji = %s
+                       )
+                       RETURNING guild_id, author_id, points
+                   )
+                   UPDATE reputation_points AS balance
+                   SET points_received = balance.points_received + award.points
+                   FROM award
+                   WHERE balance.guild_id = award.guild_id AND balance.member_id = award.author_id""",
+                (author_id, reacter_id, message_id, guild_id, emoji, points, reversible_until, reversible_until,
+                 author_id, reacter_id, message_id, guild_id, emoji)
             )
+            return cur.rowcount == 1
 
-    async def read(self, author_id: int, reacter_id: int, message_id: int, guild_id: int, emoji: str) -> DictRow | None:
-        async with self.db.cursor(row_factory=dict_row) as cur:
+    async def revoke(self, author_id: int, reacter_id: int, message_id: int, guild_id: int, emoji: str) -> int | None:
+        async with self.db.cursor() as cur:
             await cur.execute(
-                sql.SQL("SELECT * FROM {} WHERE author_id = %s AND reacter_id = %s AND message_id = %s AND guild_id = %s AND emoji = %s ORDER BY date DESC LIMIT 1").format(
-                    sql.Identifier(self.table)
-                ),
+                """WITH removed AS (
+                       DELETE FROM reputation_reaction_history
+                       WHERE author_id = %s AND reacter_id = %s AND message_id = %s AND guild_id = %s AND emoji = %s
+                         AND reversible_until > now()
+                       RETURNING guild_id, author_id, points, date, reaction_id
+                   ), award AS (
+                       SELECT guild_id, author_id, points FROM removed ORDER BY date DESC, reaction_id DESC LIMIT 1
+                   )
+                   UPDATE reputation_points AS balance
+                   SET points_received = GREATEST(0, balance.points_received - award.points)
+                   FROM award
+                   WHERE balance.guild_id = award.guild_id AND balance.member_id = award.author_id
+                   RETURNING award.points""",
                 (author_id, reacter_id, message_id, guild_id, emoji)
             )
-            return await cur.fetchone()
+            row = await cur.fetchone()
+            return row[0] if row else None
 
-    async def delete(self, author_id: int, reacter_id: int, message_id: int, guild_id: int, emoji: str):
-        async with self.db.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                sql.SQL("DELETE FROM {} WHERE author_id = %s AND reacter_id = %s AND message_id = %s AND guild_id = %s AND emoji = %s").format(
-                    sql.Identifier(self.table)
-                ),
-                (author_id, reacter_id, message_id, guild_id, emoji)
-            )
 
 class DbReactionRolesGroups():
     def __init__(self, db: psycopg.AsyncConnection, guild_id: int):
@@ -131,6 +174,7 @@ class DbReactionRolesGroups():
                 ),
                 (name, group_type, remove_on_unreact, message_id, channel_id, self.guild_id)
             )
+            return cur.rowcount == 1
 
     # Read
 
@@ -144,17 +188,32 @@ class DbReactionRolesGroups():
             )
             return await cur.fetchone()
 
-    async def read_by_message_id(self, message_id):
+    async def read_all(self):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                sql.SQL("SELECT * FROM {} WHERE message_id = %s AND guild_id = %s").format(
-                    sql.Identifier(self.table)
-                ),
-                (message_id, self.guild_id)
+                "SELECT * FROM reaction_roles_groups WHERE guild_id = %s ORDER BY group_name",
+                (self.guild_id,)
+            )
+            return await cur.fetchall()
+
+    async def read_by_message_id(self, message_id, emoji):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT * FROM reaction_roles_groups WHERE message_id = %s AND guild_id = %s
+                   AND reactions ? %s ORDER BY group_id LIMIT 1""",
+                (message_id, self.guild_id, emoji)
             )
             return await cur.fetchone()
 
     # Update
+
+    async def set_options(self, name, group_type, remove_on_unreact):
+        async with self.db.cursor() as cur:
+            await cur.execute(
+                """UPDATE reaction_roles_groups SET group_type = %s, remove_on_unreact = %s
+                   WHERE group_name = %s AND guild_id = %s""",
+                (group_type, remove_on_unreact, name, self.guild_id)
+            )
 
     async def set_reactions(self, name, reactions: dict[str, int]):
         async with self.db.cursor(row_factory=dict_row) as cur:

@@ -2,6 +2,7 @@ import discord
 import psycopg
 
 from discord.ext import commands
+from leonof.messages import message_view
 from leonof.util import logger, LeonofError, LeonofExtensionSettings, LeonofGuild
 from pathlib import Path
 
@@ -58,5 +59,7 @@ class LeonofBot(commands.Bot):
         await self.load_guild_settings(guild)
 
     async def on_command_error(self, ctx, error):
-        logger.debug(f"Member {ctx.author.id} in guild {ctx.guild.id} received a command error: {error}")
-        await ctx.send(f"{error}")
+        if isinstance(error, commands.CommandNotFound):
+            return
+        logger.debug(f"Member {ctx.author.id} received a command error: {error}")
+        await ctx.send(view=message_view(str(error)[:4000]), allowed_mentions=discord.AllowedMentions.none())

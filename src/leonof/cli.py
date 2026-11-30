@@ -59,6 +59,7 @@ async def main(argv: list[str] = sys.argv) -> int:
 
         async with LeonofBot(
             command_prefix="$",  # Make customizable per guild later
+            help_command=None,
             intents=intents,
             initial_extensions=extensions,
             db=db,

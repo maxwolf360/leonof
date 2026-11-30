@@ -63,6 +63,36 @@ CREATE TABLE IF NOT EXISTS reputation_points
     PRIMARY KEY (member_id, guild_id)
 );
 
+ALTER TABLE reputation_settings
+    ADD COLUMN IF NOT EXISTS level_points text NOT NULL DEFAULT 'both'
+        CHECK (level_points IN ('both', 'reputation', 'activity')),
+    ADD COLUMN IF NOT EXISTS activity_channels jsonb NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(activity_channels) = 'array'),
+    ADD COLUMN IF NOT EXISTS activity_reaction_points int NOT NULL DEFAULT 0 CHECK (activity_reaction_points >= 0),
+    ADD COLUMN IF NOT EXISTS activity_reaction_cap int NOT NULL DEFAULT 5 CHECK (activity_reaction_cap >= 0),
+    ADD COLUMN IF NOT EXISTS activity_message_points int NOT NULL DEFAULT 0 CHECK (activity_message_points >= 0),
+    ADD COLUMN IF NOT EXISTS activity_media_points int NOT NULL DEFAULT 0 CHECK (activity_media_points >= 0),
+    ADD COLUMN IF NOT EXISTS activity_message_cooldown_seconds int NOT NULL DEFAULT 60
+        CHECK (activity_message_cooldown_seconds > 0);
+
+ALTER TABLE reputation_points
+    ADD COLUMN IF NOT EXISTS activity_points int NOT NULL DEFAULT 0 CHECK (activity_points >= 0);
+
+CREATE TABLE IF NOT EXISTS activity_history
+(
+    guild_id bigint,
+    member_id bigint,
+    message_id bigint,
+    reaction text, -- Empty for message and media awards
+    points int NOT NULL CHECK (points > 0),
+    date timestamptz NOT NULL,
+    PRIMARY KEY (guild_id, member_id, message_id, reaction),
+    FOREIGN KEY (member_id, guild_id) REFERENCES reputation_points (member_id, guild_id)
+);
+
+CREATE INDEX IF NOT EXISTS activity_history_message_cooldown
+    ON activity_history (guild_id, member_id, date DESC) WHERE reaction = '';
+
 CREATE TABLE IF NOT EXISTS reputation_reaction_history
 (
     reaction_id bigserial PRIMARY KEY,
@@ -75,6 +105,19 @@ CREATE TABLE IF NOT EXISTS reputation_reaction_history
     date timestamptz NOT NULL,
     FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
 );
+
+ALTER TABLE reputation_reaction_history ADD COLUMN IF NOT EXISTS reversible_until timestamptz;
+
+UPDATE reputation_reaction_history AS reaction
+SET reversible_until = to_timestamp(((reaction.message_id >> 22) + 1420070400000) / 1000.0)
+    + COALESCE((SELECT max_message_age_minutes FROM reputation_settings WHERE guild_id = reaction.guild_id), 2880)
+        * interval '1 minute'
+WHERE reversible_until IS NULL;
+
+ALTER TABLE reputation_reaction_history ALTER COLUMN reversible_until SET NOT NULL;
+
+CREATE INDEX IF NOT EXISTS reputation_reactions_pending
+    ON reputation_reaction_history (guild_id, author_id, reversible_until) WHERE points > 0;
 
 CREATE TABLE IF NOT EXISTS reaction_roles_settings
 (
@@ -96,3 +139,66 @@ CREATE TABLE IF NOT EXISTS reaction_roles_groups
     UNIQUE (guild_id, group_name),
     FOREIGN KEY (guild_id) REFERENCES guilds (guild_id)
 );
+
+CREATE TABLE IF NOT EXISTS currency_settings
+(
+    guild_id bigint PRIMARY KEY REFERENCES guilds (guild_id),
+    enabled boolean NOT NULL DEFAULT false,
+    name text NOT NULL DEFAULT 'Double Dollars',
+    symbol text NOT NULL DEFAULT '$$',
+    payday_amount int NOT NULL DEFAULT 0 CHECK (payday_amount >= 0),
+    points_per_currency int NOT NULL DEFAULT 1 CHECK (points_per_currency > 0)
+);
+
+CREATE TABLE IF NOT EXISTS currency_balances
+(
+    guild_id bigint,
+    member_id bigint,
+    balance bigint NOT NULL DEFAULT 0 CHECK (balance >= 0),
+    last_payday timestamptz,
+    PRIMARY KEY (guild_id, member_id),
+    FOREIGN KEY (member_id, guild_id) REFERENCES guild_members (member_id, guild_id)
+);
+
+CREATE TABLE IF NOT EXISTS shop_items
+(
+    guild_id bigint REFERENCES guilds (guild_id),
+    item_id bigint GENERATED ALWAYS AS IDENTITY,
+    title text NOT NULL,
+    description text NOT NULL,
+    image text NOT NULL,
+    price int NOT NULL CHECK (price > 0),
+    role_id bigint,
+    listed boolean NOT NULL DEFAULT true,
+    PRIMARY KEY (guild_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS shop_purchases
+(
+    guild_id bigint,
+    member_id bigint,
+    item_id bigint,
+    role_id bigint,
+    role_pending boolean NOT NULL,
+    PRIMARY KEY (guild_id, member_id, item_id),
+    FOREIGN KEY (guild_id, member_id) REFERENCES currency_balances (guild_id, member_id),
+    FOREIGN KEY (guild_id, item_id) REFERENCES shop_items (guild_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS currency_transactions
+(
+    transaction_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    guild_id bigint NOT NULL,
+    member_id bigint NOT NULL,
+    amount bigint NOT NULL CHECK (amount <> 0),
+    kind text NOT NULL CHECK (kind IN ('payday', 'reputation', 'activity', 'purchase')),
+    points_spent int,
+    exchange_id uuid UNIQUE,
+    item_id bigint,
+    date timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (guild_id, member_id) REFERENCES currency_balances (guild_id, member_id),
+    FOREIGN KEY (guild_id, item_id) REFERENCES shop_items (guild_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS currency_transactions_member
+    ON currency_transactions (guild_id, member_id, transaction_id DESC);

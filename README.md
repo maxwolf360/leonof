@@ -8,67 +8,45 @@ Only supports PostgreSQL. The database schema is in `db/schema.sql`.
 
 A connection string is required in the configuration file.
 
-## Initial setup
+For an existing installation, reapply `db/schema.sql` before starting the updated bot. The schema update preserves reputation settings, balances, and reaction history. New activity and currency balances start at zero.
 
-When the bot is first installed in a guild, all features are disabled. You should manually enable the features you want using commands.
+```sh
+psql -d leonof -v ON_ERROR_STOP=1 -1 -f db/schema.sql
+```
 
-## Commands
+## Discord panel
 
-All commands other than sync commands are implemented as hybrid commands, which means they can be used as slash commands **or** commands prefixed by the bot prefix (currently `$` is hardcoded as the bot command prefix; this may be configurable in the future).
+After installing or updating Leonof, the bot owner can run `$globalsync` to register `/leonof` and `/payday` and remove the retired global commands. If you previously registered commands in a specific server, run `$localsync` there to remove those registrations too.
 
-The bot owner can use `$globalsync` or `$localsync` to sync slash commands (`$localsync` doesn't seem to work for some reason).
+Run `/leonof` in a server to open the private panel. Members can view points and levels, the reputation leaderboard, and the configured reactions, thresholds, and level roles. Administrators can use the same panel to manage the server settings. Changes are saved when you submit a form or select an option. Reopen `/leonof` when a panel expires.
 
 ### Welcome
 
-Controls welcome messages when members join a guild.
+Choose a welcome channel and enable welcome messages. Enable pruning to remove a member's welcome message when they leave the server.
 
-* `/welcome enabled <bool>`
-* `/welcome set channel <channel-id>`
-* `/welcome set pruning <bool>`
-* `/welcome settings show`
-* `/welcome settings import <json>` (to be implemented later)
+### Points and levels
 
-### Reputation
+Reputation points come from configured emoji reactions to your messages in the server's reputation reaction channels. The message must have an attachment or embed and be within the configured age limit. Only reactions from other users count.
 
-Reputation points can be earned based on reactions to your messages. You do not earn points for reacting to your own messages. Reactions to messages from bot or system users will also not grant reputation points. 
+Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award when Leonof receives it. Those two awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
 
-Reputation levels can be reached based on the number of points earned. The number of points required for each level can be set manually or configured to follow a formula. With manually set levels, the maximum level is the one that you set. With a formula, the maximum level is effectively infinite. Levels are **not** stored persistently in the database and are always calculated on-demand from a member's points (which are stored in the database).
+Use **Reputation settings** to enable points, configure reaction channels and awards, adjust a member's reputation balance, and choose where announcements and verbose points messages go. Use **Activity settings** to configure activity channels, awards, and limits.
 
-Reputation roles can be associated with reputation levels to grant the designated role to someone who has reached a reputation level. Not every level has to have a role associated with it. Reputation roles are optional. By default, all roles associated with lower reputation levels will be unassigned when a higher level with an associated reputation role is reached. You may manually configure Leonof so that roles associated with lower reputation roles are retained even when higher levels with roles are reached.
-
-* `/reputation enabled <bool>`
-* `/reputation set announcements <bool>`
-* `/reputation set channel <channel>`
-* `/reputation set verbose <bool>`
-* `/reputation set verbose_channel <channel>`
-* `/reputation set max_message_age <minutes>`
-* `/reputation set max_message_rep <minutes>`
-* `/reputation set first_time_message <bool>`
-* `/reputation set curve manual|arcane|disgaea|linear|mee6`
-* `/reputation set levels 1,100,500,1000,5000` (for example)
-* `/reputation set stack <bool>` (Controls "stacking" of lower roles as members gain higher ones)
-* `/reputation role add <role> <level>`
-* `/reputation role remove <role>`
-* `/reputation role set <role> <level>`
-* `/reputation recalculate`
-* `/reputation reaction add 👍 [points]`
-* `/reputation reaction remove 👍`
-* `/reputation reaction set 👍 <points>`
-* `/reputation reaction_channels add <channel>`
-* `/reputation reaction_channels remove <channel>`
-* `/reputation points <member> <points>`
-* `/reputation view me`
-* `/reputation view member <member>`
-* `/reputation view roles`
-* `/reputation view top [top]`
-* `/reputation settings show`
-* `/reputation settings import <json>`
-
-Manual curve type requires you to set the required points for each level manually.
+Both balances count toward levels by default. Use **Leveling settings** to choose which points count, set thresholds or a curve, assign roles, and configure role stacking. With stacking disabled, a member keeps the role for their highest qualifying level that has one. Use **Recalculate roles** to apply changed leveling settings to existing members. The leaderboard continues to rank members by reputation points.
 
 ### Reaction roles
 
-Reaction roles work by adding reaction groups to messages. A reaction group is a set of emoji (which must not overlap with the emoji of any other reaction group on the same message) and associated settings. Settings are to remove a role on reaction removal, the maximum number of reactions per reaction group for a single user (if this is unset, allow any number), and each emoji's role to assign.
+Enable **Reaction roles** in the panel. Publish a new post with text or a source message link, or use the link to an existing post. Create a group for the post, choose whether members can keep one or multiple roles in that group, and decide whether removing a reaction removes its role. Open the group to add or remove emoji-to-role mappings. Each emoji can belong to one group per post. Leonof needs Manage Roles and a role above the roles it assigns, plus access to the post and permission to add or clear reactions.
+
+New bot messages use Discord Components V2. Use **Edit post** with a link to an older Leonof reaction-role post to convert it in place and keep the same message link and role groups.
+
+### Currency and shop
+
+Each server has its own currency settings, member wallets, shop listings, and collections. The default currency is Double Dollars (`$$`). In **Currency settings**, choose the currency name and symbol, the points required for one currency unit, and the payday allowance. Currency starts disabled. A payday allowance of zero disables the claim. Otherwise members can claim from their **Wallet** or use `/payday` every 24 hours from their last successful claim in that server.
+
+The **Wallet** shows the balance, transaction history, and how many points are available to exchange. Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
+
+Use **Manage shop** to add and edit items. Each item has a title, description, HTTPS image link or Unicode emoji, price, and optional Discord role. Any member who can afford a listed item can buy one copy. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
 
 ## Running locally
 
