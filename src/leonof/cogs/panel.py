@@ -82,6 +82,7 @@ ACTIVITY_CHANNELS = [
     discord.ChannelType.stage_voice,
 ]
 NO_MENTIONS = discord.AllowedMentions.none()
+PANEL_TIMEOUT = 14 * 60
 PAGE_SIZE = 15
 COLLECTIBLES_PER_PAGE = 3
 # Reserve space for headings, status messages, and navigation within Discord's 4,000-character limit.
@@ -217,12 +218,20 @@ class PanelForm(ui.Modal):
         await self.submit(interaction, *values)
 
 
+class PanelSession:
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.view_id = None
+
+
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
-                 exchange=None, before=None):
-        super().__init__(timeout=600)
+                 exchange=None, before=None, session=None):
+        super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
+        self._interaction = interaction
+        self._session = session or PanelSession()
         self.guild = interaction.guild
         self.owner = interaction.user.id
         self.page = page
@@ -290,7 +299,27 @@ class PanelView(ui.LayoutView):
         return True
 
     async def interaction_check(self, interaction):
-        return await self.allowed(interaction, admin=self.page in ADMIN_PAGES)
+        if not await self.allowed(interaction, admin=self.page in ADMIN_PAGES):
+            return False
+        # Opening a form or downloading settings doesn't refresh the panel's edit token.
+        self.timeout = self.remaining_timeout()
+        return True
+
+    def remaining_timeout(self):
+        elapsed = (discord.utils.utcnow() - self._interaction.created_at).total_seconds()
+        return max(0.001, PANEL_TIMEOUT - elapsed)
+
+    async def on_timeout(self):
+        async with self._session.lock:
+            if self._session.view_id != self.id or self._interaction.is_expired():
+                return
+            try:
+                await self._interaction.edit_original_response(
+                    view=message_view("This dashboard has expired. Run **/leonof** to open it again."),
+                    attachments=[], allowed_mentions=NO_MENTIONS,
+                )
+            except discord.HTTPException as error:
+                logger.debug(f"Could not mark the dashboard expired in guild {self.guild.id}: {error}")
 
     async def render(self, interaction, status=None):
         parent = SETTINGS_PARENTS.get(self.page, "home")
@@ -323,13 +352,16 @@ class PanelView(ui.LayoutView):
             self.container.add_item(ui.Separator())
             self.row(*navigation)
         attachments, self.image_files = self.image_files, []
-        await interaction.edit_original_response(view=self, attachments=attachments, allowed_mentions=NO_MENTIONS)
+        async with self._session.lock:
+            self.timeout = self.remaining_timeout()
+            await interaction.edit_original_response(view=self, attachments=attachments, allowed_mentions=NO_MENTIONS)
+            self._session.view_id = self.id
 
     async def open_page(self, interaction, page, **state):
         if page not in PAGES or not await self.allowed(interaction, admin=page in ADMIN_PAGES):
             return
         await interaction.response.defer()
-        await PanelView(self.cog, interaction, page, **state).render(interaction)
+        await PanelView(self.cog, interaction, page, session=self._session, **state).render(interaction)
 
     async def change(self, interaction, action):
         if not await self.interaction_check(interaction):
@@ -349,7 +381,7 @@ class PanelView(ui.LayoutView):
         exchange = status if isinstance(status, Exchange) else None
         await PanelView(
             self.cog, interaction, self.page, index=self.index,
-            group=self.group, exchange=exchange, before=self.before,
+            group=self.group, exchange=exchange, before=self.before, session=self._session,
         ).render(interaction, None if exchange else status)
 
     def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary):
