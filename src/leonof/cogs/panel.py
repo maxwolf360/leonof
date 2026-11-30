@@ -22,6 +22,7 @@ from leonof.util import logger
 
 
 PAGES = {
+    "home": "Leonof",
     "points": "Member points",
     "leaderboard": "Reputation leaderboard",
     "rules": "Reactions, levels, and roles",
@@ -29,16 +30,45 @@ PAGES = {
     "shop": "Shop",
     "collection": "My collection",
     "status": "Bot status",
+    "settings": "Server settings",
+    "features": "Feature switches",
     "welcome": "Welcome settings",
-    "reputation": "Reputation settings",
-    "activity": "Activity settings",
-    "leveling": "Leveling settings",
+    "points_settings": "Points settings",
+    "reputation": "Reputation reactions",
+    "activity": "Activity awards",
+    "leveling": "Levels and roles",
+    "announcements": "Points announcements",
+    "point_tools": "Member point adjustments",
     "reaction_roles": "Reaction roles",
+    "reaction_groups": "Reaction role groups",
+    "reaction_posts": "Reaction role posts",
+    "currency_settings": "Currency and shop",
     "currency": "Currency settings",
     "manage_shop": "Manage shop",
 }
-ADMIN_PAGES = {"welcome", "reputation", "activity", "leveling", "reaction_roles", "currency", "manage_shop"}
-CURRENCY_PAGES = {"wallet", "shop", "collection", "currency", "manage_shop"}
+SETTINGS_PARENTS = {
+    "settings": "home",
+    "features": "settings",
+    "welcome": "settings",
+    "points_settings": "settings",
+    "reputation": "points_settings",
+    "activity": "points_settings",
+    "leveling": "points_settings",
+    "announcements": "points_settings",
+    "point_tools": "points_settings",
+    "reaction_roles": "settings",
+    "reaction_groups": "reaction_roles",
+    "reaction_posts": "reaction_roles",
+    "currency_settings": "settings",
+    "currency": "currency_settings",
+    "manage_shop": "currency_settings",
+}
+FEATURES = {
+    "welcome": ("Welcome messages", "welcome", "Greet new members and remove their welcome messages when they leave."),
+    "reputation": ("Points", "points_settings", "Set up reputation, activity, levels, and point announcements."),
+    "reaction_roles": ("Reaction roles", "reaction_roles", "Publish posts and let members pick roles by reacting."),
+    "currency": ("Currency", "currency_settings", "Configure payday and point exchanges, and manage collectible items."),
+}
 TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
 ACTIVITY_CHANNELS = [
     *TEXT_CHANNELS,
@@ -120,7 +150,7 @@ class Panel(commands.Cog):
             await ephemeral(interaction, "Leonof is still loading settings for this server. Try again shortly.")
             return
         await interaction.response.defer(ephemeral=True)
-        await PanelView(self, interaction, "points").render(interaction)
+        await PanelView(self, interaction, "home").render(interaction)
 
 
 class PanelForm(ui.Modal):
@@ -183,6 +213,15 @@ class PanelView(ui.LayoutView):
     def text(self, text):
         self.container.add_item(ui.TextDisplay(text))
 
+    def link(self, page, label=None, *, style=discord.ButtonStyle.secondary, **state):
+        async def navigate(interaction):
+            await self.open_page(interaction, page, **state)
+
+        return self.button(label or PAGES[page], navigate, style=style)
+
+    def section(self, text, button):
+        self.container.add_item(ui.Section(ui.TextDisplay(text), accessory=button))
+
     def reputation_cog(self):
         return self.bot.get_cog("Reputation")
 
@@ -199,27 +238,36 @@ class PanelView(ui.LayoutView):
         return True
 
     async def interaction_check(self, interaction):
-        return await self.allowed(interaction, admin=self.page in ADMIN_PAGES)
+        return await self.allowed(interaction, admin=self.page in SETTINGS_PARENTS)
 
     async def render(self, interaction, status=None):
-        self.text(f"## {PAGES[self.page]}")
-        available = {
-            page: label for page, label in PAGES.items()
-            if (page not in ADMIN_PAGES or interaction.permissions.administrator)
-            and (page not in CURRENCY_PAGES or self.extension("currency"))
-        }
+        parent = SETTINGS_PARENTS.get(self.page, "home")
+        heading = PAGES[self.page]
+        if self.page == "reaction_groups" and self.group:
+            parent = "reaction_groups"
+            heading = title(self.group[:100])
 
-        async def navigate(event, values):
-            await self.open_page(event, values[0])
-
-        self.select(ui.Select(placeholder="Go to a page", options=choices(available, self.page)), navigate)
+        if parent != "home":
+            path = [PAGES[parent]]
+            ancestor = SETTINGS_PARENTS[parent]
+            while ancestor != "home":
+                path.insert(0, PAGES[ancestor])
+                ancestor = SETTINGS_PARENTS[ancestor]
+            self.text("-# " + " › ".join(path))
+        self.text(f"## {heading}")
         if status:
             self.text(status)
         await getattr(self, f"show_{self.page}")(interaction)
+        if self.page != "home":
+            navigation = [self.link("home", "Home")]
+            if parent != "home":
+                navigation.insert(0, self.link(parent, f"Back to {PAGES[parent].lower()}"))
+            self.container.add_item(ui.Separator())
+            self.row(*navigation)
         await interaction.edit_original_response(view=self, allowed_mentions=NO_MENTIONS)
 
     async def open_page(self, interaction, page, **state):
-        if page not in PAGES or not await self.allowed(interaction, admin=page in ADMIN_PAGES):
+        if page not in PAGES or not await self.allowed(interaction, admin=page in SETTINGS_PARENTS):
             return
         await interaction.response.defer()
         await PanelView(self.cog, interaction, page, **state).render(interaction)
@@ -270,7 +318,8 @@ class PanelView(ui.LayoutView):
             await self.change(interaction, action)
 
         enabled = self.extension(extension).settings[field]
-        return self.button(f"{'Disable' if enabled else 'Enable'} {label.lower()}", update)
+        style = discord.ButtonStyle.success if field == "enabled" and not enabled else discord.ButtonStyle.secondary
+        return self.button(f"{'Disable' if enabled else 'Enable'} {label.lower()}", update, style=style)
 
     def export(self, extension):
         async def send(interaction):
@@ -355,6 +404,73 @@ class PanelView(ui.LayoutView):
 
             self.select(ui.Select(placeholder="Remove configured channels", options=options, max_values=len(options)), remove_configured)
 
+    async def show_home(self, interaction):
+        self.text("### Member tools")
+        if self.extension("reputation"):
+            self.text("**Points and levels**\nCheck balances, standings, and how points are earned.")
+            self.row(
+                self.link("points", "My points"),
+                self.link("leaderboard", "Leaderboard"),
+                self.link("rules", "Point rules"),
+            )
+        if self.extension("currency"):
+            self.text("**Currency and shop**\nClaim payday, exchange points, and collect items.")
+            self.row(self.link("wallet"), self.link("shop"), self.link("collection"))
+        if interaction.permissions.administrator:
+            self.container.add_item(ui.Separator())
+            self.section(
+                "### Server administration\nTurn features on or off and configure them for this server.",
+                self.link("settings", style=discord.ButtonStyle.primary),
+            )
+        self.row(self.link("status"))
+
+    async def show_settings(self, interaction):
+        self.section(
+            "### Feature switches\nChoose which features are enabled in this server.",
+            self.link("features", style=discord.ButtonStyle.primary),
+        )
+        self.container.add_item(ui.Separator())
+        self.text("### Configure features")
+        for extension, (label, page, description) in FEATURES.items():
+            if self.extension(extension):
+                self.section(f"**{label}**\n{description}", self.link(page))
+
+    async def show_features(self, interaction):
+        for extension, (label, _, _) in FEATURES.items():
+            feature = self.extension(extension)
+            if feature:
+                state = toggle_status(feature.settings["enabled"])
+                self.section(f"**{label}**\n{state}", self.toggle(extension, "enabled", label))
+        reputation = self.extension("reputation")
+        if reputation:
+            self.container.add_item(ui.Separator())
+            self.text("### Points messages\nThese switches apply when Points is on.")
+            for key, label in (("announcements", "Announcements"), ("verbose_messages", "Verbose messages")):
+                state = toggle_status(reputation.settings[key])
+                self.section(f"**{label}**\n{state}", self.toggle("reputation", key, label))
+
+    async def show_points_settings(self, interaction):
+        self.section("**Reputation**\nSet reaction channels, emoji awards, and the message age limit.", self.link("reputation"))
+        self.section("**Activity**\nChoose channels, awards, and limits for messages, media, and reactions.", self.link("activity"))
+        self.section("**Leveling**\nSet point thresholds and configure level roles.", self.link("leveling"))
+        self.section("**Announcements**\nChoose where Leonof posts level, role, and point updates.", self.link("announcements", "Announcements"))
+        self.section("**Member adjustments**\nManually set a member’s reputation balance.", self.link("point_tools", "Adjust points"))
+        self.row(self.export("reputation"))
+
+    async def show_currency_settings(self, interaction):
+        self.section("**Currency**\nSet the name, symbol, payday allowance, and exchange rate.", self.link("currency"))
+        self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
+
+    async def show_reaction_roles(self, interaction):
+        self.section("**Groups**\nAttach groups to Discord messages and assign roles to emoji.", self.link("reaction_groups", "Manage groups"))
+        self.section("**Posts**\nPublish or edit messages for reaction role groups.", self.link("reaction_posts", "Manage posts"))
+        self.row(self.export("reaction_roles"))
+
+    def disabled(self, interaction, message):
+        self.text(message)
+        if interaction.permissions.administrator:
+            self.row(self.link("features", style=discord.ButtonStyle.primary))
+
     async def show_wallet(self, interaction):
         currency = self.bot.get_cog("Currency")
         if currency is None:
@@ -412,7 +528,7 @@ class PanelView(ui.LayoutView):
                 self.text(f"**Payday** {amount_label(settings['payday_amount'], settings)} every 24 hours")
             self.row(*controls)
         else:
-            self.text("Currency is disabled in this server.")
+            self.disabled(interaction, "Currency is disabled in this server.")
 
         history = await db.history(self.owner, self.before)
         self.text("**Transaction history**")
@@ -445,7 +561,6 @@ class PanelView(ui.LayoutView):
         settings = self.bot.get_cog("Currency").settings(self.guild.id)
         self.text(
             f"**Currency** {title(settings['name'])} · {title(settings['symbol'])}\n"
-            f"**Enabled** {toggle_status(settings['enabled'])}\n"
             f"**Payday allowance** {amount_label(settings['payday_amount'], settings)}\n"
             f"**Exchange rate** {settings['points_per_currency']:,} points per {amount_label(1, settings)}"
         )
@@ -462,7 +577,7 @@ class PanelView(ui.LayoutView):
             }
             return await self.save("currency", changes)
 
-        self.row(self.toggle("currency", "enabled", "Currency"), self.form("Edit currency", [
+        self.row(self.form("Edit currency", [
             ("Currency name", text_input(settings["name"], limit=50)),
             ("Currency symbol", text_input(settings["symbol"], limit=12)),
             ("Payday allowance (0 disables it)", text_input(settings["payday_amount"])),
@@ -485,7 +600,7 @@ class PanelView(ui.LayoutView):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         if shop and not settings["enabled"]:
-            self.text("The shop is disabled in this server.")
+            self.disabled(interaction, "The shop is disabled in this server.")
             return
         items = await db.items(None if admin else self.owner, owned_only=self.page == "collection", admin=admin)
         if shop:
@@ -597,7 +712,7 @@ class PanelView(ui.LayoutView):
     async def show_points(self, interaction):
         extension = self.extension("reputation")
         if not extension or not extension.settings["enabled"]:
-            self.text("Points are disabled in this server.")
+            self.disabled(interaction, "Points are disabled in this server.")
             return
         reputation = self.reputation_cog()
         member = await reputation.fetch_member(self.guild, self.member_id)
@@ -625,7 +740,7 @@ class PanelView(ui.LayoutView):
     async def show_leaderboard(self, interaction):
         extension = self.extension("reputation")
         if not extension or not extension.settings["enabled"]:
-            self.text("Points are disabled in this server.")
+            self.disabled(interaction, "Points are disabled in this server.")
             return
         settings = extension.settings
         points = DbReputationPoints(self.bot.db, self.guild.id)
@@ -649,12 +764,14 @@ class PanelView(ui.LayoutView):
             self.text("Reputation is unavailable.")
             return
         settings = extension.settings
-        sections = {"reactions": "Reputation reactions", "levels": "Level thresholds", "roles": "Level roles"}
-
-        async def show_rule(event, values):
-            await self.open_page(event, "rules", rule=values[0])
-
-        self.select(ui.Select(options=choices(sections, self.rule)), show_rule)
+        tabs = []
+        for rule, label in (("reactions", "Reputation reactions"), ("levels", "Level thresholds"), ("roles", "Level roles")):
+            button = self.link("rules", label, rule=rule)
+            if rule == self.rule:
+                button.style = discord.ButtonStyle.primary
+                button.disabled = True
+            tabs.append(button)
+        self.row(*tabs)
         if self.rule == "reactions":
             lines = [f"{reaction} · {points:,} points"
                      for reaction, points in sorted(settings["reactions"].items(), key=lambda entry: entry[1])]
@@ -672,14 +789,12 @@ class PanelView(ui.LayoutView):
             return
         settings = extension.settings
         self.text(
-            f"**Welcome messages** {toggle_status(settings['enabled'])}\n"
             f"**Channel** {channel_name(settings['channel_id'])}\n"
             f"**Remove messages when members leave** {toggle_status(settings['prune'])}"
         )
         self.channel_setting("welcome", "channel_id", "Welcome channel")
         self.row(
-            self.toggle("welcome", "enabled", "Welcome messages"),
-            self.toggle("welcome", "prune", "Pruning"),
+            self.toggle("welcome", "prune", "Welcome message cleanup"),
             self.export("welcome"),
         )
 
@@ -689,26 +804,21 @@ class PanelView(ui.LayoutView):
             self.text("Reputation is unavailable.")
             return
         settings = extension.settings
-        self.text(
-            f"**Reputation and activity points** {toggle_status(settings['enabled'])}\n"
-            f"**Maximum message age** {settings['max_message_age_minutes']} min\n"
-            f"**Level and role announcements** {toggle_status(settings['announcements'])} · "
-            f"{channel_name(settings['announcements_channel_id'])}\n"
-            f"**Verbose point messages** {toggle_status(settings['verbose_messages'])} · "
-            f"{channel_name(settings['verbose_messages_channel_id'])}"
-        )
-        self.row(
-            self.toggle("reputation", "enabled", "Points"),
-            self.toggle("reputation", "announcements", "Announcements"),
-            self.toggle("reputation", "verbose_messages", "Verbose messages"),
-        )
-        self.channel_setting("reputation", "announcements_channel_id", "Announcements channel")
-        self.channel_setting("reputation", "verbose_messages_channel_id", "Verbose point messages channel")
-        self.channel_list("reaction_channels", TEXT_CHANNELS)
+        self.text(f"### Eligible messages\n**Maximum message age** {settings['max_message_age_minutes']} min")
 
         async def age(event, value):
             minutes = integer(value, "Maximum message age", maximum=10080)
             return await self.save("reputation", {"max_message_age_minutes": minutes})
+
+        self.row(self.form("Set message age", [
+            ("Maximum age in minutes", text_input(settings["max_message_age_minutes"]))
+        ], age))
+        self.channel_list("reaction_channels", TEXT_CHANNELS)
+
+        self.container.add_item(ui.Separator())
+        self.text("### Emoji awards")
+        awards = list(settings["reactions"].items())
+        self.text("\n".join(f"{reaction} · {points:,} points" for reaction, points in awards[:10]) or "No awards configured.")
 
         async def set_reaction(event, value, amount):
             reaction = unicode_emoji(value)
@@ -724,11 +834,27 @@ class PanelView(ui.LayoutView):
             del reactions[reaction]
             return await self.save("reputation", {"reactions": Jsonb(reactions)}, f"Removed {reaction} from reputation reactions.")
 
-        self.row(
-            self.form("Set message age", [("Maximum age in minutes", text_input(settings["max_message_age_minutes"]))], age),
+        buttons = [
             self.form("Set emoji points", [("Emoji", text_input()), ("Reputation points", text_input(1))], set_reaction),
             self.form("Remove emoji points", [("Emoji", text_input())], remove_reaction),
-        )
+        ]
+        if len(awards) > 10:
+            buttons.append(self.link("rules", "View all emoji awards"))
+        self.row(*buttons)
+
+    async def show_announcements(self, interaction):
+        settings = self.extension("reputation").settings
+        self.text(f"### Level and role announcements\n{channel_name(settings['announcements_channel_id'])}")
+        self.channel_setting("reputation", "announcements_channel_id", "Announcements channel")
+        self.text(f"### Verbose point messages\n{channel_name(settings['verbose_messages_channel_id'])}")
+        self.channel_setting("reputation", "verbose_messages_channel_id", "Verbose point messages channel")
+
+    async def show_point_tools(self, interaction):
+        settings = self.extension("reputation").settings
+        if not settings["enabled"]:
+            self.disabled(interaction, "Enable points to adjust a member’s balance.")
+            return
+        self.text("Set a member’s reputation point balance. This can change their level and level roles.")
 
         async def edit_points(event, members, value):
             current = self.extension("reputation").settings
@@ -741,10 +867,9 @@ class PanelView(ui.LayoutView):
             await self.reputation_cog().points_user(current, member).set_points(points)
             return f"Set {member.mention}’s reputation points to {points:,}."
 
-        self.row(
-            self.form("Adjust member points", [("Member", ui.UserSelect()), ("Reputation points", text_input())], edit_points),
-            self.export("reputation"),
-        )
+        self.row(self.form("Adjust member points", [
+            ("Member", ui.UserSelect()), ("Reputation points", text_input()),
+        ], edit_points))
 
     async def show_activity(self, interaction):
         extension = self.extension("reputation")
@@ -759,7 +884,7 @@ class PanelView(ui.LayoutView):
             ("activity_reaction_points", "Points per reaction added", 0),
             ("activity_reaction_cap", "Reaction points cap per message", 0),
         ]
-        self.text("\n".join(f"**{label}** {settings[key]}" for key, label, _ in fields))
+        self.text("### Awards and limits\n" + "\n".join(f"**{label}** {settings[key]}" for key, label, _ in fields))
         self.channel_list("activity_channels", ACTIVITY_CHANNELS)
 
         async def awards(event, *values):
@@ -782,10 +907,9 @@ class PanelView(ui.LayoutView):
         sources = {"both": "Reputation and activity", "reputation": "Reputation only", "activity": "Activity only"}
         curves = {"manual": "Manual", "arcane": "Arcane", "disgaea": "Disgaea", "linear": "Linear", "mee6": "MEE6"}
         self.text(
-            f"**Points that count** {sources[settings['level_points']]}\n"
+            f"### Progression\n**Points that count** {sources[settings['level_points']]}\n"
             f"**Level curve** {curves.get(settings['curve_type'], title(settings['curve_type']))}\n"
-            f"**Configured levels** {len(settings['levels'])}\n"
-            f"**Role stacking** {toggle_status(settings['stack'])}"
+            f"**Configured levels** {len(settings['levels'])}"
         )
 
         async def source(event, values):
@@ -806,7 +930,6 @@ class PanelView(ui.LayoutView):
 
         self.select(ui.Select(placeholder="Points that count toward levels", options=choices(sources, settings["level_points"])), source)
         self.select(ui.Select(placeholder="Choose a level curve", options=choices(curves, settings["curve_type"])), curve)
-        self.row(self.toggle("reputation", "stack", "Role stacking"))
 
         async def thresholds(event, value):
             if self.extension("reputation").settings["curve_type"] != "manual":
@@ -814,12 +937,24 @@ class PanelView(ui.LayoutView):
             levels = sorted(integer(item.strip(), "Level threshold") for item in value.split(",")) if value.strip() else []
             return await self.save("reputation", {"levels": Jsonb(levels)}, "Thresholds saved. Recalculate roles to apply them.")
 
+        level_buttons = []
         if settings["curve_type"] == "manual":
             current = ", ".join(str(points) for points in settings["levels"])
-            self.row(self.form("Edit thresholds", [
+            level_buttons.append(self.form("Edit thresholds", [
                 ("Comma-separated point thresholds", text_input(current if len(current) <= 4000 else None,
                                                                  limit=4000, paragraph=True, required=False))
             ], thresholds))
+        if settings["levels"]:
+            level_buttons.append(self.link("rules", "View level thresholds", rule="levels"))
+        if level_buttons:
+            self.row(*level_buttons)
+
+        self.container.add_item(ui.Separator())
+        self.text(f"### Level roles\n**Role stacking** {toggle_status(settings['stack'])}")
+        role_buttons = [self.toggle("reputation", "stack", "Role stacking")]
+        if settings["roles"]:
+            role_buttons.append(self.link("rules", "View level roles", rule="roles"))
+        self.row(*role_buttons)
 
         async def set_role(event, roles, value):
             role = roles[0]
@@ -855,7 +990,7 @@ class PanelView(ui.LayoutView):
             self.button("Recalculate roles", recalculate, style=discord.ButtonStyle.primary),
         )
 
-    async def show_reaction_roles(self, interaction):
+    async def show_reaction_groups(self, interaction):
         extension = self.extension("reaction_roles")
         if not extension:
             self.text("Reaction Roles is unavailable.")
@@ -865,7 +1000,6 @@ class PanelView(ui.LayoutView):
             return
 
         groups = await self.groups().read_all()
-        self.text(f"**Reaction roles** {toggle_status(extension.settings['enabled'])}")
         start = self.list_page([
             f"**{title(group['group_name'][:65])}** · [View post]({self.post_link(group)})"
             for group in groups
@@ -889,6 +1023,16 @@ class PanelView(ui.LayoutView):
             if not created:
                 raise ValueError("A reaction role group already uses that name.")
             return f"Created **{title(name)}** for [this post]({message.jump_url})."
+
+        self.row(self.form("Create group", [
+            ("Group name", text_input()),
+            ("Message link", text_input(limit=250)),
+            ("Roles per member", ui.Select(options=choices({"single": "One", "multi": "Multiple"}, "multi"))),
+            ("Remove role when reaction is removed", ui.Select(options=choices({"yes": "Yes", "no": "No"}, "yes"))),
+        ], new_group))
+
+    async def show_reaction_posts(self, interaction):
+        self.text("Publish a post or edit a post Leonof already sent. Use its message link when creating a group.")
 
         async def publish(event, channels, heading, body, source, icon):
             target = channels[0]
@@ -914,14 +1058,7 @@ class PanelView(ui.LayoutView):
                 ("Show server icon", ui.Select(options=choices({"yes": "Yes", "no": "No"}, "no"))),
             ]
 
-        self.row(self.toggle("reaction_roles", "enabled", "Reaction roles"), self.export("reaction_roles"))
         self.row(
-            self.form("Create group", [
-                ("Group name", text_input()),
-                ("Message link", text_input(limit=250)),
-                ("Roles per member", ui.Select(options=choices({"single": "One", "multi": "Multiple"}, "multi"))),
-                ("Remove role when reaction is removed", ui.Select(options=choices({"yes": "Yes", "no": "No"}, "yes"))),
-            ], new_group),
             self.form("Publish post", [("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)), *post_fields()], publish),
             self.form("Edit post", [("Message link", text_input(limit=250)), *post_fields()], edit),
         )
@@ -963,15 +1100,10 @@ class PanelView(ui.LayoutView):
         db_groups = self.groups()
         group = await db_groups.read(self.group)
 
-        async def back(event):
-            await self.open_page(event, self.page)
-
-        self.row(self.button("All groups", back))
         if not group:
             self.text("This group no longer exists.")
             return
         self.text(
-            f"### {title(group['group_name'][:100])}\n"
             f"[View post]({self.post_link(group)})\n"
             f"**Roles per member** {'One' if group['group_type'] == 'single' else 'Multiple'}\n"
             f"**Remove role when reaction is removed** {toggle_status(group['remove_on_unreact'])}"
