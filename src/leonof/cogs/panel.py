@@ -7,6 +7,7 @@ import re
 from collections import defaultdict
 from copy import deepcopy
 from mimetypes import guess_extension, guess_type
+from urllib.parse import urlsplit
 
 import discord
 import emoji
@@ -127,14 +128,24 @@ def avatar_thumbnail(member):
     return ui.Thumbnail(member.display_avatar.url, description=f"{member.display_name}’s avatar")
 
 
-async def collectible_image_file(attachment):
-    content_type = (attachment.content_type or "").partition(";")[0].strip().lower()
+def collectible_image_filename(filename, content_type):
+    content_type = (content_type or "").partition(";")[0].strip().lower()
     if content_type in ("", "application/octet-stream"):
-        content_type = guess_type(attachment.filename)[0] or ""
+        content_type = guess_type(filename)[0] or ""
     if not content_type.startswith("image/"):
         raise ValueError("Upload an image file.")
-    filename = f"collectible-image{guess_extension(content_type) or ''}"
-    return await attachment.to_file(filename=filename)
+    return f"collectible-image{guess_extension(content_type) or ''}"
+
+
+def stored_collectible_media(message):
+    # Discord returns component media separately from the message's attachments.
+    for component in message.components:
+        if not isinstance(component, discord.Container):
+            continue
+        for child in component.children:
+            if isinstance(child, discord.MediaGalleryComponent) and child.items:
+                return child.items[0].media
+    return None
 
 
 def channel_name(channel_id):
@@ -747,10 +758,15 @@ class PanelView(ui.LayoutView):
             return None
         try:
             post = await self.message_from_link(link)
-            if post.author.id != self.bot.user.id or not post.attachments:
-                raise ValueError("The storage message has no Leonof image attachment.")
-            return await collectible_image_file(post.attachments[0])
-        except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
+            media = stored_collectible_media(post)
+            if (post.author.id != self.bot.user.id or media is None or media.attachment_id is None
+                    or not media.url.startswith("https://")):
+                raise ValueError("The storage message has no Leonof gallery image.")
+            filename = collectible_image_filename(urlsplit(media.url).path, media.content_type)
+            # discord.py does not bind a connection state to media parsed from message components.
+            image = await self.bot.http.get_from_cdn(media.url)
+            return discord.File(io.BytesIO(image), filename=filename)
+        except (ValueError, discord.DiscordException, ClientError, TimeoutError) as error:
             logger.warning(f"Could not load collectible image at {link}: {error}")
             return None
 
@@ -771,15 +787,16 @@ class PanelView(ui.LayoutView):
             raise ValueError(
                 "Leonof needs to view the media storage channel, send messages, attach files, and read its message history."
             )
-        file = await collectible_image_file(attachment)
+        filename = collectible_image_filename(attachment.filename, attachment.content_type)
+        file = await attachment.to_file(filename=filename)
         post = await channel.send(
-            view=message_view(f"Collectible image for **{title(heading)}**", filename=file.filename),
+            view=message_view(f"Collectible image for **{title(heading)}**", image=file),
             file=file,
             allowed_mentions=NO_MENTIONS,
         )
-        if not post.attachments:
+        if stored_collectible_media(post) is None:
             post = await channel.fetch_message(post.id)
-            if not post.attachments:
+            if stored_collectible_media(post) is None:
                 raise ValueError("Discord did not save the image in the media storage channel.")
         return post.jump_url
 

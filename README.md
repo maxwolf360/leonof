@@ -48,7 +48,7 @@ Each server has its own currency settings, member wallets, shop listings, and co
 
 The **Wallet** shows the balance, transaction history, and how many points are available to exchange. Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
 
-In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof needs permission to view that channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Edit an item to replace its image. Items with older URL or emoji artwork can be given an uploaded image from the same form.
+In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit item** to replace an image or re-upload older artwork.
 
 Each item has a title, description, image, price, and optional Discord role. Any member who can afford a listed item can buy one copy. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
 
