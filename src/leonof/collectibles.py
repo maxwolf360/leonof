@@ -1,10 +1,15 @@
-from importlib.resources import files
+from functools import lru_cache
+from importlib.resources import as_file, files
 from io import BytesIO
+from xml.sax.saxutils import escape
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, features
+from resvg_py import svg_to_bytes
 
 
 INTER_FONT = files("leonof").joinpath("fonts", "Inter-VariableFont_opsz,wght.ttf")
+EMOJI_FONT = files("leonof").joinpath("fonts", "Noto_Color_Emoji", "NotoColorEmoji-Regular.ttf")
+DEFAULT_UNIQUE_BADGE_EMOJI = "✨"
 CARD_FORMAT = "WEBP" if features.check("webp") else "PNG"
 THUMBNAIL_SIZE = (1024, 1024)
 MAX_ARTWORK_PIXELS = 32_000_000
@@ -27,7 +32,30 @@ def rounded_mask(size, radius, *, opacity=255):
     return mask.resize(size, Image.Resampling.LANCZOS)
 
 
-def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, area_width=None):
+@lru_cache(maxsize=128)
+def badge_emoji_image(value):
+    if not value:
+        return None
+    # This Noto font uses COLRv1. Render the glyph with resvg before compositing the card with Pillow.
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="384" height="256">'
+        '<text x="16" y="176" font-family="Noto Color Emoji" font-size="128">'
+        f"{escape(value)}</text></svg>"
+    )
+    with as_file(EMOJI_FONT) as font:
+        encoded = svg_to_bytes(svg_string=svg, font_files=[str(font)], skip_system_fonts=True)
+    with Image.open(BytesIO(encoded)) as image:
+        bounds = image.getbbox()
+        return image.crop(bounds) if bounds else None
+
+
+def supports_badge_emoji(value):
+    icon = badge_emoji_image(value)
+    missing = badge_emoji_image("\U0010ffff")
+    return icon is not None and (missing is None or (icon.size, icon.tobytes()) != (missing.size, missing.tobytes()))
+
+
+def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, area_width=None, icon=None):
     margin = round(min(overlay.size) * 0.035)
     area_width = overlay.width if area_width is None else area_width
     font_data = INTER_FONT.read_bytes()
@@ -41,8 +69,11 @@ def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, are
             rows.append((label, font, bounds))
         pad_x, pad_y = round(font_size * 0.55), round(font_size * 0.35)
         gap = round(font_size * 0.2)
-        width = max(right - left for _, _, (left, _, right, _) in rows) + 2 * pad_x
-        height = sum(bottom - upper for _, _, (_, upper, _, bottom) in rows) + gap * (len(rows) - 1) + 2 * pad_y
+        icon_width = font_size + gap if icon else 0
+        text_width = max(right - left for _, _, (left, _, right, _) in rows)
+        text_height = sum(bottom - upper for _, _, (_, upper, _, bottom) in rows) + gap * (len(rows) - 1)
+        width = text_width + icon_width + 2 * pad_x
+        height = max(text_height, font_size if icon else 0) + 2 * pad_y
         if (width + 2 * margin <= area_width and height + 2 * margin <= overlay.height) or font_size == 1:
             break
         font_size -= 1
@@ -52,15 +83,19 @@ def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, are
     badge = Image.new("RGBA", (width, height), (12, 16, 24))
     badge.putalpha(rounded_mask(badge.size, round(height * 0.3), opacity=175))
     draw = ImageDraw.Draw(badge)
-    line_y = pad_y
+    line_y = (height - text_height) // 2
     for label, font, (_, upper, right, bottom) in rows:
         draw.text((width - pad_x - right, line_y - upper), label, font=font, fill="white")
         line_y += bottom - upper + gap
+    if icon:
+        symbol = icon.copy()
+        symbol.thumbnail((font_size, font_size), Image.Resampling.LANCZOS)
+        badge.alpha_composite(symbol, (pad_x + (font_size - symbol.width) // 2, (height - symbol.height) // 2))
     overlay.alpha_composite(badge, (x, y))
     return font_size
 
 
-def render_collectible_card(artwork, label=None, owner=None, *, unique=False):
+def render_collectible_card(artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI):
     try:
         with Image.open(BytesIO(artwork)) as source:
             if (not owner and getattr(source, "is_animated", False)) or source.width * source.height > MAX_ARTWORK_PIXELS:
@@ -96,7 +131,8 @@ def render_collectible_card(artwork, label=None, owner=None, *, unique=False):
             owner_width = width * 3 // 4 if unique else None
             owner_size = draw_badge(overlay, owner, owner_size, top=True, area_width=owner_width)
             if unique:
-                draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True)
+                draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True,
+                           icon=badge_emoji_image(unique_emoji))
         card = Image.alpha_composite(card, overlay)
 
     card.putalpha(rounded_mask(card.size, radius))

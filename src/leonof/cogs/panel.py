@@ -21,7 +21,9 @@ from psycopg.types.json import Jsonb
 
 from leonof.cogs.currency import Exchange, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.reputation import level_points
-from leonof.collectibles import CARD_FORMAT, collectible_id, render_collectible_card
+from leonof.collectibles import (
+    CARD_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_card, supports_badge_emoji,
+)
 from leonof.currency_db import DbCurrency
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.messages import message_view
@@ -937,11 +939,13 @@ class PanelView(ui.LayoutView):
 
     async def show_currency(self, interaction):
         settings = self.bot.get_cog("Currency").settings(self.guild.id)
+        badge_emoji = settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
         self.text(
             f"**Currency:** {title(settings['name'])} ({title(settings['symbol'])})\n"
             f"**Exchange rate:** {settings['points_per_currency']:,} points per {amount_label(1, settings)}\n"
             f"**Payday allowance:** {amount_label(settings['payday_amount'], settings)}\n"
-            f"**Payday reset:** {settings['payday_reset_hour']:02d}:00 {title(settings['payday_time_zone'])} daily"
+            f"**Payday reset:** {settings['payday_reset_hour']:02d}:00 {title(settings['payday_time_zone'])} daily\n"
+            f"**Unique badge emoji:** {badge_emoji or 'None'}"
         )
 
         async def edit(event, name, symbol, rate):
@@ -966,6 +970,12 @@ class PanelView(ui.LayoutView):
                 "payday_time_zone": zone.key,
             })
 
+        async def edit_badge(event, value):
+            value = unicode_emoji(value) if value.strip() else ""
+            if value and not await asyncio.to_thread(supports_badge_emoji, value):
+                raise ValueError("Choose an emoji supported by the card font.")
+            return await self.save("currency", {"unique_badge_emoji": value})
+
         currency_form = self.form("Edit currency", [
             ("Currency name", text_input(settings["name"], limit=50)),
             ("Currency symbol", text_input(settings["symbol"], limit=12)),
@@ -978,7 +988,10 @@ class PanelView(ui.LayoutView):
                 default=settings["payday_time_zone"], placeholder="America/New_York or UTC", max_length=100,
             )),
         ], edit_payday)
-        self.row(currency_form, payday_form)
+        badge_form = self.form("Edit Unique badge", [
+            ("Unicode emoji (blank to hide)", text_input(badge_emoji or None, limit=32, required=False)),
+        ], edit_badge)
+        self.row(currency_form, payday_form, badge_form)
 
     async def show_shop(self, interaction):
         quote = self.purchase
@@ -1280,7 +1293,7 @@ class PanelView(ui.LayoutView):
             if not isinstance(image, discord.File):
                 raise ValueError("Leonof could not prepare a personalized image for this collectible.")
             details = self.collectible_details(item, {}, compact=True)
-            text = f"{event.user.mention} shared an item from their collection.\n{details}"
+            text = f"{event.user.mention} shared an item from their collection.\n\n{details}"
             post = await channel.send(view=message_view(text, image=image), file=image,
                                       allowed_mentions=NO_MENTIONS, nonce=event.id)
             status = f"Shared **{title(item['title'])}**.\n{post.jump_url}"
@@ -1305,8 +1318,12 @@ class PanelView(ui.LayoutView):
             filename = collectible_image_filename(urlsplit(media.url).path, media.content_type, stem=stem)
             # discord.py does not bind a connection state to media parsed from message components.
             image = await self.bot.http.get_from_cdn(media.url)
+            unique = item.get("unique_series", False)
+            badge_emoji = DEFAULT_UNIQUE_BADGE_EMOJI
+            if unique and owner and (currency := self.extension("currency")):
+                badge_emoji = currency.settings.get("unique_badge_emoji", badge_emoji)
             card = await asyncio.to_thread(
-                render_collectible_card, image, collectible_id(item), owner, unique=item.get("unique_series", False),
+                render_collectible_card, image, collectible_id(item), owner, unique=unique, unique_emoji=badge_emoji,
             )
             if card is not None:
                 image = card

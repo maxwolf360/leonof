@@ -138,7 +138,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             payload = json.loads(request.multipart[0]["value"])
             text, gallery = payload["components"][0]["components"]
             self.assertTrue(text["content"].startswith(
-                f"{owner.mention} shared an item from their collection.\n**Trading card**\n",
+                f"{owner.mention} shared an item from their collection.\n\n**Trading card**\n",
             ))
             self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://collectible-1.{extension}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})

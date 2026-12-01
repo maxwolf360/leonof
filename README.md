@@ -80,6 +80,8 @@ In **Manage shop**, use **Edit series** to give a collectible a collection name,
 
 In **Edit series**, choose **Unique in this server** to give each collectible in the series one owner across the server. The owner can use **Gift card** in **My collection**, choose a recipient, and confirm the transfer. Gifting moves the card and its purchase receipt together.
 
+In **Currency settings → Edit Unique badge**, choose the Unicode emoji shown on owned unique cards. The default is ✨. Leave the field blank for a text-only badge.
+
 Reserve attached Discord roles for collectibles. Leonof rejects conflicts with its level rewards and reaction roles. After a purchase, gift, or refund, each affected member keeps the role while they own any card that grants it. Leonof retries Discord role changes that fail.
 
 ## Running locally
