@@ -1,10 +1,11 @@
 from importlib.resources import files
 from io import BytesIO
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
 
 INTER_FONT = files("leonof").joinpath("fonts", "Inter-VariableFont_opsz,wght.ttf")
+CARD_FORMAT = "WEBP" if features.check("webp") else "PNG"
 THUMBNAIL_SIZE = (1024, 1024)
 MAX_ARTWORK_PIXELS = 32_000_000
 
@@ -86,10 +87,10 @@ def render_collectible_card(artwork, label=None, owner=None):
 
     if label or owner:
         overlay = Image.new("RGBA", card.size)
-        owner_size = max(1, round(edge * 0.0275))
+        owner_size = max(1, round(edge * 0.029))
         if label:
             label_size = draw_badge(overlay, (label,), max(1, round(edge * 0.065)))
-            owner_size = min(owner_size, max(1, int(label_size * 0.5)))
+            owner_size = min(owner_size, max(1, int(label_size * 0.53)))
         if owner:
             draw_badge(overlay, owner, owner_size, top=True)
         card = Image.alpha_composite(card, overlay)
@@ -107,5 +108,8 @@ def render_collectible_card(artwork, label=None, owner=None):
     result.putalpha(shadow)
     result.alpha_composite(card, (padding, padding))
     output = BytesIO()
-    result.save(output, format="PNG")
+    if CARD_FORMAT == "WEBP":
+        result.save(output, format="WEBP", quality=85)
+    else:
+        result.save(output, format="PNG")
     return output.getvalue()

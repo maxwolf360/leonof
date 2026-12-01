@@ -4,3 +4,4 @@ build/
 db/data/
 *.db
 *.egg-info
+.DS_Store

@@ -19,9 +19,10 @@ from discord.ext import commands
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
-from leonof.cogs.currency import Exchange, amount_label, payday_window
+from leonof.cogs.currency import Exchange, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.reputation import level_points
-from leonof.collectibles import collectible_id, render_collectible_card
+from leonof.collectibles import CARD_FORMAT, collectible_id, render_collectible_card
+from leonof.currency_db import DbCurrency
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.messages import message_view
 from leonof.scheduled_messages import (
@@ -55,6 +56,7 @@ PAGES = {
     "currency_settings": "Currency and shop",
     "currency": "Currency settings",
     "manage_shop": "Manage shop",
+    "manage_collections": "Manage collections",
     "scheduled_messages": "Scheduled messages",
     "scheduled_message": "Scheduled message",
     "showcase": "Showcase",
@@ -75,6 +77,7 @@ SETTINGS_PARENTS = {
     "currency_settings": "settings",
     "currency": "currency_settings",
     "manage_shop": "currency_settings",
+    "manage_collections": "currency_settings",
     "scheduled_messages": "settings",
     "scheduled_message": "scheduled_messages",
     "showcase": "settings",
@@ -271,7 +274,7 @@ class PanelSession:
 
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
-                 exchange=None, before=None, schedule_id=None, session=None):
+                 exchange=None, purchase=None, gift=None, refund_id=None, before=None, schedule_id=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -281,11 +284,14 @@ class PanelView(ui.LayoutView):
         self.owner = interaction.user.id
         self.page = page
         self.index = index
-        self.member_id = member_id or self.owner
+        self.member_id = member_id or (self.owner if page == "points" else None)
         self.group = group
         self.rule = rule
         self.limit = limit
         self.exchange = exchange
+        self.purchase = purchase
+        self.gift = gift
+        self.refund_id = refund_id
         self.before = before
         self.schedule_id = schedule_id
         self.image_files = []
@@ -425,10 +431,13 @@ class PanelView(ui.LayoutView):
             logger.exception(f"Panel action failed in guild {self.guild.id}")
             status = "Leonof could not save that change."
         exchange = status if isinstance(status, Exchange) else None
+        purchase = status if isinstance(status, Purchase) else None
+        gift = status if isinstance(status, Gift) else None
         await PanelView(
-            self.cog, interaction, self.page, index=self.index,
-            group=self.group, exchange=exchange, before=self.before, schedule_id=self.schedule_id, session=self._session,
-        ).render(interaction, None if exchange else status)
+            self.cog, interaction, self.page, index=self.index, member_id=self.member_id,
+            group=self.group, exchange=exchange, purchase=purchase, gift=gift, before=self.before,
+            schedule_id=self.schedule_id, session=self._session,
+        ).render(interaction, None if exchange or purchase or gift else status)
 
     def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary):
         async def open_form(interaction):
@@ -816,6 +825,8 @@ class PanelView(ui.LayoutView):
     async def show_currency_settings(self, interaction):
         self.section("**Currency**\nSet the name, symbol, payday allowance, and exchange rate.", self.link("currency"))
         self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
+        self.section("**Member collections**\nRemove a purchased collectible and refund its original price.",
+                     self.link("manage_collections"))
 
     async def show_reaction_roles(self, interaction):
         self.section("**Groups**\nAttach groups to Discord messages and assign roles to emoji.", self.link("reaction_groups", "Manage groups"))
@@ -904,6 +915,8 @@ class PanelView(ui.LayoutView):
                 label = "Payday"
             elif kind == "purchase":
                 label = title((entry["title"] or "Shop purchase")[:100])
+                if entry["amount"] > 0:
+                    label = f"Refund · {label}"
             else:
                 label = f"Exchanged {entry['points_spent']:,} {kind} points"
             sign = "+" if entry["amount"] > 0 else "−"
@@ -968,13 +981,116 @@ class PanelView(ui.LayoutView):
         self.row(currency_form, payday_form)
 
     async def show_shop(self, interaction):
-        await self.show_items(interaction)
+        quote = self.purchase
+        if quote is None:
+            await self.show_items(interaction)
+            return
+
+        currency = self.bot.get_cog("Currency")
+        settings = currency.settings(self.guild.id)
+        self.text(
+            f"### Confirm purchase\n"
+            f"**Collectible:** {title(quote.title)}\n"
+            f"**Price:** {amount_label(quote.price, settings)}\n"
+            f"**Wallet before:** {amount_label(quote.balance, settings)}\n"
+            f"**Wallet after:** {amount_label(quote.balance - quote.price, settings)}"
+        )
+        if quote.role_id:
+            self.text(f"**Included role:** <@&{quote.role_id}>")
+
+        async def confirm(event):
+            await self.change(event, lambda: currency.confirm_purchase(event.user, quote))
+
+        self.row(
+            self.button("Confirm purchase", confirm, style=discord.ButtonStyle.primary),
+            self.link("shop", "Cancel", index=self.index),
+        )
 
     async def show_collection(self, interaction):
-        await self.show_items(interaction)
+        quote = self.gift
+        if quote is None:
+            await self.show_items(interaction)
+            return
+
+        self.text(
+            f"### Confirm gift\n**Collectible:** {title(quote.title)}\n**Recipient:** <@{quote.recipient_id}>\n"
+            "Confirm to transfer this collectible to the recipient’s collection."
+        )
+        currency = self.bot.get_cog("Currency")
+
+        async def confirm(event):
+            await self.change(event, lambda: currency.confirm_gift(event.user, quote))
+
+        self.row(self.button("Confirm gift", confirm, style=discord.ButtonStyle.primary),
+                 self.link("collection", "Cancel", index=self.index))
 
     async def show_manage_shop(self, interaction):
         await self.show_items(interaction)
+
+    async def show_manage_collections(self, interaction):
+        member_id = self.member_id
+        if member_id is not None:
+            currency = self.bot.get_cog("Currency")
+            settings = currency.settings(self.guild.id)
+            db = currency.db(self.guild.id)
+            purchases = await db.refundable_purchases(member_id)
+            if self.refund_id is not None:
+                purchase = next((purchase for purchase in purchases if purchase["transaction_id"] == self.refund_id), None)
+                if purchase:
+                    self.text(
+                        f"### Remove collectible and refund\n"
+                        f"**Member:** <@{member_id}>\n"
+                        f"**Collectible:** {title(purchase['title'])}\n"
+                        f"**Refund:** {amount_label(purchase['amount'], settings)} to <@{purchase['buyer_id']}>"
+                    )
+                    if purchase["role_id"]:
+                        self.text(f"**Included role:** <@&{purchase['role_id']}>\n"
+                                  "The member keeps it if another card grants it.")
+
+                    async def confirm(event):
+                        async def refund():
+                            amount = await db.refund_purchase(member_id, purchase["item_id"], purchase["transaction_id"])
+                            if amount is None:
+                                raise ValueError("This purchase changed. Review the collection before confirming again.")
+                            done = await currency.reconcile_role(self.guild, member_id, purchase["role_id"])
+                            status = (f"Removed **{title(purchase['title'])}** from <@{member_id}>’s collection "
+                                      f"and refunded **{amount_label(amount, settings)}** to <@{purchase['buyer_id']}>.")
+                            if not done:
+                                status += " Leonof will retry the Discord role change."
+                            return status
+
+                        await self.change(event, refund)
+
+                    self.row(
+                        self.button("Confirm refund", confirm, style=discord.ButtonStyle.danger),
+                        self.link("manage_collections", "Cancel", member_id=member_id, index=self.index),
+                    )
+                    return
+                self.text("That purchase is no longer in this collection.")
+
+            self.text(f"**Collection:** <@{member_id}>")
+            if purchases:
+                start = self.list_page([
+                    f"**{title(purchase['title'][:60])}** · {amount_label(purchase['amount'], settings)}"
+                    for purchase in purchases
+                ], member_id=member_id)
+                options = [discord.SelectOption(
+                    label=purchase["title"][:100], value=str(purchase["transaction_id"]),
+                    description=f"Refund {purchase['amount']:,} {settings['symbol']}",
+                ) for purchase in purchases[start:start + PAGE_SIZE]]
+
+                async def select_purchase(event, values):
+                    await self.open_page(event, "manage_collections", member_id=member_id, index=self.index,
+                                         refund_id=int(values[0]))
+
+                self.select(ui.Select(placeholder="Select a collectible to remove", options=options), select_purchase)
+            else:
+                self.text("This member has no refundable collectibles.")
+
+        async def select_member(event, members):
+            await self.open_page(event, "manage_collections", member_id=members[0].id)
+
+        self.select(ui.UserSelect(placeholder="Choose a member"), select_member)
 
     async def show_items(self, interaction):
         currency = self.bot.get_cog("Currency")
@@ -1039,6 +1155,8 @@ class PanelView(ui.LayoutView):
         label = collectible_id(item)
         if label:
             details.append(f"-# {label}")
+        if item.get("unique_series"):
+            details.append("**Unique**")
         details.append(item["description"])
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
@@ -1047,6 +1165,8 @@ class PanelView(ui.LayoutView):
             details.append(f"**Price:** {amount_label(item['price'], settings)}")
         if shop and item["owned"]:
             details.append("*Owned*")
+        elif shop and item.get("sold"):
+            details.append("*Sold*")
         if admin:
             details.append("**Listed**" if item["listed"] else "**Unlisted**")
         return "\n".join(details)
@@ -1079,10 +1199,10 @@ class PanelView(ui.LayoutView):
             self.row(self.item_form(db, item), self.item_series_form(db, item), self.button(action, toggle_item))
         elif shop and not item["owned"]:
             async def buy(event):
-                await self.change(event, lambda: currency.buy(event.user, item))
+                await self.change(event, lambda: currency.purchase_quote(event.user, item["item_id"]))
 
             purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
-            purchase.disabled = wallet_balance < item["price"]
+            purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
             self.row(purchase)
         else:
             controls = []
@@ -1102,6 +1222,11 @@ class PanelView(ui.LayoutView):
                     ))
 
                 controls.append(self.button("Share to channel", share))
+                if item.get("unique_series"):
+                    async def gift(event, members):
+                        return await currency.gift_quote(event.user, item["item_id"], members[0].id)
+
+                    controls.append(self.form("Gift card", [("Recipient", ui.UserSelect())], gift))
             if item["role_pending"]:
                 async def claim_role(event):
                     async def action():
@@ -1183,7 +1308,7 @@ class PanelView(ui.LayoutView):
             card = await asyncio.to_thread(render_collectible_card, image, collectible_id(item), owner)
             if card is not None:
                 image = card
-                filename = f"{stem}.png"
+                filename = f"{stem}.{CARD_FORMAT.lower()}"
             if (owner and card is None) or len(image) > budget:
                 return media.url
             return discord.File(io.BytesIO(image), filename=filename)
@@ -1237,6 +1362,8 @@ class PanelView(ui.LayoutView):
             selected = roles[0] if roles else None
             if selected and not selected.is_assignable():
                 raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
+            if selected and await db.role_used_elsewhere(selected.id):
+                raise ValueError("Choose a collectible-only role. This role is used by levels or reaction roles.")
             image = await self.upload_collectible_image(images[0], heading) if images else None
             await db.save_item(
                 values.get("item_id"), heading, description, image, price, selected.id if selected else None,
@@ -1262,7 +1389,7 @@ class PanelView(ui.LayoutView):
     def item_series_form(self, db, item):
         old_name = item.get("collection_name")
 
-        async def save(event, name, series, number):
+        async def save(event, name, series, number, ownership):
             name = " ".join(name.split())
             series, number = series.strip(), number.strip()
             if name or series or number:
@@ -1270,9 +1397,16 @@ class PanelView(ui.LayoutView):
                     raise ValueError("Enter a collection name using letters, digits, and spaces.")
                 series = integer(series, "Series number", minimum=1)
                 number = integer(number, "Collectible number", minimum=1)
+            unique = {"keep": None, "unique": True, "standard": False}[ownership[0]]
+            if unique is not None and not name:
+                raise ValueError("Set the collection and numbers before changing series ownership.")
             try:
-                saved = await db.save_item_series(item["item_id"], old_name, name or None, series or None, number or None)
+                saved = await db.save_item_series(
+                    item["item_id"], old_name, name or None, series or None, number or None, unique,
+                )
             except UniqueViolation as error:
+                if error.diag.constraint_name == "shop_purchases_unique_copy":
+                    raise ValueError("A card in this series has more than one owner.") from None
                 if error.diag.constraint_name != "shop_items_collectible_id":
                     raise
                 raise ValueError("A collectible already uses that ID in this server.") from None
@@ -1285,6 +1419,9 @@ class PanelView(ui.LayoutView):
             (label, text_input(old_name, limit=50, required=False)),
             ("Series number", text_input(item.get("series_number"), limit=10, required=False)),
             ("Collectible number", text_input(item.get("collectible_number"), limit=10, required=False)),
+            ("Ownership for the entire series", ui.Select(options=choices({
+                "keep": "Keep current series setting", "unique": "Unique in this server", "standard": "One copy per member",
+            }, "keep"))),
         ], save)
 
     async def show_status(self, interaction):
@@ -1545,6 +1682,8 @@ class PanelView(ui.LayoutView):
             role = roles[0]
             if not role.is_assignable():
                 raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
+            if await DbCurrency(self.bot.db, self.guild.id).role_reserved(role.id):
+                raise ValueError("This role is reserved for collectibles.")
             level = integer(value, "Level")
             configured = {**self.extension("reputation").settings["roles"], str(role.id): level}
             return await self.save("reputation", {"roles": Jsonb(configured)}, f"Set {role.mention} at level {level}.")
@@ -1706,6 +1845,8 @@ class PanelView(ui.LayoutView):
             role = roles[0]
             if not role.is_assignable():
                 raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
+            if await DbCurrency(self.bot.db, self.guild.id).role_reserved(role.id):
+                raise ValueError("This role is reserved for collectibles.")
             current = await get_group()
             existing = await db_groups.read_by_message_id(current["message_id"], reaction)
             if existing and existing["group_id"] != current["group_id"]:

@@ -6,8 +6,10 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import discord
+from aiohttp import ClientError
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
+from psycopg import Error
 from psycopg.errors import UniqueViolation
 
 from leonof.cogs.reputation import earned_role_ids, level_points
@@ -43,9 +45,53 @@ class Exchange:
     exchange_id: UUID = field(default_factory=uuid4, compare=False)
 
 
+@dataclass(frozen=True)
+class Purchase:
+    item_id: int
+    title: str
+    price: int
+    role_id: int | None
+    balance: int
+
+
+@dataclass(frozen=True)
+class Gift:
+    item_id: int
+    transaction_id: int
+    title: str
+    recipient_id: int
+
+
 class Currency(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+
+    async def cog_load(self):
+        self.retry_collectible_roles.start()
+
+    async def cog_unload(self):
+        self.retry_collectible_roles.cancel()
+
+    @tasks.loop(seconds=30)
+    async def retry_collectible_roles(self):
+        try:
+            cur = await self.bot.db.execute("SELECT guild_id, member_id, role_id FROM shop_role_updates")
+            panel = self.bot.get_cog("Panel")
+            for guild_id, member_id, role_id in await cur.fetchall():
+                guild = self.bot.get_guild(guild_id)
+                if guild is None or guild.unavailable:
+                    continue
+                if panel:
+                    async with panel.guild_locks[guild_id]:
+                        await self.reconcile_role(guild, member_id, role_id)
+                else:
+                    await self.reconcile_role(guild, member_id, role_id)
+        except Error:
+            logger.exception("Could not retry collectible roles")
+
+    @retry_collectible_roles.before_loop
+    async def wait_for_discord(self):
+        await self.bot.wait_until_ready()
 
     def settings(self, guild_id):
         extension = self.bot.guild_settings.get(guild_id, {}).get("currency")
@@ -134,18 +180,36 @@ class Currency(commands.Cog):
             await user.refresh_progress()
         return f"Exchanged {quote.points:,} {quote.source} points for **{quote.currency}**."
 
-    async def buy(self, member, item):
+    async def purchase_quote(self, member, item_id):
+        guild_id = member.guild.id
+        if not self.settings(guild_id).get("enabled"):
+            raise ValueError("The shop is disabled in this server.")
+        db = self.db(guild_id)
+        items = await db.items(member.id, item_id=item_id)
+        if not items or not items[0]["listed"]:
+            raise ValueError("This collectible is no longer listed.")
+        item = items[0]
+        if item["owned"]:
+            raise ValueError("You already own this collectible.")
+        if item["sold"]:
+            raise ValueError("This unique collectible already has an owner.")
+        balance = (await db.wallet(member.id))["balance"]
+        if balance < item["price"]:
+            raise ValueError("You don’t have enough currency for this collectible.")
+        return Purchase(item_id, item["title"], item["price"], item["role_id"], balance)
+
+    async def confirm_purchase(self, member, quote):
         guild_id = member.guild.id
         db = self.db(guild_id)
         await self.ensure_wallet(member, db)
         try:
-            bought = await db.purchase(member.id, item["item_id"], item["price"], item["role_id"])
+            bought = await db.purchase(member.id, quote.item_id, quote.price, quote.role_id, quote.balance, quote.title)
         except UniqueViolation:
             bought = False
         if not bought:
-            raise ValueError("You already own this item, the listing changed, or you don’t have enough currency.")
-        title = discord.utils.escape_markdown(item["title"])
-        if item["role_id"] is not None and not await self.deliver_role(member, item["item_id"]):
+            raise ValueError("Your wallet or the listing changed. Review a new purchase preview before confirming.")
+        title = discord.utils.escape_markdown(quote.title)
+        if quote.role_id is not None and not await self.deliver_role(member, quote.item_id):
             return f"Added **{title}** to your collection. You can retry the role grant from your collection."
         return f"Added **{title}** to your collection."
 
@@ -154,17 +218,62 @@ class Currency(commands.Cog):
         role_id = await db.purchased_role(member.id, item_id)
         if role_id is None:
             return True
-        role = member.guild.get_role(role_id)
-        if role is None:
+        return await self.reconcile_role(member.guild, member.id, role_id, member=member)
+
+    async def reconcile_role(self, guild, member_id, role_id, *, member=None):
+        if role_id is None:
+            return True
+        db = self.db(guild.id)
+        role = guild.get_role(role_id)
+        if role and await db.role_used_elsewhere(role_id):
             return False
-        if role not in member.roles:
-            try:
-                await member.add_roles(role)
-            except discord.HTTPException:
-                logger.warning(f"Could not grant purchased role {role_id} in guild {member.guild.id}")
-                return False
-        await db.complete_role(member.id, item_id)
+        try:
+            if role:
+                member = member or guild.get_member(member_id) or await guild.fetch_member(member_id)
+                if await db.owns_role(member_id, role_id):
+                    await member.add_roles(role)
+                else:
+                    await member.remove_roles(role)
+        except discord.NotFound:
+            pass  # A member or role that left the server has no role to reconcile.
+        except (discord.HTTPException, ClientError, TimeoutError):
+            logger.warning(f"Could not reconcile collectible role {role_id} for member {member_id} in guild {guild.id}")
+            return False
+        await db.complete_role(member_id, role_id)
         return True
+
+    async def gift_recipient(self, member, recipient_id):
+        try:
+            recipient = await member.guild.fetch_member(recipient_id)
+        except discord.NotFound:
+            raise ValueError("Choose a member of this server.") from None
+        if recipient.id == member.id or recipient.bot or recipient.system:
+            raise ValueError("Choose another member to receive the gift.")
+        return recipient
+
+    async def gift_quote(self, member, item_id, recipient_id):
+        recipient = await self.gift_recipient(member, recipient_id)
+        purchases = await self.db(member.guild.id).refundable_purchases(member.id)
+        for purchase in purchases:
+            if purchase["item_id"] == item_id and purchase["unique_copy"]:
+                return Gift(item_id, purchase["transaction_id"], purchase["title"], recipient.id)
+        raise ValueError("Choose a unique collectible you still own.")
+
+    async def confirm_gift(self, member, quote):
+        recipient = await self.gift_recipient(member, quote.recipient_id)
+        db = self.db(member.guild.id)
+        await self.ensure_wallet(recipient, db)
+        moved = await db.gift_purchase(member.id, recipient.id, quote.item_id, quote.transaction_id)
+        if moved is None:
+            raise ValueError("This collectible changed. Open your collection and review the gift again.")
+        (role_id,) = moved
+        sender_done = await self.reconcile_role(member.guild, member.id, role_id, member=member)
+        recipient_done = await self.reconcile_role(member.guild, recipient.id, role_id, member=recipient)
+        title = discord.utils.escape_markdown(quote.title)
+        status = f"Gifted **{title}** to {recipient.mention}."
+        if not (sender_done and recipient_done):
+            status += " Leonof will retry the Discord role changes."
+        return status
 
 
 async def setup(bot):

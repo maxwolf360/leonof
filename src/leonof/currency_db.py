@@ -99,10 +99,15 @@ class DbCurrency:
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 """SELECT item.*, purchase.item_id IS NOT NULL AS owned, purchase.role_pending,
-                          purchase.role_id AS purchased_role_id
+                          purchase.role_id AS purchased_role_id, series.guild_id IS NOT NULL AS unique_series,
+                          series.guild_id IS NOT NULL AND EXISTS (
+                              SELECT 1 FROM shop_purchases AS owner WHERE (owner.guild_id, owner.item_id) = (item.guild_id, item.item_id)
+                          ) AS sold
                    FROM shop_items AS item LEFT JOIN shop_purchases AS purchase
                      ON (item.guild_id, item.item_id) = (purchase.guild_id, purchase.item_id)
                     AND purchase.member_id = %s
+                   LEFT JOIN shop_unique_series AS series ON (series.guild_id, series.collection_key, series.series_number)
+                     = (item.guild_id, lower(replace(item.collection_name, ' ', '')), item.series_number)
                    WHERE item.guild_id = %s
                      AND (%s OR item.listed OR purchase.item_id IS NOT NULL)
                      AND (NOT %s OR purchase.item_id IS NOT NULL)
@@ -126,27 +131,12 @@ class DbCurrency:
                 (title, description, image, price, role_id, self.guild_id, item_id),
             )
 
-    async def save_item_series(self, item_id, old_name, name, series_number, collectible_number):
+    async def save_item_series(self, item_id, old_name, name, series_number, collectible_number, unique=None):
         cur = await self.db.execute(
-            """WITH selected AS (
-                   SELECT guild_id, item_id, collection_name, %s::text AS new_name
-                   FROM shop_items WHERE guild_id = %s AND item_id = %s
-                     AND collection_name IS NOT DISTINCT FROM %s::text
-               )
-               UPDATE shop_items AS item
-               SET collection_name = selected.new_name,
-                   series_number = CASE WHEN item.item_id = selected.item_id THEN %s ELSE item.series_number END,
-                   collectible_number = CASE WHEN item.item_id = selected.item_id THEN %s ELSE item.collectible_number END
-               FROM selected
-               WHERE item.guild_id = selected.guild_id AND (
-                   item.item_id = selected.item_id OR (
-                       selected.new_name IS NOT NULL AND selected.new_name <> selected.collection_name
-                       AND lower(replace(item.collection_name, ' ', '')) = lower(replace(selected.collection_name, ' ', ''))
-                   )
-               )""",
-            (name, self.guild_id, item_id, old_name, series_number, collectible_number),
+            "SELECT shop_save_series(%s, %s, %s, %s, %s, %s, %s)",
+            (self.guild_id, item_id, old_name, name, series_number, collectible_number, unique),
         )
-        return cur.rowcount > 0
+        return (await cur.fetchone())[0]
 
     async def set_listed(self, item_id, listed):
         await self.db.execute(
@@ -154,34 +144,130 @@ class DbCurrency:
             (listed, self.guild_id, item_id),
         )
 
-    async def purchase(self, member_id, item_id, price, role_id):
+    async def purchase(self, member_id, item_id, price, role_id, balance, title):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 """WITH available AS (
-                       SELECT item.* FROM shop_items AS item
+                       SELECT item.*, series.guild_id IS NOT NULL AS unique_series FROM shop_items AS item
                        JOIN currency_settings AS settings ON settings.guild_id = item.guild_id
+                       LEFT JOIN shop_unique_series AS series ON (series.guild_id, series.collection_key, series.series_number)
+                         = (item.guild_id, lower(replace(item.collection_name, ' ', '')), item.series_number)
                        WHERE item.guild_id = %s AND item.item_id = %s AND item.listed AND settings.enabled
-                         AND item.price = %s AND item.role_id IS NOT DISTINCT FROM %s::bigint
+                         AND item.price = %s AND item.role_id IS NOT DISTINCT FROM %s::bigint AND item.title = %s
                    ), paid AS (
                        UPDATE currency_balances AS wallet SET balance = wallet.balance - available.price
                        FROM available
                        WHERE wallet.guild_id = available.guild_id AND wallet.member_id = %s
-                         AND wallet.balance >= available.price AND NOT EXISTS (
-                             SELECT 1 FROM shop_purchases WHERE guild_id = available.guild_id
-                               AND member_id = wallet.member_id AND item_id = available.item_id
+                         AND wallet.balance = %s AND wallet.balance >= available.price AND NOT EXISTS (
+                             SELECT 1 FROM shop_purchases WHERE guild_id = available.guild_id AND item_id = available.item_id
+                               AND (member_id = wallet.member_id OR available.unique_series)
                          )
                        RETURNING wallet.guild_id, wallet.member_id, available.item_id, available.role_id, available.price
+                   ), charged AS (
+                       INSERT INTO currency_transactions (guild_id, member_id, amount, kind, item_id)
+                       SELECT guild_id, member_id, -price, 'purchase', item_id FROM paid
+                       RETURNING guild_id, member_id, item_id, transaction_id
                    ), recorded AS (
-                       INSERT INTO shop_purchases (guild_id, member_id, item_id, role_id, role_pending)
-                       SELECT guild_id, member_id, item_id, role_id, role_id IS NOT NULL FROM paid
-                       RETURNING guild_id, member_id, item_id
+                       INSERT INTO shop_purchases (guild_id, member_id, item_id, role_id, role_pending, purchase_transaction_id)
+                       SELECT paid.guild_id, paid.member_id, paid.item_id, paid.role_id,
+                              paid.role_id IS NOT NULL, charged.transaction_id
+                       FROM paid JOIN charged USING (guild_id, member_id, item_id)
+                       RETURNING guild_id, member_id, item_id, role_id
+                   ), pending AS (
+                       INSERT INTO shop_role_updates SELECT guild_id, member_id, role_id FROM recorded
+                       WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING
                    )
-                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind, item_id)
-                   SELECT paid.guild_id, paid.member_id, -paid.price, 'purchase', paid.item_id
-                   FROM paid JOIN recorded USING (guild_id, member_id, item_id) RETURNING item_id""",
-                (self.guild_id, item_id, price, role_id, member_id),
+                   SELECT item_id FROM recorded""",
+                (self.guild_id, item_id, price, role_id, title, member_id, balance),
             )
             return await cur.fetchone() is not None
+
+    async def refundable_purchases(self, member_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT purchase.*, item.title
+                   FROM shop_purchase_receipts AS purchase JOIN shop_items AS item USING (guild_id, item_id)
+                   WHERE purchase.guild_id = %s AND purchase.member_id = %s ORDER BY purchase.item_id""",
+                (self.guild_id, member_id),
+            )
+            return await cur.fetchall()
+
+    async def refund_purchase(self, member_id, item_id, transaction_id):
+        # A positive purchase entry reverses the original charge using the existing wallet history.
+        cur = await self.db.execute(
+            """WITH charge AS MATERIALIZED (
+                   SELECT * FROM shop_purchase_receipts
+                   WHERE guild_id = %s AND member_id = %s AND item_id = %s AND transaction_id = %s
+               ), locked_wallet AS (
+                   SELECT wallet.guild_id, wallet.member_id FROM currency_balances AS wallet JOIN charge
+                     ON (wallet.guild_id, wallet.member_id) = (charge.guild_id, charge.buyer_id)
+                   FOR NO KEY UPDATE OF wallet
+               ), removed AS (
+                   DELETE FROM shop_purchases AS purchase USING charge, locked_wallet
+                   WHERE (purchase.guild_id, purchase.member_id, purchase.item_id) =
+                         (charge.guild_id, charge.member_id, charge.item_id)
+                   RETURNING purchase.guild_id, purchase.member_id, purchase.role_id, purchase.item_id,
+                             charge.buyer_id, charge.amount AS refund
+               ), pending AS (
+                   INSERT INTO shop_role_updates SELECT guild_id, member_id, role_id FROM removed
+                   WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING
+               ), credited AS (
+                   UPDATE currency_balances AS wallet SET balance = wallet.balance + removed.refund
+                   FROM removed WHERE (wallet.guild_id, wallet.member_id) = (removed.guild_id, removed.buyer_id)
+                   RETURNING removed.guild_id, removed.buyer_id, removed.item_id, removed.refund
+               )
+               INSERT INTO currency_transactions (guild_id, member_id, amount, kind, item_id)
+               SELECT guild_id, buyer_id, refund, 'purchase', item_id FROM credited RETURNING amount""",
+            (self.guild_id, member_id, item_id, transaction_id),
+        )
+        row = await cur.fetchone()
+        return row[0] if row else None
+
+    async def gift_purchase(self, sender_id, recipient_id, item_id, transaction_id):
+        cur = await self.db.execute(
+            """WITH moved AS (
+                   UPDATE shop_purchases AS purchase SET member_id = %s, purchase_transaction_id = receipt.transaction_id,
+                       role_pending = purchase.role_id IS NOT NULL
+                   FROM shop_purchase_receipts AS receipt
+                   WHERE (purchase.guild_id, purchase.member_id, purchase.item_id) =
+                         (receipt.guild_id, receipt.member_id, receipt.item_id)
+                     AND purchase.guild_id = %s AND purchase.member_id = %s AND purchase.item_id = %s
+                     AND receipt.transaction_id = %s AND purchase.unique_copy
+                   RETURNING purchase.guild_id, purchase.member_id, purchase.role_id
+               ), pending AS (
+                   INSERT INTO shop_role_updates (guild_id, member_id, role_id)
+                   SELECT guild_id, member_id, role_id FROM moved WHERE role_id IS NOT NULL
+                   UNION ALL SELECT guild_id, %s, role_id FROM moved WHERE role_id IS NOT NULL
+                   ON CONFLICT DO NOTHING
+               ) SELECT role_id FROM moved""",
+            (recipient_id, self.guild_id, sender_id, item_id, transaction_id, sender_id),
+        )
+        return await cur.fetchone()
+
+    async def role_reserved(self, role_id):
+        cur = await self.db.execute(
+            """SELECT EXISTS (SELECT 1 FROM shop_items WHERE guild_id = %s AND role_id = %s)
+                   OR EXISTS (SELECT 1 FROM shop_purchases WHERE guild_id = %s AND role_id = %s)
+                   OR EXISTS (SELECT 1 FROM shop_role_updates WHERE guild_id = %s AND role_id = %s)""",
+            (self.guild_id, role_id, self.guild_id, role_id, self.guild_id, role_id),
+        )
+        return (await cur.fetchone())[0]
+
+    async def role_used_elsewhere(self, role_id):
+        cur = await self.db.execute(
+            """SELECT EXISTS (SELECT 1 FROM reputation_settings WHERE guild_id = %s AND roles ? %s)
+                   OR EXISTS (SELECT 1 FROM reaction_roles_groups CROSS JOIN LATERAL jsonb_each_text(reactions) AS reaction
+                              WHERE guild_id = %s AND reaction.value = %s)""",
+            (self.guild_id, str(role_id), self.guild_id, str(role_id)),
+        )
+        return (await cur.fetchone())[0]
+
+    async def owns_role(self, member_id, role_id):
+        cur = await self.db.execute(
+            "SELECT EXISTS (SELECT 1 FROM shop_purchases WHERE guild_id = %s AND member_id = %s AND role_id = %s)",
+            (self.guild_id, member_id, role_id),
+        )
+        return (await cur.fetchone())[0]
 
     async def purchased_role(self, member_id, item_id):
         cur = await self.db.execute(
@@ -192,9 +278,10 @@ class DbCurrency:
         row = await cur.fetchone()
         return row[0] if row else None
 
-    async def complete_role(self, member_id, item_id):
+    async def complete_role(self, member_id, role_id):
         await self.db.execute(
-            """UPDATE shop_purchases SET role_pending = false
-               WHERE guild_id = %s AND member_id = %s AND item_id = %s""",
-            (self.guild_id, member_id, item_id),
+            """WITH completed AS (
+                   DELETE FROM shop_role_updates WHERE guild_id = %s AND member_id = %s AND role_id = %s
+               ) UPDATE shop_purchases SET role_pending = false WHERE guild_id = %s AND member_id = %s AND role_id = %s""",
+            (self.guild_id, member_id, role_id, self.guild_id, member_id, role_id),
         )

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import discord
 from discord.http import handle_message_parameters
-from PIL import Image
+from PIL import Image, features
 
 from leonof.cogs.panel import PanelView
 
@@ -67,13 +67,14 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             "owned": True, "purchased_role_id": None, "role_pending": False,
         }
         await view.show_item(item, view.collectible_details(item, {}), None, None, 0)
+        expected_format = "WEBP" if features.check("webp") else "PNG"
         with handle_message_parameters(view=view, attachments=view.image_files) as request:
             payload = json.loads(request.multipart[0]["value"])
             section = payload["components"][0]["components"][0]
             self.assertIn("BestPlayers-01-02", section["components"][0]["content"])
-            self.assertEqual(section["accessory"]["media"]["url"], "attachment://collectible-1.png")
+            self.assertEqual(section["accessory"]["media"]["url"], f"attachment://collectible-1.{expected_format.lower()}")
             with Image.open(request.files[0].fp) as card:
-                self.assertEqual((card.format, card.mode), ("PNG", "RGBA"))
+                self.assertEqual((card.format, card.mode), (expected_format, "RGBA"))
                 self.assertGreater(card.width, 120)
                 self.assertEqual(card.getpixel((0, 0))[3], 0)
         channel.fetch_message.assert_awaited_once_with(stored.id)
@@ -106,9 +107,10 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         }
         db = SimpleNamespace(items=AsyncMock(return_value=[item]))
         badge = ("@Card Collector", "collector.11", "ID 123456789012345678")
+        extension = "webp" if features.check("webp") else "png"
 
         async def artwork(item, owner, *, budget):
-            return discord.File(io.BytesIO(b"artwork"), filename="collectible-1.png")
+            return discord.File(io.BytesIO(b"artwork"), filename=f"collectible-1.{extension}")
 
         for page in ("shop", "manage_shop", "collection"):
             view = PanelView(cog, event, page)
@@ -138,7 +140,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(text["content"].startswith(
                 f"{owner.mention} shared an item from their collection.\n**Trading card**\n",
             ))
-            self.assertEqual(gallery["items"][0]["media"]["url"], "attachment://collectible-1.png")
+            self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://collectible-1.{extension}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
 
         db.items.return_value = []
