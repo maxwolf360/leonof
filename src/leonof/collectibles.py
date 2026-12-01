@@ -34,7 +34,7 @@ def draw_badge(overlay, labels, font_size, *, top=False):
         for label, scale in zip(labels, (1, 0.72, 0.53)):
             size = max(1, int(font_size * scale))
             font = ImageFont.truetype(BytesIO(font_data), size=size)
-            font.set_variation_by_axes([14, 200])  # Optical size, weight
+            font.set_variation_by_axes([14, 400 if top else 200])  # Optical size, weight
             bounds = font.getbbox(label)
             rows.append((label, font, bounds))
         pad_x, pad_y = round(font_size * 0.55), round(font_size * 0.35)
@@ -86,10 +86,10 @@ def render_collectible_card(artwork, label=None, owner=None):
 
     if label or owner:
         overlay = Image.new("RGBA", card.size)
-        owner_size = max(1, round(edge * 0.0225))
+        owner_size = max(1, round(edge * 0.0275))
         if label:
             label_size = draw_badge(overlay, (label,), max(1, round(edge * 0.065)))
-            owner_size = min(owner_size, max(1, int(label_size * 0.4)))
+            owner_size = min(owner_size, max(1, int(label_size * 0.5)))
         if owner:
             draw_badge(overlay, owner, owner_size, top=True)
         card = Image.alpha_composite(card, overlay)
