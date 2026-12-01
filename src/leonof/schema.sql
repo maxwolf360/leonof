@@ -150,7 +150,10 @@ CREATE TABLE IF NOT EXISTS currency_settings
     points_per_currency int NOT NULL DEFAULT 1 CHECK (points_per_currency > 0)
 );
 
-ALTER TABLE currency_settings ADD COLUMN IF NOT EXISTS media_channel_id bigint;
+ALTER TABLE currency_settings
+    ADD COLUMN IF NOT EXISTS media_channel_id bigint,
+    ADD COLUMN IF NOT EXISTS payday_reset_hour smallint NOT NULL DEFAULT 0 CHECK (payday_reset_hour BETWEEN 0 AND 23),
+    ADD COLUMN IF NOT EXISTS payday_time_zone text NOT NULL DEFAULT 'UTC';
 
 CREATE TABLE IF NOT EXISTS currency_balances
 (
@@ -217,3 +220,53 @@ CREATE TABLE IF NOT EXISTS currency_transactions
 
 CREATE INDEX IF NOT EXISTS currency_transactions_member
     ON currency_transactions (guild_id, member_id, transaction_id DESC);
+
+CREATE TABLE IF NOT EXISTS scheduled_messages
+(
+    guild_id bigint REFERENCES guilds (guild_id),
+    schedule_id bigint GENERATED ALWAYS AS IDENTITY,
+    channel_id bigint NOT NULL,
+    body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 4000),
+    role_ids bigint[] NOT NULL DEFAULT '{}',
+    starts_at timestamp NOT NULL,
+    time_zone text NOT NULL,
+    frequency text NOT NULL CHECK (frequency IN ('once', 'daily', 'weekly')),
+    next_at timestamptz,
+    paused boolean NOT NULL DEFAULT false,
+    last_error text,
+    PRIMARY KEY (guild_id, schedule_id)
+);
+
+CREATE INDEX IF NOT EXISTS scheduled_messages_due
+    ON scheduled_messages (next_at) WHERE NOT paused AND next_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS showcase_settings
+(
+    guild_id bigint PRIMARY KEY REFERENCES guilds (guild_id),
+    enabled boolean NOT NULL DEFAULT false,
+    source_channels bigint[] NOT NULL DEFAULT '{}',
+    destination_id bigint,
+    emoji_id bigint,
+    minimum_votes int NOT NULL DEFAULT 3 CHECK (minimum_votes > 0),
+    award int NOT NULL DEFAULT 0 CHECK (award >= 0),
+    round_days int NOT NULL DEFAULT 1 CHECK (round_days > 0),
+    close_time time NOT NULL DEFAULT '00:00',
+    time_zone text NOT NULL DEFAULT 'UTC',
+    starts_at timestamptz,
+    ends_at timestamptz
+);
+
+CREATE TABLE IF NOT EXISTS showcase_winners
+(
+    guild_id bigint REFERENCES showcase_settings (guild_id),
+    round_end timestamptz,
+    destination_id bigint NOT NULL,
+    source_id bigint NOT NULL,
+    message_id bigint NOT NULL,
+    author_id bigint NOT NULL,
+    votes int NOT NULL,
+    award int NOT NULL,
+    attempted_at timestamptz,
+    finished boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (guild_id, round_end)
+);

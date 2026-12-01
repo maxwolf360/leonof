@@ -1,0 +1,276 @@
+from datetime import UTC, datetime, time, timedelta
+from hashlib import sha256
+from zoneinfo import ZoneInfo
+
+import discord
+from discord.ext import tasks
+from psycopg import sql
+from psycopg.rows import dict_row
+
+from leonof.messages import message_view
+from leonof.util import logger
+
+
+DEFAULT_SETTINGS = {
+    "enabled": False, "source_channels": [], "destination_id": None, "emoji_id": None,
+    "minimum_votes": 3, "award": 0, "round_days": 1, "close_time": time(0), "time_zone": "UTC",
+    "starts_at": None, "ends_at": None,
+}
+
+
+def media_urls(message):
+    urls = [
+        attachment.url for attachment in message.attachments
+        if (attachment.content_type or "").startswith(("image/", "video/"))
+        or (attachment.width and attachment.height)
+    ]
+    for embed in message.embeds:
+        if embed.image:
+            urls.append(embed.image.url)
+        elif embed.video:
+            urls.append(embed.video.proxy_url or embed.thumbnail.url or embed.video.url)
+    return list(dict.fromkeys(url for url in urls if url))[:10]
+
+
+def is_entry(message):
+    return (message.webhook_id is None and not message.author.bot and not message.author.system
+            and not message.is_system() and bool(media_urls(message)))
+
+
+def round_bounds(settings, now, previous_end=None):
+    zone = ZoneInfo(settings["time_zone"])
+    local_date = (previous_end or now).astimezone(zone).date()
+    days = timedelta(days=settings["round_days"])
+    close = datetime.combine(local_date, settings["close_time"], tzinfo=zone)
+    start = previous_end or now
+    if previous_end is None:
+        if close.astimezone(UTC) <= now:
+            close += timedelta(days=1)
+        close += days - timedelta(days=1)
+    else:
+        close += days
+        while close.astimezone(UTC) <= now:
+            start = close.astimezone(UTC)
+            close += days
+    return start, close.astimezone(UTC)
+
+
+def showcase_channel(guild, channel_id, *, source):
+    channel = guild.get_channel(channel_id)
+    if not isinstance(channel, discord.TextChannel) or guild.me is None:
+        raise ValueError("Choose a text or announcement channel in this server.")
+    permissions = channel.permissions_for(guild.me)
+    allowed = permissions.add_reactions if source else permissions.send_messages
+    if not (permissions.view_channel and permissions.read_message_history and allowed):
+        action = "add reactions" if source else "send messages"
+        raise ValueError(f"Leonof needs to view <#{channel.id}>, read its history, and {action} there.")
+    return channel
+
+
+class Showcase:
+    def __init__(self, bot, guild_locks):
+        self.bot = bot
+        self.db = bot.db
+        self.guild_locks = guild_locks
+
+    async def settings(self, guild_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute("SELECT * FROM showcase_settings WHERE guild_id = %s", (guild_id,))
+            return await cur.fetchone() or DEFAULT_SETTINGS.copy()
+
+    async def save(self, guild, changes):
+        old = await self.settings(guild.id)
+        new = old | changes
+        if new["enabled"]:
+            if not (new["source_channels"] and new["destination_id"] and new["emoji_id"]):
+                raise ValueError("Choose source channels, a showcase channel, and a voting emoji first.")
+            emoji = guild.get_emoji(new["emoji_id"])
+            if emoji is None or not emoji.is_usable():
+                raise ValueError("Choose a custom emoji from this server that Leonof can use.")
+            for channel_id in new["source_channels"]:
+                showcase_channel(guild, channel_id, source=True)
+            showcase_channel(guild, new["destination_id"], source=False)
+            restart = not old["enabled"] or new["emoji_id"] != old["emoji_id"]
+            reschedule = any(new[key] != old[key] for key in ("round_days", "close_time", "time_zone"))
+            if restart or reschedule:
+                start, end = round_bounds(new, discord.utils.utcnow())
+                changes |= {"starts_at": start if restart else old["starts_at"], "ends_at": end}
+        else:
+            changes |= {"starts_at": None, "ends_at": None}
+
+        await self.db.execute("INSERT INTO showcase_settings (guild_id) VALUES (%s) ON CONFLICT DO NOTHING", (guild.id,))
+        columns = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(key)) for key in changes)
+        await self.db.execute(
+            sql.SQL("UPDATE showcase_settings SET {} WHERE guild_id = %s").format(columns),
+            (*changes.values(), guild.id),
+        )
+
+    async def seed(self, message):
+        if message.guild is None or not is_entry(message):
+            return
+        settings = await self.settings(message.guild.id)
+        if (not settings["enabled"] or message.channel.id not in settings["source_channels"]
+                or message.created_at < settings["starts_at"]):
+            return
+        emoji = message.guild.get_emoji(settings["emoji_id"])
+        if emoji and not any(getattr(reaction.emoji, "id", None) == emoji.id and reaction.me
+                             for reaction in message.reactions):
+            await message.add_reaction(emoji)
+
+    async def seed_embed(self, payload):
+        if payload.guild_id is None or not payload.data.get("embeds"):
+            return
+        settings = await self.settings(payload.guild_id)
+        if settings["enabled"] and payload.channel_id in settings["source_channels"]:
+            channel = self.bot.get_channel(payload.channel_id)
+            if channel is not None:
+                try:
+                    message = await channel.fetch_message(payload.message_id)
+                except discord.NotFound:
+                    return
+                await self.seed(message)
+
+    @tasks.loop(seconds=30)
+    async def dispatch(self):
+        try:
+            await self.process_due()
+        except Exception:
+            logger.exception("Could not process showcase rounds")
+
+    @dispatch.before_loop
+    async def wait_until_ready(self):
+        await self.bot.wait_until_ready()
+
+    async def process_due(self):
+        cur = await self.db.execute(
+            """SELECT guild_id FROM showcase_settings WHERE enabled AND ends_at <= now()
+               UNION SELECT guild_id FROM showcase_winners WHERE NOT finished""",
+        )
+        for (guild_id,) in await cur.fetchall():
+            guild = self.bot.get_guild(guild_id)
+            if guild is None or guild.unavailable:
+                continue
+            async with self.guild_locks[guild_id]:
+                try:
+                    settings = await self.settings(guild_id)
+                    if settings["enabled"] and settings["ends_at"] <= discord.utils.utcnow():
+                        await self.close_round(guild, settings)
+                except Exception:
+                    logger.exception(f"Could not close the showcase round in guild {guild_id}")
+                await self.publish_pending(guild)
+
+    async def close_round(self, guild, settings):
+        minimum = settings["minimum_votes"]
+        winner, votes = None, 0
+        for channel_id in settings["source_channels"]:
+            if guild.get_channel(channel_id) is None:
+                continue
+            channel = showcase_channel(guild, channel_id, source=True)
+            async for message in channel.history(limit=None, after=settings["starts_at"], before=settings["ends_at"]):
+                reaction = next((reaction for reaction in message.reactions
+                                 if getattr(reaction.emoji, "id", None) == settings["emoji_id"]), None)
+                if reaction is None or reaction.count < minimum or not is_entry(message):
+                    continue
+                voters = set()
+                for kind, count in ((discord.ReactionType.normal, reaction.normal_count),
+                                    (discord.ReactionType.burst, reaction.burst_count)):
+                    if count:
+                        voters.update({user.id async for user in reaction.users(limit=None, type=kind)
+                                       if not user.bot and not user.system and user.id != message.author.id})
+                if len(voters) >= minimum and (winner is None or (len(voters), -message.id) > (votes, -winner.id)):
+                    winner, votes = message, len(voters)
+
+        start, end = round_bounds(settings, discord.utils.utcnow(), settings["ends_at"])
+        await self.db.execute(
+            """WITH closed AS (
+                   UPDATE showcase_settings SET starts_at = %s, ends_at = %s
+                   WHERE guild_id = %s AND enabled AND starts_at = %s AND ends_at = %s
+                   RETURNING guild_id
+               )
+               INSERT INTO showcase_winners (guild_id, round_end, destination_id, source_id, message_id, author_id, votes, award)
+               SELECT guild_id, %s, %s, %s, %s, %s, %s, %s FROM closed WHERE %s::bigint IS NOT NULL""",
+            (start, end, guild.id, settings["starts_at"], settings["ends_at"], settings["ends_at"],
+             settings["destination_id"], winner.channel.id if winner else None, winner.id if winner else None,
+             winner.author.id if winner else None, votes, settings["award"], winner.id if winner else None),
+        )
+
+    async def publish_pending(self, guild):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute("SELECT * FROM showcase_winners WHERE guild_id = %s AND NOT finished ORDER BY round_end", (guild.id,))
+            winners = await cur.fetchall()
+        for winner in winners:
+            try:
+                await self.publish(guild, winner)
+            except Exception:
+                logger.exception(f"Could not publish showcase winner {winner['message_id']} in guild {guild.id}")
+
+    async def publish(self, guild, winner):
+        destination = showcase_channel(guild, winner["destination_id"], source=False)
+        link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
+        text = f"## Showcase winner\n<@{winner['author_id']}> · **Votes:** {winner['votes']:,}"
+        if winner["award"]:
+            text += f"\n**Reputation points:** {winner['award']:,}"
+        text += f"\n{link}"
+        if winner["attempted_at"]:
+            after = winner["attempted_at"] - timedelta(minutes=1)
+            async for post in destination.history(limit=None, after=after):
+                if post.author.id == self.bot.user.id:
+                    if any(isinstance(child, discord.TextDisplay) and child.content == text
+                           for component in post.components if isinstance(component, discord.Container)
+                           for child in component.children):
+                        await self.finish(guild, winner, award=winner["award"])
+                        return
+
+        source = guild.get_channel(winner["source_id"])
+        try:
+            message = await source.fetch_message(winner["message_id"]) if source else None
+        except discord.NotFound:
+            message = None
+        if message is None or not (urls := media_urls(message)):
+            await self.finish(guild, winner, award=0)
+            return
+
+        await self.db.execute(
+            "UPDATE showcase_winners SET attempted_at = COALESCE(attempted_at, now()) WHERE guild_id = %s AND round_end = %s",
+            (guild.id, winner["round_end"]),
+        )
+        view = message_view(text)
+        spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
+        view.children[0].add_item(discord.ui.MediaGallery(*(
+            discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls
+        )))
+        nonce = sha256(f"showcase/{guild.id}/{winner['message_id']}".encode()).hexdigest()[:25]
+        await destination.send(view=view, allowed_mentions=discord.AllowedMentions.none(), nonce=nonce)
+        await self.finish(guild, winner, award=winner["award"])
+
+    async def finish(self, guild, winner, *, award):
+        reputation = self.bot.get_cog("Reputation")
+        settings = reputation.settings_for(guild.id) if reputation else {}
+        member = guild.get_member(winner["author_id"])
+        if award and member and settings.get("enabled"):
+            user = reputation.points_user(settings, member)
+            async with user.lock:
+                await user.async_init()
+                if await self.finish_once(guild.id, winner["round_end"], award):
+                    await user.refresh_progress()
+        else:
+            await self.finish_once(guild.id, winner["round_end"], award)
+
+    async def finish_once(self, guild_id, round_end, award):
+        cur = await self.db.execute(
+            """WITH finished AS (
+                   UPDATE showcase_winners SET finished = true
+                   WHERE guild_id = %s AND round_end = %s AND NOT finished RETURNING guild_id, author_id
+               ), member AS (
+                   INSERT INTO guild_members (guild_id, member_id)
+                   SELECT guild_id, author_id FROM finished WHERE %s > 0 ON CONFLICT DO NOTHING
+               ), credited AS (
+                   INSERT INTO reputation_points (guild_id, member_id, points_received)
+                   SELECT guild_id, author_id, %s FROM finished WHERE %s > 0
+                   ON CONFLICT (member_id, guild_id) DO UPDATE
+                   SET points_received = COALESCE(reputation_points.points_received, 0) + excluded.points_received
+               )
+               SELECT 1 FROM finished""",
+            (guild_id, round_end, award, award, award),
+        )
+        return await cur.fetchone() is not None

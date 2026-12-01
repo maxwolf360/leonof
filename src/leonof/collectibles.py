@@ -16,39 +16,44 @@ def collectible_id(item):
     return None
 
 
-def add_badge(image, label):
-    scale = min(image.size)
-    margin = round(scale * 0.035)
-    font_size = max(1, round(scale * 0.065))
+def draw_badge(overlay, labels, font_size, *, top=False):
+    margin = round(min(overlay.size) * 0.035)
     font_data = INTER_FONT.read_bytes()
     while True:
-        font = ImageFont.truetype(BytesIO(font_data), size=font_size)
-        font.set_variation_by_axes([14, 200])  # Optical size, weight
-        left, top, right, bottom = font.getbbox(label)
+        rows = []
+        for label, scale in zip(labels, (1, 0.72, 0.53)):
+            size = max(1, int(font_size * scale))
+            font = ImageFont.truetype(BytesIO(font_data), size=size)
+            font.set_variation_by_axes([14, 200])  # Optical size, weight
+            bounds = font.getbbox(label)
+            rows.append((label, font, bounds))
         pad_x, pad_y = round(font_size * 0.55), round(font_size * 0.35)
-        width = right - left + 2 * pad_x
-        height = bottom - top + 2 * pad_y
-        if width + 2 * margin <= image.width or font_size == 1:
+        gap = round(font_size * 0.2)
+        width = max(right - left for _, _, (left, _, right, _) in rows) + 2 * pad_x
+        height = sum(bottom - upper for _, _, (_, upper, _, bottom) in rows) + gap * (len(rows) - 1) + 2 * pad_y
+        if (width + 2 * margin <= overlay.width and height + 2 * margin <= overlay.height) or font_size == 1:
             break
         font_size -= 1
 
-    x = image.width - margin - width
-    y = image.height - margin - height
-    overlay = Image.new("RGBA", image.size)
+    x = overlay.width - margin - width
+    y = margin if top else overlay.height - margin - height
     draw = ImageDraw.Draw(overlay)
     draw.rounded_rectangle(
         (x, y, x + width - 1, y + height - 1),
         radius=round(height * 0.3),
         fill=(12, 16, 24, 175),
     )
-    draw.text((x + pad_x - left, y + pad_y - top), label, font=font, fill="white")
-    return Image.alpha_composite(image, overlay)
+    line_y = y + pad_y
+    for label, font, (_, upper, right, bottom) in rows:
+        draw.text((x + width - pad_x - right, line_y - upper), label, font=font, fill="white")
+        line_y += bottom - upper + gap
+    return font_size
 
 
-def render_collectible_card(artwork, label=None):
+def render_collectible_card(artwork, label=None, owner=None):
     try:
         with Image.open(BytesIO(artwork)) as source:
-            if getattr(source, "is_animated", False) or source.width * source.height > MAX_ARTWORK_PIXELS:
+            if (not owner and getattr(source, "is_animated", False)) or source.width * source.height > MAX_ARTWORK_PIXELS:
                 return None
             source.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
             card = ImageOps.exif_transpose(source).convert("RGBA")
@@ -71,8 +76,15 @@ def render_collectible_card(artwork, label=None):
         shade.putalpha(edge_mask.point(lambda a: round(a * 0.4)))
         card = Image.alpha_composite(card, shade)
 
-    if label:
-        card = add_badge(card, label)
+    if label or owner:
+        overlay = Image.new("RGBA", card.size)
+        owner_size = max(1, round(edge * 0.045))
+        if label:
+            label_size = draw_badge(overlay, (label,), max(1, round(edge * 0.065)))
+            owner_size = min(owner_size, max(1, int(label_size * 0.8)))
+        if owner:
+            draw_badge(overlay, owner, owner_size, top=True)
+        card = Image.alpha_composite(card, overlay)
 
     # Draw the corner mask at 3× resolution for smooth edges.
     mask = Image.new("L", (width * 3, height * 3))

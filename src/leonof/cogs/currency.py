@@ -1,8 +1,9 @@
 import bisect
 
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import discord
 from discord import app_commands
@@ -18,6 +19,15 @@ from leonof.util import LeonofGuildMember, logger
 
 def amount_label(amount, settings):
     return f"{amount:,} {discord.utils.escape_markdown(settings['symbol'])}"
+
+
+def payday_window(reset_hour, time_zone, now):
+    zone = ZoneInfo(time_zone)
+    today = datetime.combine(now.astimezone(zone).date(), time(reset_hour), tzinfo=zone)
+    reset = today.astimezone(UTC)
+    if now < reset:
+        return (today - timedelta(days=1)).astimezone(UTC), reset
+    return reset, (today + timedelta(days=1)).astimezone(UTC)
 
 
 @dataclass(frozen=True)
@@ -54,15 +64,19 @@ class Currency(commands.Cog):
             return "Payday is disabled in this server."
         db = self.db(member.guild.id)
         await self.ensure_wallet(member, db)
-        amount = await db.payday(member.id)
+        hour, zone = settings["payday_reset_hour"], settings["payday_time_zone"]
+        starts_at, ends_at = payday_window(hour, zone, discord.utils.utcnow())
+        amount = await db.payday(member.id, hour, zone, starts_at, ends_at)
         if amount is not None:
             return f"Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
         wallet = await db.wallet(member.id)
-        if wallet["last_payday"]:
-            due = wallet["last_payday"] + timedelta(hours=24)
-            if due > discord.utils.utcnow():
-                return f"You can claim your next payday {discord.utils.format_dt(due, 'R')}."
-        return "Payday settings changed. Check your wallet and try again."
+        settings = self.settings(member.guild.id)
+        if not settings.get("enabled") or not settings["payday_amount"]:
+            return "Payday is disabled in this server."
+        starts_at, ends_at = payday_window(settings["payday_reset_hour"], settings["payday_time_zone"], discord.utils.utcnow())
+        if wallet["last_payday"] is not None and wallet["last_payday"] >= starts_at:
+            return f"You can claim your next payday {discord.utils.format_dt(ends_at, 'R')}."
+        return "Payday availability changed. Check your wallet and try again."
 
     @app_commands.command(name="payday", description="Claim your server's currency allowance")
     @app_commands.guild_only()

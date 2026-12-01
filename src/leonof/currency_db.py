@@ -36,7 +36,7 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
-    async def payday(self, member_id):
+    async def payday(self, member_id, reset_hour, time_zone, starts_at, ends_at):
         cur = await self.db.execute(
             """WITH paid AS (
                    UPDATE currency_balances AS wallet
@@ -44,12 +44,14 @@ class DbCurrency:
                    FROM currency_settings AS settings
                    WHERE wallet.guild_id = %s AND wallet.member_id = %s AND settings.guild_id = wallet.guild_id
                      AND settings.enabled AND settings.payday_amount > 0
-                     AND (wallet.last_payday IS NULL OR wallet.last_payday + interval '24 hours' <= now())
+                     AND settings.payday_reset_hour = %s AND settings.payday_time_zone = %s
+                     AND now() >= %s AND now() < %s
+                     AND (wallet.last_payday IS NULL OR wallet.last_payday < %s)
                    RETURNING wallet.guild_id, wallet.member_id, settings.payday_amount
                )
                INSERT INTO currency_transactions (guild_id, member_id, amount, kind)
                SELECT guild_id, member_id, payday_amount, 'payday' FROM paid RETURNING amount""",
-            (self.guild_id, member_id),
+            (self.guild_id, member_id, reset_hour, time_zone, starts_at, ends_at, starts_at),
         )
         row = await cur.fetchone()
         return row[0] if row else None
@@ -93,7 +95,7 @@ class DbCurrency:
         )
         return cur.rowcount == 1
 
-    async def items(self, member_id=None, *, owned_only=False, admin=False):
+    async def items(self, member_id=None, *, owned_only=False, admin=False, item_id=None):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 """SELECT item.*, purchase.item_id IS NOT NULL AS owned, purchase.role_pending,
@@ -104,8 +106,9 @@ class DbCurrency:
                    WHERE item.guild_id = %s
                      AND (%s OR item.listed OR purchase.item_id IS NOT NULL)
                      AND (NOT %s OR purchase.item_id IS NOT NULL)
+                     AND (%s::bigint IS NULL OR item.item_id = %s)
                    ORDER BY item.item_id""",
-                (member_id, self.guild_id, admin, owned_only),
+                (member_id, self.guild_id, admin, owned_only, item_id, item_id),
             )
             return await cur.fetchall()
 

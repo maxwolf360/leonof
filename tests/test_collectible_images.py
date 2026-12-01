@@ -19,6 +19,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         image_bytes = artwork.getvalue()
         url = "https://cdn.discordapp.com/attachments/20/40/collectible-image.jpg?ex=fresh"
         author = SimpleNamespace(id=10)
+        viewer = SimpleNamespace(id=11, display_name="Collector", name="collector.11")
         guild = SimpleNamespace(id=30, me=author)
         channel = Mock(spec=discord.TextChannel, id=20, guild=guild)
         guild.get_channel = guild.get_channel_or_thread = Mock(return_value=channel)
@@ -42,7 +43,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         channel.fetch_message = AsyncMock(return_value=stored)
         settings = SimpleNamespace(settings={"media_channel_id": channel.id})
         bot = SimpleNamespace(user=author, http=state.http, guild_settings={guild.id: {"currency": settings}})
-        view = PanelView(SimpleNamespace(bot=bot), SimpleNamespace(guild=guild, user=author), "collection")
+        view = PanelView(SimpleNamespace(bot=bot), SimpleNamespace(guild=guild, user=viewer), "collection")
         upload = SimpleNamespace(
             filename="Original artwork.jpg", content_type="image/jpeg",
             to_file=AsyncMock(return_value=discord.File(io.BytesIO(image_bytes), filename="collectible-image.jpg")),
@@ -77,3 +78,55 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(card.getpixel((0, 0))[3], 0)
         channel.fetch_message.assert_awaited_once_with(stored.id)
         download.assert_awaited_once_with(url)
+
+    async def test_only_the_owner_can_share_a_personalized_card_from_the_collection(self):
+        owner = SimpleNamespace(id=123456789012345678, display_name="Card Collector", name="collector.11")
+        owner.mention = f"<@{owner.id}>"
+        guild = SimpleNamespace(id=30, filesize_limit=10 * 1024 * 1024)
+        channel = Mock(spec=discord.TextChannel, id=20)
+        channel.send = AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/30/20/50"))
+        event = SimpleNamespace(
+            id=50, guild=guild, guild_id=guild.id, user=owner, channel=channel,
+            permissions=discord.Permissions(send_messages=True),
+            app_permissions=discord.Permissions(send_messages=True, attach_files=True),
+            created_at=discord.utils.utcnow(), edit_original_response=AsyncMock(),
+            response=SimpleNamespace(defer=AsyncMock()),
+        )
+        settings = {"symbol": "$$", "media_channel_id": None}
+        bot = SimpleNamespace(guild_settings={guild.id: {"currency": SimpleNamespace(settings=settings)}})
+        cog = SimpleNamespace(bot=bot)
+        item = {
+            "item_id": 1, "title": "Trading card", "description": "Description", "price": 10, "listed": True,
+            "owned": True, "purchased_role_id": None, "role_pending": False,
+        }
+        db = SimpleNamespace(items=AsyncMock(return_value=[item]))
+        badge = ("@Card Collector", "collector.11", "ID 123456789012345678")
+
+        async def artwork(item, owner, *, budget):
+            return discord.File(io.BytesIO(b"artwork"), filename="collectible-1.png")
+
+        for page in ("shop", "manage_shop", "collection"):
+            view = PanelView(cog, event, page)
+            view.load_collectible_image = AsyncMock(side_effect=artwork)
+            await view.show_item(item, view.collectible_details(item, settings), None, db, 10)
+            share_buttons = [child for child in view.walk_children()
+                             if isinstance(child, discord.ui.Button) and child.label == "Share to channel"]
+            self.assertEqual(len(share_buttons), int(page == "collection"))
+            self.assertEqual(view.load_collectible_image.await_args.args[1], badge if page == "collection" else None)
+            for image in view.image_files:
+                image.close()
+
+        await share_buttons[0].callback(event)
+        event.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        db.items.assert_awaited_once_with(owner.id, owned_only=True, item_id=item["item_id"])
+        self.assertEqual(view.load_collectible_image.await_args.args[1], badge)
+        with handle_message_parameters(**channel.send.await_args.kwargs) as request:
+            payload = json.loads(request.multipart[0]["value"])
+            text, gallery = payload["components"][0]["components"]
+            self.assertTrue(text["content"].startswith(f"{owner.mention} shared an item from their collection.\n"))
+            self.assertEqual(gallery["items"][0]["media"]["url"], "attachment://collectible-1.png")
+            self.assertEqual(payload["allowed_mentions"], {"parse": []})
+
+        db.items.return_value = []
+        await share_buttons[0].callback(event)
+        channel.send.assert_awaited_once()

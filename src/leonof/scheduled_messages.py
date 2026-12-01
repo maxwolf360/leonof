@@ -1,0 +1,194 @@
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import discord
+from aiohttp import ClientError
+from discord.ext import tasks
+from psycopg import Error
+from psycopg.rows import dict_row
+
+from leonof.messages import message_view
+from leonof.util import logger
+
+
+FREQUENCIES = {"once": "One-time", "daily": "Daily", "weekly": "Weekly"}
+
+
+def parse_schedule_time(value):
+    parts = value.split()
+    if len(parts) not in (2, 3):
+        raise ValueError("Enter a date, time, and optional time zone, such as 2027-01-15 18:30 America/New_York.")
+    try:
+        starts_at = datetime.strptime(" ".join(parts[:2]), "%Y-%m-%d %H:%M")
+    except ValueError:
+        raise ValueError("Use YYYY-MM-DD HH:MM and a 24-hour time.") from None
+    try:
+        zone = ZoneInfo(parts[2] if len(parts) == 3 else "UTC")
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError("Use a time zone like America/New_York, Europe/London, or UTC.") from None
+    return starts_at, zone.key
+
+
+def next_send(starts_at, time_zone, frequency, now):
+    zone = ZoneInfo(time_zone)
+    first = starts_at.replace(tzinfo=zone).astimezone(UTC)
+    if first > now:
+        return first
+    if frequency == "once":
+        return None
+
+    days = 1 if frequency == "daily" else 7
+    elapsed = (now.astimezone(zone).date() - starts_at.date()).days
+    candidate = starts_at + timedelta(days=max(0, elapsed // days) * days)
+    due = candidate.replace(tzinfo=zone).astimezone(UTC)
+    if due <= now:
+        due = (candidate + timedelta(days=days)).replace(tzinfo=zone).astimezone(UTC)
+    return due
+
+
+def scheduled_post_text(body, role_ids):
+    mentions = " ".join(f"<@&{role_id}>" for role_id in role_ids)
+    return f"{mentions}\n{body}" if mentions else body
+
+
+def delivery_channel(guild, channel_id, role_ids):
+    channel = guild.get_channel(channel_id)
+    if not isinstance(channel, discord.TextChannel) or guild.me is None:
+        raise ValueError("Choose a text or announcement channel in this server.")
+    permissions = channel.permissions_for(guild.me)
+    if not (permissions.view_channel and permissions.send_messages):
+        raise ValueError("Leonof needs permission to view and send messages in the selected channel.")
+    for role_id in role_ids:
+        role = guild.get_role(role_id)
+        if role is None or role.is_default():
+            raise ValueError("Choose roles from this server that can be pinged.")
+        if not (role.mentionable or permissions.mention_everyone):
+            raise ValueError(f"Leonof cannot ping <@&{role_id}> in the selected channel.")
+    return channel
+
+
+class ScheduledMessages:
+    def __init__(self, bot, guild_locks):
+        self.bot = bot
+        self.db = bot.db
+        self.guild_locks = guild_locks
+
+    async def list(self, guild_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT * FROM scheduled_messages WHERE guild_id = %s ORDER BY schedule_id",
+                (guild_id,),
+            )
+            return await cur.fetchall()
+
+    async def get(self, guild_id, schedule_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT * FROM scheduled_messages WHERE guild_id = %s AND schedule_id = %s",
+                (guild_id, schedule_id),
+            )
+            return await cur.fetchone()
+
+    async def save(self, guild_id, schedule_id, channel_id, body, role_ids, starts_at, time_zone, frequency, next_at):
+        values = (channel_id, body, role_ids, starts_at, time_zone, frequency, next_at)
+        if schedule_id is None:
+            await self.db.execute(
+                """INSERT INTO scheduled_messages
+                   (channel_id, body, role_ids, starts_at, time_zone, frequency, next_at, guild_id)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                (*values, guild_id),
+            )
+        else:
+            cur = await self.db.execute(
+                """UPDATE scheduled_messages SET channel_id = %s, body = %s, role_ids = %s, starts_at = %s,
+                   time_zone = %s, frequency = %s, next_at = %s, last_error = NULL
+                   WHERE guild_id = %s AND schedule_id = %s""",
+                (*values, guild_id, schedule_id),
+            )
+            if not cur.rowcount:
+                raise ValueError("That scheduled message was deleted.")
+
+    async def set_paused(self, guild_id, schedule_id, paused):
+        message = await self.get(guild_id, schedule_id)
+        if message is None or message["next_at"] is None:
+            raise ValueError("This scheduled message has no pending send.")
+        next_at = message["next_at"]
+        if not paused and message["frequency"] != "once":
+            next_at = next_send(message["starts_at"], message["time_zone"], message["frequency"], discord.utils.utcnow())
+        await self.db.execute(
+            """UPDATE scheduled_messages SET paused = %s, next_at = %s, last_error = NULL
+               WHERE guild_id = %s AND schedule_id = %s""",
+            (paused, next_at, guild_id, schedule_id),
+        )
+
+    async def delete(self, guild_id, schedule_id):
+        await self.db.execute(
+            "DELETE FROM scheduled_messages WHERE guild_id = %s AND schedule_id = %s",
+            (guild_id, schedule_id),
+        )
+
+    @tasks.loop(seconds=15)
+    async def dispatch(self):
+        try:
+            await self.send_due()
+        except Error:
+            logger.exception("Could not check scheduled messages")
+
+    @dispatch.before_loop
+    async def wait_until_ready(self):
+        await self.bot.wait_until_ready()
+
+    async def send_due(self):
+        cur = await self.db.execute(
+            """SELECT guild_id, schedule_id FROM scheduled_messages
+               WHERE NOT paused AND next_at <= now() ORDER BY next_at""",
+        )
+        for guild_id, schedule_id in await cur.fetchall():
+            guild = self.bot.get_guild(guild_id)
+            if guild is not None and not guild.unavailable:
+                async with self.guild_locks[guild_id]:
+                    await self.send_one(guild, schedule_id)
+
+    async def send_one(self, guild, schedule_id):
+        message = await self.get(guild.id, schedule_id)
+        now = discord.utils.utcnow()
+        if message is None or message["paused"] or message["next_at"] is None or message["next_at"] > now:
+            return
+
+        due = message["next_at"]
+        next_at = next_send(message["starts_at"], message["time_zone"], message["frequency"], now)
+        # Claim this occurrence before sending so a restart cannot repeat the ping.
+        cur = await self.db.execute(
+            """UPDATE scheduled_messages SET next_at = %s, last_error = 'The last delivery could not be confirmed.'
+               WHERE guild_id = %s AND schedule_id = %s AND next_at = %s AND NOT paused""",
+            (next_at, guild.id, schedule_id, due),
+        )
+        if not cur.rowcount:
+            return
+
+        try:
+            channel = delivery_channel(guild, message["channel_id"], message["role_ids"])
+            mentions = discord.AllowedMentions(
+                roles=[discord.Object(id=role_id) for role_id in message["role_ids"]],
+                users=False, everyone=False, replied_user=False,
+            )
+            nonce = sha256(f"{guild.id}/{schedule_id}/{due.timestamp()}".encode()).hexdigest()[:25]
+            await channel.send(
+                view=message_view(scheduled_post_text(message["body"], message["role_ids"])),
+                allowed_mentions=mentions, nonce=nonce,
+            )
+        except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
+            reason = (str(error) if isinstance(error, ValueError)
+                      else "Discord could not confirm delivery. Check the channel before resuming.")
+            await self.db.execute(
+                """UPDATE scheduled_messages SET paused = true, next_at = %s, last_error = %s
+                   WHERE guild_id = %s AND schedule_id = %s""",
+                (due, reason, guild.id, schedule_id),
+            )
+            logger.warning(f"Scheduled message {schedule_id} in guild {guild.id} paused after a delivery failure: {error}")
+        else:
+            await self.db.execute(
+                "UPDATE scheduled_messages SET last_error = NULL WHERE guild_id = %s AND schedule_id = %s",
+                (guild.id, schedule_id),
+            )

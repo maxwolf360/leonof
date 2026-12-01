@@ -42,15 +42,33 @@ Enable reaction roles in **Feature switches**. Under **Reaction roles → Manage
 
 New bot messages use Discord Components V2. Use **Edit post** with a link to an older Leonof reaction-role post to convert it in place and keep the same message link and role groups.
 
+### Scheduled messages
+
+Open **Server settings → Scheduled messages** to create, edit, pause, or delete a message. Pick a text or announcement channel and a one-time, daily, or weekly schedule. Enter a date and 24-hour time such as `2027-01-15 18:30 America/New_York`. Omit the time zone for UTC. Daily and weekly schedules keep the chosen local time across daylight-saving changes.
+
+Use **Roles to ping** to choose which roles receive a notification. Each role must be mentionable or Leonof must have **Mention Everyone** in the destination channel. Leonof delivers at most one overdue post per schedule after downtime. If delivery fails, Leonof pauses the schedule and shows the reason in its settings.
+
+### Showcase
+
+Open **Server settings → Showcase** to pick the source channels, showcase channel, and a custom emoji from the server. Set the minimum votes and the winner’s reputation award, then enable Showcase in **Feature switches**. The default round closes daily at midnight UTC and requires three votes. Set **Days between rounds** to `7` for weekly rounds.
+
+Leonof adds the voting emoji to image and video posts in the source channels. When it closes a round, it tallies the reactions present on posts made during that round. Each member can vote once per post. Votes from the author and bots are excluded. The highest qualifying tally wins, with the earlier post winning ties. Leonof publishes the media and a link to the original, then awards the configured reputation points. To make voting itself award points, configure the same emoji under **Reputation reactions**.
+
+Changing the voting emoji requires `RESET` confirmation and starts a fresh round. Turning Showcase off also ends the open round. After downtime Leonof tallies the overdue round and resumes the schedule from the current round.
+
 ### Currency and shop
 
-Each server has its own currency settings, member wallets, shop listings, and collections. The default currency is Double Dollars (`$$`). In **Currency and shop → Currency settings**, choose the currency name and symbol, the points required for one currency unit, and the payday allowance. Turn currency on in **Feature switches**. A payday allowance of zero disables the claim. Otherwise members can claim from their **Wallet** or use `/payday` every 24 hours from their last successful claim in that server.
+Each server has its own currency settings, member wallets, shop listings, and collections. The default currency is Double Dollars (`$$`). In **Currency and shop → Currency settings**, choose the currency name and symbol and the points required for one currency unit. Turn currency on in **Feature switches**.
+
+Use **Edit payday** in Currency settings to set the allowance, reset hour (0–23), and time zone, such as `America/New_York`. The default reset is midnight UTC. Members can claim from their **Wallet** or use `/payday` once per reset window. Set the allowance to zero to disable claims.
 
 The **Wallet** shows the balance, transaction history, and how many points are available to exchange. Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
 
 In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit item** to replace an image or re-upload older artwork.
 
 Each item has a title, description, image, price, and optional Discord role. Any member who can afford a listed item can buy one copy. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
+
+Cards in **My collection** show your display name, account username, and Discord user ID on the artwork. **Share to channel** posts that card to the channel where you opened the panel, with a clickable owner mention.
 
 In **Manage shop**, use **Edit series** to give a collectible a collection name, series number, and collectible number. For example, collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Changing the name updates the IDs across that collection in the server. Clear all three fields to make an item standalone.
 

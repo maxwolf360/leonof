@@ -6,8 +6,10 @@ import re
 
 from collections import defaultdict
 from copy import deepcopy
+from datetime import datetime
 from mimetypes import guess_extension, guess_type
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
 import emoji
@@ -17,11 +19,15 @@ from discord.ext import commands
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
-from leonof.cogs.currency import Exchange, amount_label
+from leonof.cogs.currency import Exchange, amount_label, payday_window
 from leonof.cogs.reputation import level_points
 from leonof.collectibles import collectible_id, render_collectible_card
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.messages import message_view
+from leonof.scheduled_messages import (
+    FREQUENCIES, ScheduledMessages, delivery_channel, next_send, parse_schedule_time, scheduled_post_text,
+)
+from leonof.showcase import Showcase
 from leonof.util import logger
 
 
@@ -49,6 +55,9 @@ PAGES = {
     "currency_settings": "Currency and shop",
     "currency": "Currency settings",
     "manage_shop": "Manage shop",
+    "scheduled_messages": "Scheduled messages",
+    "scheduled_message": "Scheduled message",
+    "showcase": "Showcase",
 }
 SETTINGS_PARENTS = {
     "settings": "home",
@@ -66,6 +75,9 @@ SETTINGS_PARENTS = {
     "currency_settings": "settings",
     "currency": "currency_settings",
     "manage_shop": "currency_settings",
+    "scheduled_messages": "settings",
+    "scheduled_message": "scheduled_messages",
+    "showcase": "settings",
 }
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"status"}
 FEATURES = {
@@ -157,6 +169,11 @@ def stored_collectible_media(message):
     return None
 
 
+def collectible_owner(member):
+    display_name = " ".join(member.display_name.split())
+    return f"@{display_name}", member.name, f"ID {member.id}"
+
+
 def channel_name(channel_id):
     return f"<#{channel_id}>" if channel_id else "No channel selected"
 
@@ -178,6 +195,14 @@ def choices(options, current=None):
     return [discord.SelectOption(label=label, value=value, default=value == current) for value, label in options.items()]
 
 
+def scheduled_status(message):
+    if message["paused"]:
+        return "Paused"
+    if message["next_at"] is None:
+        return "Delivery unconfirmed" if message["last_error"] else "Sent"
+    return discord.utils.format_dt(message["next_at"], "f")
+
+
 async def ephemeral(interaction, text):
     params = {"view": message_view(text), "ephemeral": True, "allowed_mentions": NO_MENTIONS}
     if interaction.response.is_done():
@@ -190,6 +215,24 @@ class Panel(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.guild_locks = defaultdict(asyncio.Lock)
+        self.scheduled = ScheduledMessages(bot, self.guild_locks)
+        self.showcase = Showcase(bot, self.guild_locks)
+
+    async def cog_load(self):
+        self.scheduled.dispatch.start()
+        self.showcase.dispatch.start()
+
+    async def cog_unload(self):
+        self.scheduled.dispatch.cancel()
+        self.showcase.dispatch.cancel()
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        await self.showcase.seed(message)
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload):
+        await self.showcase.seed_embed(payload)
 
     @app_commands.command(name="leonof", description="Open Leonof's points and server settings panel")
     @app_commands.guild_only()
@@ -228,7 +271,7 @@ class PanelSession:
 
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
-                 exchange=None, before=None, session=None):
+                 exchange=None, before=None, schedule_id=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -244,6 +287,7 @@ class PanelView(ui.LayoutView):
         self.limit = limit
         self.exchange = exchange
         self.before = before
+        self.schedule_id = schedule_id
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
@@ -383,7 +427,7 @@ class PanelView(ui.LayoutView):
         exchange = status if isinstance(status, Exchange) else None
         await PanelView(
             self.cog, interaction, self.page, index=self.index,
-            group=self.group, exchange=exchange, before=self.before, session=self._session,
+            group=self.group, exchange=exchange, before=self.before, schedule_id=self.schedule_id, session=self._session,
         ).render(interaction, None if exchange else status)
 
     def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary):
@@ -548,6 +592,104 @@ class PanelView(ui.LayoutView):
         for extension, (label, page, description) in FEATURES.items():
             if self.extension(extension):
                 self.section(f"**{label}**\n{description}", self.link(page))
+        self.section("**Scheduled messages**\nSend one-time or recurring reminders.", self.link("scheduled_messages"))
+        self.section("**Showcase**\nFeature the image or video post with the most votes.", self.link("showcase"))
+
+    async def show_scheduled_messages(self, interaction):
+        messages = await self.cog.scheduled.list(self.guild.id)
+        start = self.list_page([
+            f"**{title(message['body'].splitlines()[0][:50])}** · <#{message['channel_id']}> · {scheduled_status(message)}"
+            for message in messages
+        ])
+        if messages:
+            async def select_message(event, values):
+                await self.open_page(event, "scheduled_message", schedule_id=int(values[0]))
+
+            options = [
+                discord.SelectOption(
+                    label=message["body"].splitlines()[0][:75], value=str(message["schedule_id"]),
+                    description=FREQUENCIES[message["frequency"]],
+                )
+                for message in messages[start:start + PAGE_SIZE]
+            ]
+            self.select(ui.Select(placeholder="Manage a scheduled message", options=options), select_message)
+        self.row(self.scheduled_message_form())
+
+    async def show_scheduled_message(self, interaction):
+        scheduled = self.cog.scheduled
+        message = await scheduled.get(self.guild.id, self.schedule_id)
+        if message is None:
+            self.text("This scheduled message is no longer available.")
+            return
+
+        roles = " ".join(f"<@&{role_id}>" for role_id in message["role_ids"]) or "None"
+        self.text(
+            f"**Channel:** <#{message['channel_id']}>\n"
+            f"**Schedule:** {FREQUENCIES[message['frequency']]} · {message['time_zone']}\n"
+            f"**Starts:** {message['starts_at']:%Y-%m-%d %H:%M}\n"
+            f"**Next send:** {scheduled_status(message)}\n"
+            f"**Roles to ping:** {roles}"
+        )
+        if message["last_error"]:
+            self.text(message["last_error"])
+        body = message["body"]
+        self.text("### Message\n" + (body if len(body) <= 2800 else body[:2800] + "…"))
+
+        async def set_paused(event):
+            async def action():
+                paused = not message["paused"]
+                await scheduled.set_paused(self.guild.id, self.schedule_id, paused)
+                return "Scheduled message paused." if paused else "Scheduled message resumed."
+
+            await self.change(event, action)
+
+        async def delete(event, confirmation):
+            if confirmation.strip() != "DELETE":
+                raise ValueError("Type DELETE to confirm.")
+            await scheduled.delete(self.guild.id, self.schedule_id)
+            return "Scheduled message deleted."
+
+        controls = [self.scheduled_message_form(message)]
+        if message["next_at"] is not None:
+            controls.append(self.button("Resume" if message["paused"] else "Pause", set_paused))
+        controls.append(self.form("Delete message", [
+            ("Type DELETE to confirm", text_input(limit=6)),
+        ], delete, style=discord.ButtonStyle.danger))
+        self.row(*controls)
+
+    def scheduled_message_form(self, message=None):
+        values = message or {}
+        channel = self.guild.get_channel(values["channel_id"]) if message else None
+        roles = [role for role_id in values.get("role_ids", ()) if (role := self.guild.get_role(role_id))]
+        date = f"{message['starts_at']:%Y-%m-%d %H:%M} {message['time_zone']}" if message else None
+
+        async def save(event, channels, body, picked_roles, frequency, when):
+            body = body.strip()
+            if not body:
+                raise ValueError("Enter a message.")
+            role_ids = [role.id for role in picked_roles]
+            if len(scheduled_post_text(body, role_ids)) > 4000:
+                raise ValueError("The message and role mentions must fit within 4,000 characters.")
+            starts_at, time_zone = parse_schedule_time(when)
+            next_at = next_send(starts_at, time_zone, frequency[0], discord.utils.utcnow())
+            if next_at is None:
+                raise ValueError("Choose a future date and time for a one-time message.")
+            delivery_channel(self.guild, channels[0].id, role_ids)
+            await self.cog.scheduled.save(
+                self.guild.id, values.get("schedule_id"), channels[0].id, body, role_ids,
+                starts_at, time_zone, frequency[0], next_at,
+            )
+            return "Scheduled message saved."
+
+        return self.form("Edit message" if message else "Schedule a message", [
+            ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, default_values=[channel] if channel else [])),
+            ("Message", text_input(values.get("body"), limit=4000, paragraph=True)),
+            ("Roles to ping (optional)", ui.RoleSelect(min_values=0, max_values=25, default_values=roles)),
+            ("Repeat", ui.Select(options=choices(FREQUENCIES, values.get("frequency", "once")))),
+            ("Date, time, and time zone", ui.TextInput(
+                default=date, placeholder="YYYY-MM-DD HH:MM America/New_York (UTC if omitted)", max_length=100,
+            )),
+        ], save)
 
     async def show_features(self, interaction):
         for extension, (label, _, _) in FEATURES.items():
@@ -555,6 +697,22 @@ class PanelView(ui.LayoutView):
             if feature:
                 state = toggle_status(feature.settings["enabled"])
                 self.section(f"**{label}**\n{state}", self.toggle(extension, "enabled", label))
+        showcase = await self.cog.showcase.settings(self.guild.id)
+
+        async def toggle_showcase(event):
+            async def action():
+                enabled = not (await self.cog.showcase.settings(self.guild.id))["enabled"]
+                await self.cog.showcase.save(self.guild, {"enabled": enabled})
+                return f"Showcase is {toggle_status(enabled).lower()}."
+
+            await self.change(event, action)
+
+        enabled = showcase["enabled"]
+        self.section(
+            f"**Showcase**\n{toggle_status(enabled)}",
+            self.button("Disable showcase" if enabled else "Enable showcase", toggle_showcase,
+                        style=discord.ButtonStyle.secondary if enabled else discord.ButtonStyle.success),
+        )
         reputation = self.extension("reputation")
         if reputation:
             self.container.add_item(ui.Separator())
@@ -562,6 +720,90 @@ class PanelView(ui.LayoutView):
             for key, label in (("announcements", "Announcements"), ("verbose_messages", "Verbose messages")):
                 state = toggle_status(reputation.settings[key])
                 self.section(f"**{label}**\n{state}", self.toggle("reputation", key, label))
+
+    async def show_showcase(self, interaction):
+        showcase = self.cog.showcase
+        settings = await showcase.settings(self.guild.id)
+        emoji = self.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else None
+        source_ids = settings["source_channels"]
+        destination_id = settings["destination_id"]
+        destination = self.guild.get_channel(destination_id) if destination_id else None
+        sources = ", ".join(f"<#{channel_id}>" for channel_id in source_ids) or "None selected"
+        self.text(
+            f"**Status:** {toggle_status(settings['enabled'])}\n"
+            f"**Source channels:** {sources}\n"
+            f"**Showcase channel:** {channel_name(destination_id)}\n"
+            f"**Voting emoji:** {emoji or settings['emoji_id'] or 'None selected'}\n"
+            f"**Minimum votes:** {settings['minimum_votes']:,}\n"
+            f"**Winner’s reputation points:** {settings['award']:,}\n"
+            f"**Round schedule:** Every {settings['round_days']} day(s) at {settings['close_time']:%H:%M} "
+            f"{title(settings['time_zone'])}"
+        )
+        if settings["ends_at"]:
+            self.text(f"**Current round closes:** {discord.utils.format_dt(settings['ends_at'], 'F')}")
+        if settings["emoji_id"]:
+            self.text("-# Changing the voting emoji voids the current round. Only newer posts can enter with the new emoji.")
+        if not settings["enabled"]:
+            self.text("Configure the channels and emoji, then enable Showcase in Feature switches.")
+
+        async def update_channels(event, sources, destinations):
+            await showcase.save(self.guild, {
+                "source_channels": [channel.id for channel in sources],
+                "destination_id": destinations[0].id,
+            })
+            return "Showcase channels saved."
+
+        async def update_voting(event, vote_emoji, minimum, award, confirmation=""):
+            key = reputation_emoji_key(vote_emoji)
+            if not key.isascii() or not key.isdecimal():
+                raise ValueError("Choose a custom emoji from this server.")
+            selected = self.guild.get_emoji(int(key))
+            if selected is None or not selected.is_usable():
+                raise ValueError("Choose a custom emoji from this server that Leonof can use.")
+            current = await showcase.settings(self.guild.id)
+            if current["emoji_id"] and current["emoji_id"] != selected.id and confirmation.strip() != "RESET":
+                raise ValueError("Changing the voting emoji voids the current round. Type RESET to confirm.")
+            await showcase.save(self.guild, {
+                "emoji_id": selected.id,
+                "minimum_votes": integer(minimum, "Minimum votes", minimum=1),
+                "award": integer(award, "Winner’s reputation points"),
+            })
+            return "Showcase voting settings saved."
+
+        async def update_schedule(event, days, closing, time_zone):
+            try:
+                close_time = datetime.strptime(closing.strip(), "%H:%M").time()
+            except ValueError:
+                raise ValueError("Use 24-hour time in HH:MM format.") from None
+            try:
+                zone = ZoneInfo(time_zone.strip())
+            except (ValueError, ZoneInfoNotFoundError):
+                raise ValueError("Use a time zone like America/New_York, Europe/London, or UTC.") from None
+            await showcase.save(self.guild, {
+                "round_days": integer(days, "Days between rounds", minimum=1, maximum=3650),
+                "close_time": close_time, "time_zone": zone.key,
+            })
+            return "Showcase schedule saved."
+
+        channel_form = self.form("Edit channels", [
+            ("Source channels", ui.ChannelSelect(channel_types=TEXT_CHANNELS, max_values=25, default_values=[
+                channel for channel_id in source_ids if (channel := self.guild.get_channel(channel_id))
+            ])),
+            ("Showcase channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, default_values=[destination] if destination else [])),
+        ], update_channels)
+        voting_fields = [
+            ("Custom voting emoji or ID", text_input(str(emoji) if emoji else settings["emoji_id"])),
+            ("Minimum votes", text_input(settings["minimum_votes"])),
+            ("Winner’s reputation points", text_input(settings["award"])),
+        ]
+        if settings["emoji_id"]:
+            voting_fields.append(("Type RESET to change the emoji", text_input(limit=5, required=False)))
+        schedule_form = self.form("Edit schedule", [
+            ("Days between rounds (1 = daily, 7 = weekly)", text_input(settings["round_days"], limit=4)),
+            ("Closing time (HH:MM)", text_input(f"{settings['close_time']:%H:%M}", limit=5)),
+            ("Time zone", text_input(settings["time_zone"])),
+        ], update_schedule)
+        self.row(channel_form, self.form("Edit voting", voting_fields, update_voting), schedule_form)
 
     async def show_points_settings(self, interaction):
         self.section("**Reputation**\nSet reaction channels, emoji awards, and the message age limit.", self.link("reputation"))
@@ -642,7 +884,13 @@ class PanelView(ui.LayoutView):
                     await self.change(event, lambda: currency.claim_payday(event.user))
 
                 controls.append(self.button("Claim payday", payday, style=discord.ButtonStyle.primary))
-                self.text(f"**Payday:** {amount_label(settings['payday_amount'], settings)} every 24 hours")
+                _, reset = payday_window(
+                    settings["payday_reset_hour"], settings["payday_time_zone"], discord.utils.utcnow(),
+                )
+                self.text(
+                    f"**Payday:** {amount_label(settings['payday_amount'], settings)} daily\n"
+                    f"**Next reset:** {discord.utils.format_dt(reset, 'f')}"
+                )
             self.row(*controls)
         else:
             self.disabled(interaction, "Currency is disabled in this server.")
@@ -678,28 +926,46 @@ class PanelView(ui.LayoutView):
         settings = self.bot.get_cog("Currency").settings(self.guild.id)
         self.text(
             f"**Currency:** {title(settings['name'])} ({title(settings['symbol'])})\n"
+            f"**Exchange rate:** {settings['points_per_currency']:,} points per {amount_label(1, settings)}\n"
             f"**Payday allowance:** {amount_label(settings['payday_amount'], settings)}\n"
-            f"**Exchange rate:** {settings['points_per_currency']:,} points per {amount_label(1, settings)}"
+            f"**Payday reset:** {settings['payday_reset_hour']:02d}:00 {title(settings['payday_time_zone'])} daily"
         )
 
-        async def edit(event, name, symbol, payday, rate):
+        async def edit(event, name, symbol, rate):
             name, symbol = name.strip(), symbol.strip()
             if not name or not symbol or "\n" in name or "\n" in symbol:
                 raise ValueError("Enter a currency name and symbol.")
             changes = {
                 "name": name,
                 "symbol": symbol,
-                "payday_amount": integer(payday, "Payday allowance"),
                 "points_per_currency": integer(rate, "Points per currency unit", minimum=1),
             }
             return await self.save("currency", changes)
 
-        self.row(self.form("Edit currency", [
+        async def edit_payday(event, amount, hour, time_zone):
+            try:
+                zone = ZoneInfo(time_zone.strip())
+            except (ValueError, ZoneInfoNotFoundError):
+                raise ValueError("Use a time zone like America/New_York, Europe/London, or UTC.") from None
+            return await self.save("currency", {
+                "payday_amount": integer(amount, "Payday allowance"),
+                "payday_reset_hour": integer(hour, "Reset hour", maximum=23),
+                "payday_time_zone": zone.key,
+            })
+
+        currency_form = self.form("Edit currency", [
             ("Currency name", text_input(settings["name"], limit=50)),
             ("Currency symbol", text_input(settings["symbol"], limit=12)),
-            ("Payday allowance (0 disables it)", text_input(settings["payday_amount"])),
             ("Points per currency unit", text_input(settings["points_per_currency"])),
-        ], edit))
+        ], edit)
+        payday_form = self.form("Edit payday", [
+            ("Payday allowance (0 disables it)", text_input(settings["payday_amount"])),
+            ("Reset hour (0–23)", text_input(settings["payday_reset_hour"], limit=2)),
+            ("Time zone", ui.TextInput(
+                default=settings["payday_time_zone"], placeholder="America/New_York or UTC", max_length=100,
+            )),
+        ], edit_payday)
+        self.row(currency_form, payday_form)
 
     async def show_shop(self, interaction):
         await self.show_items(interaction)
@@ -787,7 +1053,12 @@ class PanelView(ui.LayoutView):
     async def show_item(self, item, details, currency, db, wallet_balance):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
-        image = await self.load_collectible_image(item["image"], item["item_id"], collectible_id(item))
+        own_collection = self.page == "collection" and item["owned"]
+        owner = collectible_owner(self._interaction.user) if own_collection else None
+        budget = COLLECTIBLE_UPLOAD_BUDGET - sum(file.fp.getbuffer().nbytes for file in self.image_files)
+        image = await self.load_collectible_image(item, owner, budget=budget)
+        if isinstance(image, discord.File):
+            self.image_files.append(image)
         if image is not None:
             self.section(details, ui.Thumbnail(image, description=item["title"]))
         else:
@@ -812,18 +1083,65 @@ class PanelView(ui.LayoutView):
             purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
             purchase.disabled = wallet_balance < item["price"]
             self.row(purchase)
-        elif item["role_pending"]:
-            async def claim_role(event):
-                async def action():
-                    if not await currency.deliver_role(event.user, item["item_id"]):
-                        raise ValueError("Leonof could not grant this role. Ask a server administrator to check its permissions.")
-                    return "Your purchased role was granted."
+        else:
+            controls = []
+            if own_collection:
+                async def share(event):
+                    await self.share_collectible(event, db, item["item_id"])
 
-                await self.change(event, action)
+                controls.append(self.button("Share to channel", share))
+            if item["role_pending"]:
+                async def claim_role(event):
+                    async def action():
+                        if not await currency.deliver_role(event.user, item["item_id"]):
+                            raise ValueError("Leonof could not grant this role. Ask a server administrator to check its permissions.")
+                        return "Your purchased role was granted."
 
-            self.row(self.button("Claim role", claim_role))
+                    await self.change(event, action)
 
-    async def load_collectible_image(self, link, item_id, label=None):
+                controls.append(self.button("Claim role", claim_role))
+            if controls:
+                self.row(*controls)
+
+    async def share_collectible(self, event, db, item_id):
+        if self.page != "collection" or not await self.interaction_check(event):
+            return
+        await event.response.defer(ephemeral=True, thinking=True)
+        try:
+            channel = event.channel
+            if not isinstance(channel, discord.abc.Messageable):
+                raise ValueError("Open your collection in the channel where you want to share the card.")
+            in_thread = isinstance(channel, discord.Thread)
+            send_permission = "send_messages_in_threads" if in_thread else "send_messages"
+            if (not getattr(event.permissions, send_permission)
+                    or (in_thread and channel.locked and not event.permissions.manage_threads)):
+                raise ValueError("You can share cards in channels where you can post.")
+            if not getattr(event.app_permissions, send_permission) or not event.app_permissions.attach_files:
+                raise ValueError("Leonof needs permission to send messages and attach files in this channel.")
+
+            items = await db.items(event.user.id, owned_only=True, item_id=item_id)
+            if not items:
+                raise ValueError("This collectible is no longer in your collection.")
+            item = items[0]
+            image = await self.load_collectible_image(
+                item, collectible_owner(event.user), budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
+            )
+            if not isinstance(image, discord.File):
+                raise ValueError("Leonof could not prepare a personalized image for this collectible.")
+            details = self.collectible_details(item, {})
+            text = f"{event.user.mention} shared an item from their collection.\n\n{details}"
+            post = await channel.send(view=message_view(text, image=image), file=image,
+                                      allowed_mentions=NO_MENTIONS, nonce=event.id)
+            status = f"Shared **{title(item['title'])}**.\n{post.jump_url}"
+        except ValueError as error:
+            status = str(error)
+        except Exception:
+            logger.exception(f"Could not share collectible {item_id} in guild {self.guild.id}")
+            status = "Leonof could not share this collectible."
+        await event.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
+
+    async def load_collectible_image(self, item, owner=None, *, budget=COLLECTIBLE_UPLOAD_BUDGET):
+        link = item["image"]
         if not link.startswith("https://discord.com/channels/"):
             return None
         try:
@@ -832,20 +1150,17 @@ class PanelView(ui.LayoutView):
             if (post.author.id != self.bot.user.id or media is None or media.attachment_id is None
                     or not media.url.startswith("https://")):
                 raise ValueError("The storage message has no Leonof gallery image.")
-            filename = collectible_image_filename(
-                urlsplit(media.url).path, media.content_type, stem=f"collectible-{item_id}",
-            )
+            stem = f"collectible-{item['item_id']}"
+            filename = collectible_image_filename(urlsplit(media.url).path, media.content_type, stem=stem)
             # discord.py does not bind a connection state to media parsed from message components.
             image = await self.bot.http.get_from_cdn(media.url)
-            card = await asyncio.to_thread(render_collectible_card, image, label)
+            card = await asyncio.to_thread(render_collectible_card, image, collectible_id(item), owner)
             if card is not None:
                 image = card
-                filename = f"collectible-{item_id}.png"
-            if sum(file.fp.getbuffer().nbytes for file in self.image_files) + len(image) > COLLECTIBLE_UPLOAD_BUDGET:
+                filename = f"{stem}.png"
+            if (owner and card is None) or len(image) > budget:
                 return media.url
-            file = discord.File(io.BytesIO(image), filename=filename)
-            self.image_files.append(file)
-            return file
+            return discord.File(io.BytesIO(image), filename=filename)
         except (ValueError, discord.DiscordException, ClientError, TimeoutError) as error:
             logger.warning(f"Could not load collectible image at {link}: {error}")
             return None

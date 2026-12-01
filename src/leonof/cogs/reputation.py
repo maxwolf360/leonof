@@ -88,6 +88,10 @@ class Reputation(commands.Cog):
         await self.handle_reaction(payload, removed=True)
 
     async def handle_reaction(self, payload, *, removed):
+        bot_user = self.bot.user
+        if bot_user is not None and payload.user_id == bot_user.id:
+            return
+
         settings = self.settings_for(payload.guild_id)
         if not settings.get("enabled"):
             return
