@@ -99,6 +99,7 @@ class DbCurrency:
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 """SELECT item.*, purchase.item_id IS NOT NULL AS owned, purchase.role_pending,
+                          lower(replace(item.collection_name, ' ', '')) AS collection_key,
                           purchase.role_id AS purchased_role_id, series.guild_id IS NOT NULL AS unique_series,
                           series.guild_id IS NOT NULL AND EXISTS (
                               SELECT 1 FROM shop_purchases AS owner WHERE (owner.guild_id, owner.item_id) = (item.guild_id, item.item_id)

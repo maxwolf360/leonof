@@ -98,12 +98,12 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             created_at=discord.utils.utcnow(), edit_original_response=AsyncMock(),
             response=SimpleNamespace(defer=AsyncMock(), send_modal=AsyncMock()),
         )
-        settings = {"symbol": "$$", "media_channel_id": None}
+        settings = {"symbol": "$$", "media_channel_id": None, "unique_badge_emoji": "💎"}
         bot = SimpleNamespace(guild_settings={guild.id: {"currency": SimpleNamespace(settings=settings)}})
         cog = SimpleNamespace(bot=bot)
         item = {
             "item_id": 1, "title": "Trading card", "description": "Description", "price": 10, "listed": True,
-            "owned": True, "purchased_role_id": None, "role_pending": False,
+            "owned": True, "purchased_role_id": None, "role_pending": False, "unique_series": True,
         }
         db = SimpleNamespace(items=AsyncMock(return_value=[item]))
         badge = ("@Card Collector", "collector.11", "ID 123456789012345678")
@@ -140,6 +140,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(text["content"].startswith(
                 f"{owner.mention} shared an item from their collection.\n\n**Trading card**\n",
             ))
+            self.assertIn("**💎 Unique**", text["content"])
             self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://collectible-1.{extension}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
 

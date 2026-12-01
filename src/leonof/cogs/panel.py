@@ -6,6 +6,7 @@ import re
 
 from collections import defaultdict
 from copy import deepcopy
+from dataclasses import dataclass, replace
 from datetime import datetime
 from mimetypes import guess_extension, guess_type
 from urllib.parse import urlsplit
@@ -274,9 +275,18 @@ class PanelSession:
         self.view_id = None
 
 
+@dataclass(frozen=True)
+class ShopFilters:
+    series: str | None = None
+    number: str | None = None
+    series_page: int = 0
+    number_page: int = 0
+
+
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
-                 exchange=None, purchase=None, gift=None, refund_id=None, before=None, schedule_id=None, session=None):
+                 exchange=None, purchase=None, gift=None, refund_id=None, before=None, schedule_id=None,
+                 shop_filters=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -296,6 +306,7 @@ class PanelView(ui.LayoutView):
         self.refund_id = refund_id
         self.before = before
         self.schedule_id = schedule_id
+        self.shop_filters = shop_filters or ShopFilters()
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
@@ -438,7 +449,7 @@ class PanelView(ui.LayoutView):
         await PanelView(
             self.cog, interaction, self.page, index=self.index, member_id=self.member_id,
             group=self.group, exchange=exchange, purchase=purchase, gift=gift, before=self.before,
-            schedule_id=self.schedule_id, session=self._session,
+            schedule_id=self.schedule_id, shop_filters=self.shop_filters, session=self._session,
         ).render(interaction, None if exchange or purchase or gift else status)
 
     def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary):
@@ -1016,8 +1027,60 @@ class PanelView(ui.LayoutView):
 
         self.row(
             self.button("Confirm purchase", confirm, style=discord.ButtonStyle.primary),
-            self.link("shop", "Cancel", index=self.index),
+            self.link("shop", "Cancel", index=self.index, shop_filters=self.shop_filters),
         )
+
+    def filter_shop_items(self, items):
+        series = {}
+        for item in items:
+            if key := item["collection_key"]:
+                series.setdefault(key, item["collection_name"])
+
+        if self.shop_filters.series not in series:
+            self.shop_filters = replace(self.shop_filters, series=None, number=None, number_page=0)
+        if series:
+            self.shop_filter_select("series", dict(sorted(series.items(), key=lambda entry: entry[1].casefold())))
+        if self.shop_filters.series is None:
+            return items
+
+        items = [item for item in items if item["collection_key"] == self.shop_filters.series]
+        numbers = {str(number): f"Series {number}" for number in sorted({item["series_number"] for item in items})}
+        if self.shop_filters.number not in numbers:
+            self.shop_filters = replace(self.shop_filters, number=None)
+        self.shop_filter_select("number", numbers)
+        if self.shop_filters.number is not None:
+            items = [item for item in items if str(item["series_number"]) == self.shop_filters.number]
+        return items
+
+    def shop_filter_select(self, field, values):
+        page_field = f"{field}_page"
+        selected = getattr(self.shop_filters, field)
+        label = "series" if field == "series" else "series number"
+        page_size = 22 if len(values) > 24 else 24  # Leave room for All and two page controls.
+        last = (len(values) - 1) // page_size
+        page = min(getattr(self.shop_filters, page_field), last)
+        start = page * page_size
+        options = [discord.SelectOption(
+            label="All series" if field == "series" else "All series numbers", value="*", default=selected is None,
+        )]
+        options.extend(choices(dict(list(values.items())[start:start + page_size]), selected))
+        if page:
+            options.append(discord.SelectOption(label=f"Previous {label} options", value="-"))
+        if page < last:
+            options.append(discord.SelectOption(label=f"More {label} options", value="+"))
+
+        async def select_filter(event, selections):
+            value = selections[0]
+            if value in ("-", "+"):
+                filters = replace(self.shop_filters, **{page_field: page + (1 if value == "+" else -1)})
+                await self.open_page(event, "shop", index=self.index, shop_filters=filters)
+                return
+            filters = replace(self.shop_filters, **{field: None if value == "*" else value})
+            if field == "series":
+                filters = replace(filters, number=None, number_page=0)
+            await self.open_page(event, "shop", shop_filters=filters)
+
+        self.select(ui.Select(placeholder=values.get(selected, f"Filter by {label}"), options=options), select_filter)
 
     async def show_collection(self, interaction):
         quote = self.gift
@@ -1120,6 +1183,7 @@ class PanelView(ui.LayoutView):
             items = [item for item in items if item["listed"]]
             wallet_balance = (await db.wallet(self.owner))["balance"]
             self.text(f"**Wallet:** {amount_label(wallet_balance, settings)}")
+            items = self.filter_shop_items(items)
         if admin:
             media_channel_id = settings["media_channel_id"]
             self.text(f"**Media storage channel:** {channel_name(media_channel_id)}")
@@ -1154,11 +1218,17 @@ class PanelView(ui.LayoutView):
         if final:
             self.container.add_item(ui.Separator())
             self.text(f"Page {self.index + 1} of {final + 1}")
-            back = self.link(self.page, "Previous", index=self.index - 1)
-            forward = self.link(self.page, "Next", index=self.index + 1)
+            state = {"shop_filters": self.shop_filters} if shop else {}
+            back = self.link(self.page, "Previous", index=self.index - 1, **state)
+            forward = self.link(self.page, "Next", index=self.index + 1, **state)
             back.disabled = self.index == 0
             forward.disabled = self.index == final
             self.row(back, forward)
+
+    def unique_badge_emoji(self):
+        currency = self.extension("currency")
+        settings = currency.settings if currency else {}
+        return settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
 
     def collectible_details(self, item, settings, *, compact=False):
         shop = self.page == "shop"
@@ -1169,7 +1239,8 @@ class PanelView(ui.LayoutView):
         if label:
             details.append(f"-# {label}")
         if item.get("unique_series"):
-            details.append("**Unique**")
+            badge_emoji = self.unique_badge_emoji()
+            details.append(f"**{badge_emoji} Unique**" if badge_emoji else "**Unique**")
         details.append(item["description"])
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
@@ -1318,12 +1389,10 @@ class PanelView(ui.LayoutView):
             filename = collectible_image_filename(urlsplit(media.url).path, media.content_type, stem=stem)
             # discord.py does not bind a connection state to media parsed from message components.
             image = await self.bot.http.get_from_cdn(media.url)
-            unique = item.get("unique_series", False)
-            badge_emoji = DEFAULT_UNIQUE_BADGE_EMOJI
-            if unique and owner and (currency := self.extension("currency")):
-                badge_emoji = currency.settings.get("unique_badge_emoji", badge_emoji)
+            unique = item.get("unique_series", False) and (owner is not None or self.page == "shop")
             card = await asyncio.to_thread(
-                render_collectible_card, image, collectible_id(item), owner, unique=unique, unique_emoji=badge_emoji,
+                render_collectible_card, image, collectible_id(item), owner, unique=unique,
+                unique_emoji=self.unique_badge_emoji() if unique else "",
             )
             if card is not None:
                 image = card

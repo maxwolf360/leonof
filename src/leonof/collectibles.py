@@ -98,7 +98,9 @@ def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, are
 def render_collectible_card(artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI):
     try:
         with Image.open(BytesIO(artwork)) as source:
-            if (not owner and getattr(source, "is_animated", False)) or source.width * source.height > MAX_ARTWORK_PIXELS:
+            if source.width * source.height > MAX_ARTWORK_PIXELS:
+                return None
+            if not (owner or unique) and getattr(source, "is_animated", False):
                 return None
             source.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
             card = ImageOps.exif_transpose(source).convert("RGBA")
@@ -121,7 +123,7 @@ def render_collectible_card(artwork, label=None, owner=None, *, unique=False, un
         shade.putalpha(edge_mask.point(lambda a: round(a * 0.4)))
         card = Image.alpha_composite(card, shade)
 
-    if label or owner:
+    if label or owner or unique:
         overlay = Image.new("RGBA", card.size)
         owner_size = max(1, round(edge * 0.029))
         if label:
@@ -130,9 +132,9 @@ def render_collectible_card(artwork, label=None, owner=None, *, unique=False, un
         if owner:
             owner_width = width * 3 // 4 if unique else None
             owner_size = draw_badge(overlay, owner, owner_size, top=True, area_width=owner_width)
-            if unique:
-                draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True,
-                           icon=badge_emoji_image(unique_emoji))
+        if unique:
+            draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True,
+                       icon=badge_emoji_image(unique_emoji))
         card = Image.alpha_composite(card, overlay)
 
     card.putalpha(rounded_mask(card.size, radius))

@@ -70,7 +70,7 @@ The **Wallet** shows the balance, transaction history, and how many points are a
 
 In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit item** to replace an image or re-upload older artwork.
 
-Each item has a title, description, image, price, and optional Discord role. Any member who can afford a listed item can buy one copy. The purchase confirmation shows the wallet balance before and after payment. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
+Each item has a title, description, image, price, and optional Discord role. Use the Shop dropdowns to filter by series name and optionally by series number. Any member who can afford a listed item can buy one copy. The purchase confirmation shows the wallet balance before and after payment. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
 
 Admins can use **Server settings → Currency and shop → Manage collections** to remove a collectible and refund its original purchase price to the buyer. The refund appears in the buyer’s wallet history, including when the card has been gifted.
 
@@ -80,7 +80,7 @@ In **Manage shop**, use **Edit series** to give a collectible a collection name,
 
 In **Edit series**, choose **Unique in this server** to give each collectible in the series one owner across the server. The owner can use **Gift card** in **My collection**, choose a recipient, and confirm the transfer. Gifting moves the card and its purchase receipt together.
 
-In **Currency settings → Edit Unique badge**, choose the Unicode emoji shown on owned unique cards. The default is ✨. Leave the field blank for a text-only badge.
+In **Currency settings → Edit Unique badge**, choose the Unicode emoji shown in unique card details and on the artwork in **Shop** and **My collection**. The default is ✨. Leave the field blank for a text-only badge.
 
 Reserve attached Discord roles for collectibles. Leonof rejects conflicts with its level rewards and reaction roles. After a purchase, gift, or refund, each affected member keeps the role while they own any card that grants it. Leonof retries Discord role changes that fail.
 
