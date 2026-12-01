@@ -52,6 +52,8 @@ In **Manage shop**, choose a **Media storage channel**, then upload an image whe
 
 Each item has a title, description, image, price, and optional Discord role. Any member who can afford a listed item can buy one copy. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
 
+In **Manage shop**, use **Edit series** to give a collectible a collection name, series number, and collectible number. For example, collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Changing the name updates the IDs across that collection in the server. Clear all three fields to make an item standalone.
+
 ## Running locally
 
 To run an instance of the bot locally (for testing, etc.), first populate the `.env` file at the root of the repo with a database user and password. For example:

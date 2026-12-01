@@ -123,6 +123,28 @@ class DbCurrency:
                 (title, description, image, price, role_id, self.guild_id, item_id),
             )
 
+    async def save_item_series(self, item_id, old_name, name, series_number, collectible_number):
+        cur = await self.db.execute(
+            """WITH selected AS (
+                   SELECT guild_id, item_id, collection_name, %s::text AS new_name
+                   FROM shop_items WHERE guild_id = %s AND item_id = %s
+                     AND collection_name IS NOT DISTINCT FROM %s::text
+               )
+               UPDATE shop_items AS item
+               SET collection_name = selected.new_name,
+                   series_number = CASE WHEN item.item_id = selected.item_id THEN %s ELSE item.series_number END,
+                   collectible_number = CASE WHEN item.item_id = selected.item_id THEN %s ELSE item.collectible_number END
+               FROM selected
+               WHERE item.guild_id = selected.guild_id AND (
+                   item.item_id = selected.item_id OR (
+                       selected.new_name IS NOT NULL AND selected.new_name <> selected.collection_name
+                       AND lower(replace(item.collection_name, ' ', '')) = lower(replace(selected.collection_name, ' ', ''))
+                   )
+               )""",
+            (name, self.guild_id, item_id, old_name, series_number, collectible_number),
+        )
+        return cur.rowcount > 0
+
     async def set_listed(self, item_id, listed):
         await self.db.execute(
             "UPDATE shop_items SET listed = %s WHERE guild_id = %s AND item_id = %s",

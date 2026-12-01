@@ -175,6 +175,19 @@ CREATE TABLE IF NOT EXISTS shop_items
     PRIMARY KEY (guild_id, item_id)
 );
 
+ALTER TABLE shop_items
+    ADD COLUMN IF NOT EXISTS collection_name text,
+    ADD COLUMN IF NOT EXISTS series_number int,
+    ADD COLUMN IF NOT EXISTS collectible_number int CHECK (
+        (collection_name IS NULL AND series_number IS NULL AND collectible_number IS NULL)
+        OR (collection_name IS NOT NULL AND series_number IS NOT NULL AND series_number > 0
+            AND collectible_number IS NOT NULL AND collectible_number > 0)
+    );
+
+CREATE UNIQUE INDEX IF NOT EXISTS shop_items_collectible_id
+    ON shop_items (guild_id, lower(replace(collection_name, ' ', '')), series_number, collectible_number)
+    WHERE collection_name IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS shop_purchases
 (
     guild_id bigint,

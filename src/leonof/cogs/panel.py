@@ -14,6 +14,7 @@ import emoji
 from aiohttp import ClientError
 from discord import app_commands, ui
 from discord.ext import commands
+from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from leonof.cogs.currency import Exchange, amount_label
@@ -750,7 +751,8 @@ class PanelView(ui.LayoutView):
         final = len(pages) - 1
         self.index = min(self.index, final)
         for item, details in pages[self.index]:
-            self.container.add_item(ui.Separator())
+            if not admin:
+                self.container.add_item(ui.Separator())
             await self.show_item(item, details, currency, db, wallet_balance)
 
         if final:
@@ -765,7 +767,11 @@ class PanelView(ui.LayoutView):
     def collectible_details(self, item, settings):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
-        details = [f"### {title(item['title'])}", item["description"]]
+        details = [f"### {title(item['title'])}"]
+        if item.get("collection_name"):
+            prefix = item["collection_name"].replace(" ", "")
+            details.append(f"-# {prefix}-{item['series_number']:02d}-{item['collectible_number']:02d}")
+        details.append(item["description"])
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
             details.append(f"**Included role:** <@&{role_id}>")
@@ -797,7 +803,7 @@ class PanelView(ui.LayoutView):
                 await self.change(event, action)
 
             action = "Unlist item" if item["listed"] else "List item"
-            self.row(self.item_form(db, item), self.button(action, toggle_item))
+            self.row(self.item_form(db, item), self.item_series_form(db, item), self.button(action, toggle_item))
         elif shop and not item["owned"]:
             async def buy(event):
                 await self.change(event, lambda: currency.buy(event.user, item))
@@ -906,6 +912,34 @@ class PanelView(ui.LayoutView):
         button = self.form("Edit item" if item else "Add item", fields, save)
         button.disabled = item is None and not can_upload
         return button
+
+    def item_series_form(self, db, item):
+        old_name = item.get("collection_name")
+
+        async def save(event, name, series, number):
+            name = " ".join(name.split())
+            series, number = series.strip(), number.strip()
+            if name or series or number:
+                if not name.replace(" ", "").isalnum():
+                    raise ValueError("Enter a collection name using letters, digits, and spaces.")
+                series = integer(series, "Series number", minimum=1)
+                number = integer(number, "Collectible number", minimum=1)
+            try:
+                saved = await db.save_item_series(item["item_id"], old_name, name or None, series or None, number or None)
+            except UniqueViolation as error:
+                if error.diag.constraint_name != "shop_items_collectible_id":
+                    raise
+                raise ValueError("A collectible already uses that ID in this server.") from None
+            if not saved:
+                raise ValueError("This item's collection changed. Open Edit series again to see the latest values.")
+            return "Series saved."
+
+        label = "Collection name (renames all items)" if old_name else "Collection name"
+        return self.form("Edit series", [
+            (label, text_input(old_name, limit=50, required=False)),
+            ("Series number", text_input(item.get("series_number"), limit=10, required=False)),
+            ("Collectible number", text_input(item.get("collectible_number"), limit=10, required=False)),
+        ], save)
 
     async def show_status(self, interaction):
         self.text("Pong 🏓")
