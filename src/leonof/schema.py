@@ -6,7 +6,7 @@ from leonof.util import logger
 # The baseline also adopts databases created before schema versioning.
 SCHEMA_UPDATES = {
     (1, 0): "schema.sql", (1, 1): "migrations/1.1.sql", (1, 2): "migrations/1.2.sql", (1, 3): "migrations/1.3.sql",
-    (1, 4): "migrations/1.4.sql",
+    (1, 4): "migrations/1.4.sql", (1, 5): "migrations/1.5.sql",
 }
 SCHEMA_LOCK = (0x4C454F4E, 1)
 RUNTIME_LOCK = (0x4C454F4E, 2)

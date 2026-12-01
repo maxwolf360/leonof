@@ -26,7 +26,7 @@ After installing or updating Leonof, the bot owner can run `$globalsync` to regi
 
 Run `/leonof` in a server to open the private panel. The home screen has buttons for points, the leaderboard, point rules, the wallet, the shop, and your collection. Administrators also see **Server settings**. Open **Feature switches** there to turn features and reputation announcements on or off, or open a feature’s settings to configure it. Changes are saved when you submit a form or select an option. Reopen `/leonof` when a panel expires.
 
-Use **Server settings → Publish dashboard** to post an **Open dashboard** button in a text or announcement channel. You can add introductory text. Each member gets their own private dashboard when they click, and the posted button keeps working after Leonof restarts.
+Use **Server settings → Publish dashboard** to post an **Open dashboard** button in a text or announcement channel. You can add introductory text. When payday is enabled, the post also has a **Claim payday** button that replies privately. The buttons keep working after Leonof restarts.
 
 ### Welcome
 
@@ -69,6 +69,8 @@ Each server has its own currency settings, member wallets, shop listings, and co
 Use **Edit payday** in Currency settings to set the allowance, reset hour (0–23), and time zone, such as `America/New_York`. The default reset is midnight UTC. Members can claim from **My wallet** or use `/payday` once per reset window. Set the allowance to zero to disable claims.
 
 **My wallet** shows the balance, transaction history, and how many points are available to exchange. Use **Gift currency** to choose another member of the server, enter a whole amount, and confirm after reviewing your balance before and after the gift. The gift appears in both members’ transaction histories.
+
+Admins can use **Server settings → Currency and shop → Adjust currency** to add or remove currency from a member’s wallet when currency is enabled. Each change appears in the member’s transaction history.
 
 Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
 

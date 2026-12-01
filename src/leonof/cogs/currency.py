@@ -13,7 +13,7 @@ from psycopg import Error
 from psycopg.errors import UniqueViolation
 
 from leonof.cogs.reputation import earned_role_ids, level_points
-from leonof.currency_db import DbCurrency, POINT_COLUMNS
+from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, POINT_COLUMNS
 from leonof.db import DbReputationPoints
 from leonof.messages import message_view
 from leonof.util import LeonofGuildMember, logger
@@ -112,6 +112,37 @@ class Currency(commands.Cog):
         await LeonofGuildMember(self.bot.db, member, member.guild).async_init()
         await db.create_wallet(member.id)
 
+    async def adjust_balance(self, guild, member_id, amount, adjustment_id):
+        settings = self.settings(guild.id)
+        if not settings.get("enabled"):
+            raise ValueError("Enable currency to adjust member wallets.")
+        try:
+            member = await guild.fetch_member(member_id)
+        except discord.NotFound:
+            raise ValueError("That member is no longer in this server.") from None
+
+        db = self.db(guild.id)
+        await self.ensure_wallet(member, db)
+        try:
+            balance = await db.adjust_balance(member.id, amount, adjustment_id)
+        except UniqueViolation as error:
+            if error.diag.constraint_name != "currency_transactions_adjustment_id":
+                raise
+            return "This adjustment was already applied."
+        if balance is None:
+            current = (await db.wallet(member.id))["balance"]
+            if current + amount < 0:
+                raise ValueError("That member doesn’t have enough currency to remove that amount.")
+            if current + amount > MAX_CURRENCY_BALANCE:
+                raise ValueError("Adding that amount would exceed the wallet balance limit.")
+            raise ValueError("The wallet was not adjusted. Check whether currency is enabled and try again.")
+
+        value = amount_label(abs(amount), settings)
+        change = f"Added **{value}** to {member.mention}’s wallet." if amount > 0 else (
+            f"Removed **{value}** from {member.mention}’s wallet."
+        )
+        return f"{change}\n**New balance:** {amount_label(balance, settings)}"
+
     async def claim_payday(self, member):
         settings = self.settings(member.guild.id)
         if not settings.get("enabled") or not settings["payday_amount"]:
@@ -135,7 +166,10 @@ class Currency(commands.Cog):
     @app_commands.command(name="payday", description="Claim your server's currency allowance")
     @app_commands.guild_only()
     async def payday(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
+        await self.respond_to_payday(interaction)
+
+    async def respond_to_payday(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         result = await self.claim_payday(interaction.user)
         await interaction.edit_original_response(view=message_view(result), allowed_mentions=discord.AllowedMentions.none())
 

@@ -39,6 +39,25 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
+    async def adjust_balance(self, member_id, amount, adjustment_id):
+        cur = await self.db.execute(
+            """WITH adjusted AS (
+                   UPDATE currency_balances AS wallet SET balance = wallet.balance + %(amount)s
+                   FROM currency_settings AS settings
+                   WHERE wallet.guild_id = %(guild_id)s AND wallet.member_id = %(member_id)s
+                     AND settings.guild_id = wallet.guild_id AND settings.enabled
+                     AND wallet.balance::numeric + %(amount)s BETWEEN 0 AND %(limit)s
+                   RETURNING wallet.guild_id, wallet.member_id, wallet.balance
+               ), logged AS (
+                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind, adjustment_id)
+                   SELECT guild_id, member_id, %(amount)s, 'adjustment', %(adjustment_id)s FROM adjusted
+               ) SELECT balance FROM adjusted""",
+            {"guild_id": self.guild_id, "member_id": member_id, "amount": amount,
+             "limit": MAX_CURRENCY_BALANCE, "adjustment_id": adjustment_id},
+        )
+        row = await cur.fetchone()
+        return row[0] if row else None
+
     async def gift(self, sender_id, recipient_id, amount, balance, gift_id):
         if sender_id == recipient_id or not 0 < amount <= MAX_CURRENCY_BALANCE:
             return False

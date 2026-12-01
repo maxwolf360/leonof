@@ -238,15 +238,20 @@ async def ephemeral(interaction, text):
 
 
 class DashboardPost(ui.LayoutView):
-    def __init__(self, panel, text="## Dashboard", *, thumbnail=None):
+    def __init__(self, panel, text="## Dashboard", *, thumbnail=None, show_payday=False):
         super().__init__(timeout=None)
         button = ui.Button(label="Open dashboard", style=discord.ButtonStyle.primary, custom_id="leonof:open-dashboard")
         button.callback = panel.open_dashboard
+        actions = ui.ActionRow(button)
+        if show_payday:
+            payday = ui.Button(label="Claim payday", custom_id="leonof:claim-payday")
+            payday.callback = panel.claim_payday
+            actions.add_item(payday)
         content = ui.TextDisplay(text)
         if thumbnail:
             content = ui.Section(content, accessory=ui.Thumbnail(thumbnail, description="Server icon"))
         self.add_item(ui.Container(
-            content, ui.ActionRow(button), accent_color=discord.Color.blurple(),
+            content, actions, accent_color=discord.Color.blurple(),
         ))
 
 
@@ -258,7 +263,7 @@ class Panel(commands.Cog):
         self.showcase = Showcase(bot, self.guild_locks)
 
     async def cog_load(self):
-        self.dashboard_post = DashboardPost(self)
+        self.dashboard_post = DashboardPost(self, show_payday=True)
         self.bot.add_view(self.dashboard_post)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
@@ -287,6 +292,13 @@ class Panel(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         await PanelView(self, interaction, "home").render(interaction)
+
+    async def claim_payday(self, interaction: discord.Interaction):
+        currency = self.bot.get_cog("Currency")
+        if currency is None or interaction.guild_id is None:
+            await ephemeral(interaction, "Payday is unavailable.")
+            return
+        await currency.respond_to_payday(interaction)
 
 
 class PanelForm(ui.Modal):
@@ -420,7 +432,7 @@ class PanelView(ui.LayoutView):
                 return
             try:
                 await self._interaction.edit_original_response(
-                    view=message_view("This dashboard has expired. Run **/leonof** to open it again."),
+                    view=message_view("This dashboard has expired. Run **/leonof** or use the button to open it again."),
                     attachments=[], allowed_mentions=NO_MENTIONS,
                 )
             except discord.HTTPException as error:
@@ -648,18 +660,22 @@ class PanelView(ui.LayoutView):
         async def publish_dashboard(event, channels, body):
             channel = delivery_channel(self.guild, channels[0].id, ())
             name = title(self.guild.name)
+            currency = self.extension("currency")
+            currency_enabled = currency is not None and currency.settings["enabled"]
             body = body.strip()
             if not body:
                 body = f"Your personal dashboard for {name}, only visible to you."
                 reputation = self.extension("reputation")
                 if reputation and reputation.settings["enabled"]:
-                    currency = self.extension("currency")
-                    if currency and currency.settings["enabled"]:
+                    if currency_enabled:
                         body += "\n\nUse it to view your points, level, and ranking, explore the shop and collect items, and more!"
                     else:
                         body += "\n\nUse it to view your points, level, ranking, and more!"
             icon = self.guild.icon
-            view = DashboardPost(self.cog, f"## {name} Dashboard\n{body}", thumbnail=icon.url if icon else None)
+            view = DashboardPost(
+                self.cog, f"## {name} Dashboard\n{body}", thumbnail=icon.url if icon else None,
+                show_payday=currency_enabled and currency.settings["payday_amount"] > 0,
+            )
             # The registered view handles clicks from every dashboard post.
             view.stop()
             post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
@@ -921,7 +937,19 @@ class PanelView(ui.LayoutView):
         self.row(self.export("reputation"))
 
     async def show_currency_settings(self, interaction):
+        async def adjust(event, members, actions, value):
+            currency = self.bot.get_cog("Currency")
+            amount = integer(value, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
+            if actions[0] == "remove":
+                amount = -amount
+            return await currency.adjust_balance(self.guild, members[0].id, amount, event.id)
+
         self.section("**Currency**\nSet the name, symbol, payday allowance, and exchange rate.", self.link("currency"))
+        self.section("**Member wallets**\nAdd or remove currency from a member’s wallet.", self.form("Adjust currency", [
+            ("Member", ui.UserSelect()),
+            ("Action", ui.Select(options=choices({"add": "Add currency", "remove": "Remove currency"}))),
+            ("Amount", text_input(limit=19)),
+        ], adjust))
         self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
         self.section("**Member collections**\nRemove a purchased collectible and refund its original price.",
                      self.link("manage_collections"))
@@ -1042,6 +1070,8 @@ class PanelView(ui.LayoutView):
             elif kind == "gift":
                 direction = "from" if entry["amount"] > 0 else "to"
                 label = f"Gift {direction} <@{entry['gift_member_id']}>"
+            elif kind == "adjustment":
+                label = "Admin adjustment"
             else:
                 label = f"Exchanged {entry['points_spent']:,} {kind} points"
             sign = "+" if entry["amount"] > 0 else "−"
