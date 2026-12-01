@@ -62,6 +62,14 @@ class Gift:
     recipient_id: int
 
 
+@dataclass(frozen=True)
+class CurrencyGift:
+    recipient_id: int
+    amount: int
+    balance: int
+    gift_id: UUID = field(default_factory=uuid4)
+
+
 class Currency(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -250,6 +258,34 @@ class Currency(commands.Cog):
         if recipient.id == member.id or recipient.bot or recipient.system:
             raise ValueError("Choose another member to receive the gift.")
         return recipient
+
+    async def currency_gift_quote(self, member, recipient_id, amount):
+        guild_id = member.guild.id
+        if not self.settings(guild_id).get("enabled"):
+            raise ValueError("Currency is disabled in this server.")
+        recipient = await self.gift_recipient(member, recipient_id)
+        balance = (await self.db(guild_id).wallet(member.id))["balance"]
+        if amount > balance:
+            raise ValueError("You don’t have enough currency for this gift.")
+        return CurrencyGift(recipient.id, amount, balance)
+
+    async def confirm_currency_gift(self, member, quote):
+        guild_id = member.guild.id
+        settings = self.settings(guild_id)
+        if not settings.get("enabled"):
+            raise ValueError("Currency is disabled in this server.")
+        recipient = await self.gift_recipient(member, quote.recipient_id)
+        db = self.db(guild_id)
+        await self.ensure_wallet(recipient, db)
+        try:
+            sent = await db.gift(member.id, recipient.id, quote.amount, quote.balance, quote.gift_id)
+        except UniqueViolation as error:
+            if error.diag.constraint_name != "currency_transactions_gift_direction":
+                raise
+            return "This gift was already sent."
+        if not sent:
+            raise ValueError("The gift could not be sent. Check the wallet and review a new preview before confirming.")
+        return f"Gifted **{amount_label(quote.amount, settings)}** to {recipient.mention}."
 
     async def gift_quote(self, member, item_id, recipient_id):
         recipient = await self.gift_recipient(member, recipient_id)

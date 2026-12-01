@@ -337,7 +337,7 @@ class ReputationUser:
         if removed:
             description = f"<@{reacter_id}> took away reputation points from {self.member.mention}."
         else:
-            description = f"<@{reacter_id}> gave reputation points to {self.member.mention}!"
+            description = f"<@{reacter_id}> gave reputation points to {self.member.mention}!\n"
         outcome = "Removed" if removed else "Reaction"
         amount = -points if removed else points
         text = f"{description}\n**{outcome}:** {emoji}\n**Points:** {amount:,}\n**Message:** {message.jump_url}"

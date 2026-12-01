@@ -66,9 +66,11 @@ Changing the voting emoji requires `RESET` confirmation and starts a fresh round
 
 Each server has its own currency settings, member wallets, shop listings, and collections. The default currency is Double Dollars (`$$`). In **Currency and shop → Currency settings**, choose the currency name and symbol and the points required for one currency unit. Turn currency on in **Feature switches**.
 
-Use **Edit payday** in Currency settings to set the allowance, reset hour (0–23), and time zone, such as `America/New_York`. The default reset is midnight UTC. Members can claim from their **Wallet** or use `/payday` once per reset window. Set the allowance to zero to disable claims.
+Use **Edit payday** in Currency settings to set the allowance, reset hour (0–23), and time zone, such as `America/New_York`. The default reset is midnight UTC. Members can claim from **My wallet** or use `/payday` once per reset window. Set the allowance to zero to disable claims.
 
-The **Wallet** shows the balance, transaction history, and how many points are available to exchange. Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
+**My wallet** shows the balance, transaction history, and how many points are available to exchange. Use **Gift currency** to choose another member of the server, enter a whole amount, and confirm after reviewing your balance before and after the gift. The gift appears in both members’ transaction histories.
+
+Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
 
 In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit item** to replace an image or re-upload older artwork.
 

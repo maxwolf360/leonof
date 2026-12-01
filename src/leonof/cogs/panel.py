@@ -21,12 +21,12 @@ from discord.ext import commands
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
-from leonof.cogs.currency import Exchange, Gift, Purchase, amount_label, payday_window
+from leonof.cogs.currency import CurrencyGift, Exchange, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.reputation import level_points
 from leonof.collectibles import (
     CARD_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_card, supports_badge_emoji,
 )
-from leonof.currency_db import DbCurrency
+from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.messages import message_view
 from leonof.scheduled_messages import (
@@ -41,7 +41,7 @@ PAGES = {
     "points": "Member points",
     "leaderboard": "Reputation leaderboard",
     "rules": "Reactions, levels, and roles",
-    "wallet": "Wallet",
+    "wallet": "My wallet",
     "shop": "Shop",
     "collection": "My collection",
     "status": "Bot status",
@@ -219,13 +219,15 @@ async def ephemeral(interaction, text):
 
 
 class DashboardPost(ui.LayoutView):
-    def __init__(self, panel, body=""):
+    def __init__(self, panel, text="## Dashboard", *, thumbnail=None):
         super().__init__(timeout=None)
         button = ui.Button(label="Open dashboard", style=discord.ButtonStyle.primary, custom_id="leonof:open-dashboard")
         button.callback = panel.open_dashboard
-        body = body or "Your dashboard is only visible to you."
+        content = ui.TextDisplay(text)
+        if thumbnail:
+            content = ui.Section(content, accessory=ui.Thumbnail(thumbnail, description="Server icon"))
         self.add_item(ui.Container(
-            ui.TextDisplay(f"## Dashboard\n{body}"), ui.ActionRow(button), accent_color=discord.Color.blurple(),
+            content, ui.ActionRow(button), accent_color=discord.Color.blurple(),
         ))
 
 
@@ -463,7 +465,7 @@ class PanelView(ui.LayoutView):
             status = "Leonof could not save that change."
         exchange = status if isinstance(status, Exchange) else None
         purchase = status if isinstance(status, Purchase) else None
-        gift = status if isinstance(status, Gift) else None
+        gift = status if isinstance(status, (Gift, CurrencyGift)) else None
         await PanelView(
             self.cog, interaction, self.page, index=self.index, member_id=self.member_id,
             group=self.group, exchange=exchange, purchase=purchase, gift=gift, before=self.before,
@@ -613,8 +615,8 @@ class PanelView(ui.LayoutView):
                 self.link("rules", "Point rules"),
             )
         if currency:
-            self.text("### Currency and shop")
-            self.row(self.link("wallet"), self.link("shop"), self.link("collection"))
+            self.text("### Collectibles")
+            self.row(self.link("wallet"), self.link("collection"), self.link("shop"))
         if interaction.permissions.administrator:
             self.container.add_item(ui.Separator(spacing=discord.SeparatorSpacing.small))
             self.row(
@@ -625,7 +627,19 @@ class PanelView(ui.LayoutView):
     async def show_settings(self, interaction):
         async def publish_dashboard(event, channels, body):
             channel = delivery_channel(self.guild, channels[0].id, ())
-            view = DashboardPost(self.cog, body.strip())
+            name = title(self.guild.name)
+            body = body.strip()
+            if not body:
+                body = f"Your personal dashboard for {name} is only visible to you."
+                reputation = self.extension("reputation")
+                if reputation and reputation.settings["enabled"]:
+                    currency = self.extension("currency")
+                    if currency and currency.settings["enabled"]:
+                        body += "\n\nUse it to view your points, level, and ranking, explore the shop and collect items, and more!"
+                    else:
+                        body += "\n\nUse it to view your points, level, ranking, and more!"
+            icon = self.guild.icon
+            view = DashboardPost(self.cog, f"## {name} Dashboard\n{body}", thumbnail=icon.url if icon else None)
             # The registered view handles clicks from every dashboard post.
             view.stop()
             post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
@@ -909,6 +923,21 @@ class PanelView(ui.LayoutView):
             return
         settings = currency.settings(self.guild.id)
         db = currency.db(self.guild.id)
+        if self.gift:
+            quote = self.gift
+            self.text(
+                f"### Confirm gift\n**Recipient:** <@{quote.recipient_id}>\n"
+                f"**Amount:** {amount_label(quote.amount, settings)}\n"
+                f"**Wallet before:** {amount_label(quote.balance, settings)}\n"
+                f"**Wallet after:** {amount_label(quote.balance - quote.amount, settings)}"
+            )
+
+            async def confirm(event):
+                await self.change(event, lambda: currency.confirm_currency_gift(event.user, quote))
+
+            self.row(self.button("Confirm gift", confirm, style=discord.ButtonStyle.primary), self.link("wallet", "Cancel"))
+            return
+
         wallet = await db.wallet(self.owner)
         self.text(f"**{title(settings['name'])} balance:** {amount_label(wallet['balance'], settings)}")
         if self.exchange:
@@ -950,7 +979,16 @@ class PanelView(ui.LayoutView):
                 ("Points to use", ui.Select(options=choices({"reputation": "Reputation", "activity": "Activity"}))),
                 ("Number of points", text_input()),
             ], quote)
-            controls = [exchange]
+            async def gift_quote(event, members, amount):
+                amount = integer(amount, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
+                return await currency.currency_gift_quote(event.user, members[0].id, amount)
+
+            gift = self.form("Gift currency", [
+                ("Recipient", ui.UserSelect()),
+                ("Amount", text_input(limit=19)),
+            ], gift_quote)
+            gift.disabled = wallet["balance"] == 0
+            controls = [exchange, gift]
             if settings["payday_amount"]:
                 async def payday(event):
                     await self.change(event, lambda: currency.claim_payday(event.user))
@@ -978,6 +1016,9 @@ class PanelView(ui.LayoutView):
                 label = title((entry["title"] or "Shop purchase")[:100])
                 if entry["amount"] > 0:
                     label = f"Refund · {label}"
+            elif kind == "gift":
+                direction = "from" if entry["amount"] > 0 else "to"
+                label = f"Gift {direction} <@{entry['gift_member_id']}>"
             else:
                 label = f"Exchanged {entry['points_spent']:,} {kind} points"
             sign = "+" if entry["amount"] > 0 else "−"

@@ -3,6 +3,7 @@ from psycopg.rows import dict_row
 
 
 POINT_COLUMNS = {"reputation": "points_received", "activity": "activity_points"}
+MAX_CURRENCY_BALANCE = 2**63 - 1
 
 
 class DbCurrency:
@@ -28,13 +29,46 @@ class DbCurrency:
     async def history(self, member_id, before=None):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT entry.*, item.title FROM currency_transactions AS entry
+                """SELECT entry.*, item.title, other.member_id AS gift_member_id FROM currency_transactions AS entry
                    LEFT JOIN shop_items AS item ON (entry.guild_id, entry.item_id) = (item.guild_id, item.item_id)
+                   LEFT JOIN currency_transactions AS other ON other.guild_id = entry.guild_id
+                     AND other.gift_id = entry.gift_id AND other.member_id <> entry.member_id
                    WHERE entry.guild_id = %s AND entry.member_id = %s AND (%s::bigint IS NULL OR entry.transaction_id < %s)
                    ORDER BY entry.transaction_id DESC LIMIT 16""",
                 (self.guild_id, member_id, before, before),
             )
             return await cur.fetchall()
+
+    async def gift(self, sender_id, recipient_id, amount, balance, gift_id):
+        if sender_id == recipient_id or not 0 < amount <= MAX_CURRENCY_BALANCE:
+            return False
+        # Lock both wallets in member order so concurrent gifts agree on the lock order.
+        cur = await self.db.execute(
+            """WITH gift (guild_id, sender_id, recipient_id, amount, balance, gift_id) AS (
+                   VALUES (%s::bigint, %s::bigint, %s::bigint, %s::bigint, %s::bigint, %s::uuid)
+               ), locked AS MATERIALIZED (
+                   SELECT wallet.member_id, wallet.balance FROM currency_balances AS wallet JOIN gift USING (guild_id)
+                   WHERE wallet.member_id IN (gift.sender_id, gift.recipient_id)
+                   ORDER BY wallet.member_id FOR NO KEY UPDATE OF wallet
+               ), confirmed AS (
+                   SELECT gift.* FROM gift JOIN currency_settings AS settings USING (guild_id)
+                   JOIN locked AS sender ON sender.member_id = gift.sender_id
+                   JOIN locked AS recipient ON recipient.member_id = gift.recipient_id
+                   WHERE settings.enabled AND sender.balance = gift.balance AND sender.balance >= gift.amount
+                     AND recipient.balance <= %s - gift.amount
+               ), updated AS (
+                   UPDATE currency_balances AS wallet SET balance = wallet.balance + entry.amount
+                   FROM confirmed CROSS JOIN LATERAL (
+                       VALUES (confirmed.sender_id, -confirmed.amount), (confirmed.recipient_id, confirmed.amount)
+                   ) AS entry (member_id, amount)
+                   WHERE (wallet.guild_id, wallet.member_id) = (confirmed.guild_id, entry.member_id)
+                   RETURNING wallet.guild_id, wallet.member_id, entry.amount, confirmed.gift_id
+               )
+               INSERT INTO currency_transactions (guild_id, member_id, amount, kind, gift_id)
+               SELECT guild_id, member_id, amount, 'gift', gift_id FROM updated""",
+            (self.guild_id, sender_id, recipient_id, amount, balance, gift_id, MAX_CURRENCY_BALANCE),
+        )
+        return cur.rowcount == 2
 
     async def payday(self, member_id, reset_hour, time_zone, starts_at, ends_at):
         cur = await self.db.execute(
