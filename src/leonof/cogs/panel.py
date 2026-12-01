@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 
 from leonof.cogs.currency import Exchange, amount_label
 from leonof.cogs.reputation import level_points
+from leonof.collectibles import collectible_id, render_collectible_card
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.messages import message_view
 from leonof.util import logger
@@ -768,9 +769,9 @@ class PanelView(ui.LayoutView):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         details = [f"### {title(item['title'])}"]
-        if item.get("collection_name"):
-            prefix = item["collection_name"].replace(" ", "")
-            details.append(f"-# {prefix}-{item['series_number']:02d}-{item['collectible_number']:02d}")
+        label = collectible_id(item)
+        if label:
+            details.append(f"-# {label}")
         details.append(item["description"])
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
@@ -786,7 +787,7 @@ class PanelView(ui.LayoutView):
     async def show_item(self, item, details, currency, db, wallet_balance):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
-        image = await self.load_collectible_image(item["image"], item["item_id"])
+        image = await self.load_collectible_image(item["image"], item["item_id"], collectible_id(item))
         if image is not None:
             self.section(details, ui.Thumbnail(image, description=item["title"]))
         else:
@@ -822,7 +823,7 @@ class PanelView(ui.LayoutView):
 
             self.row(self.button("Claim role", claim_role))
 
-    async def load_collectible_image(self, link, item_id):
+    async def load_collectible_image(self, link, item_id, label=None):
         if not link.startswith("https://discord.com/channels/"):
             return None
         try:
@@ -836,6 +837,10 @@ class PanelView(ui.LayoutView):
             )
             # discord.py does not bind a connection state to media parsed from message components.
             image = await self.bot.http.get_from_cdn(media.url)
+            card = await asyncio.to_thread(render_collectible_card, image, label)
+            if card is not None:
+                image = card
+                filename = f"collectible-{item_id}.png"
             if sum(file.fp.getbuffer().nbytes for file in self.image_files) + len(image) > COLLECTIBLE_UPLOAD_BUDGET:
                 return media.url
             file = discord.File(io.BytesIO(image), filename=filename)
