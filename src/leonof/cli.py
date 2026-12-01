@@ -5,21 +5,18 @@ import json
 import psycopg
 import sys
 
-from importlib.resources import files
 from leonof.bot import LeonofBot
+from leonof.schema import SchemaError, lock_runtime, prepare_schema
 from leonof.util import arg_handler, config_handler, logger
 
 
 async def update_schema(connection_string: str) -> int:
     try:
-        schema = files("leonof").joinpath("schema.sql").read_text(encoding="utf-8")
-        async with await psycopg.AsyncConnection.connect(conninfo=connection_string, autocommit=False) as db:
-            await db.execute(schema, prepare=False)
-    except (OSError, psycopg.Error) as error:
+        async with await psycopg.AsyncConnection.connect(conninfo=connection_string, autocommit=True) as db:
+            await prepare_schema(db, manual=True)
+    except (OSError, psycopg.Error, SchemaError) as error:
         logger.error(f"Could not update the database schema: {error}")
         return 1
-
-    logger.info("Database schema updated.")
     return 0
 
 
@@ -46,12 +43,21 @@ async def main(argv: list[str] = sys.argv) -> int:
     if args.command == "update-schema":
         return await update_schema(config["bot"]["db_connection_string"])
 
-    # Start
-    async with await psycopg.AsyncConnection.connect(
-        conninfo=config["bot"]["db_connection_string"],
-        autocommit=True
-        # row_factory=dict_row
-    ) as db:
+    try:
+        connection = await psycopg.AsyncConnection.connect(
+            conninfo=config["bot"]["db_connection_string"], autocommit=True,
+        )
+    except psycopg.Error as error:
+        logger.error(f"Could not connect to the database: {error}")
+        return 1
+
+    async with connection as db:
+        try:
+            await lock_runtime(db)
+            await prepare_schema(db)
+        except (OSError, psycopg.Error, SchemaError) as error:
+            logger.error(f"Could not prepare the database schema: {error}")
+            return 1
 
         extensions = config["bot"]["extensions"]
 

@@ -44,7 +44,7 @@ class ArgHandler:
             "command",
             nargs="?",
             choices=("update-schema",),
-            help="Apply the PostgreSQL schema and exit. Omit to start the bot.",
+            help="Initialize or upgrade the PostgreSQL schema and exit. Omit to start the bot.",
         )
         self.parser.add_argument(
             "-c", "--config",

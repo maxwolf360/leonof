@@ -23,4 +23,4 @@ dependencies = [
 leonof = "leonof.cli:run"
 
 [tool.setuptools.package-data]
-leonof = ["schema.sql", "fonts/Inter-VariableFont_opsz,wght.ttf", "fonts/OFL.txt"]
+leonof = ["schema.sql", "migrations/*.sql", "fonts/Inter-VariableFont_opsz,wght.ttf", "fonts/OFL.txt"]

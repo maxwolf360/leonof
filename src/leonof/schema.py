@@ -1,0 +1,105 @@
+from importlib.resources import files
+
+from leonof.util import logger
+
+
+# The baseline also adopts databases created before schema versioning.
+SCHEMA_UPDATES = {(1, 0): "schema.sql"}
+SCHEMA_LOCK = (0x4C454F4E, 1)
+RUNTIME_LOCK = (0x4C454F4E, 2)
+
+
+class SchemaError(Exception):
+    pass
+
+
+def version_label(version):
+    return f"{version[0]}.{version[1]}"
+
+
+async def read_version(db):
+    cur = await db.execute("SELECT to_regclass('leonof_schema_version')")
+    if (await cur.fetchone())[0] is None:
+        return None
+    cur = await db.execute("SELECT major, minor FROM leonof_schema_version WHERE singleton")
+    version = await cur.fetchone()
+    if version is None:
+        raise SchemaError("The schema version table is empty. Check the database before continuing.")
+    return version
+
+
+async def lock_runtime(db):
+    # Keep a shared lock on the bot's connection until it shuts down.
+    cur = await db.execute("SELECT pg_try_advisory_lock_shared(%s, %s)", RUNTIME_LOCK)
+    if not (await cur.fetchone())[0]:
+        raise SchemaError("An offline schema update is in progress. Start Leonof after it finishes.")
+
+
+def check_version(current, target, *, manual):
+    if current is None:
+        if not manual:
+            raise SchemaError("The database has no schema version. Stop Leonof and run `leonof update-schema` first.")
+        return
+    if current > target:
+        raise SchemaError(
+            f"The database schema is {version_label(current)}, newer than this release supports ({version_label(target)})."
+        )
+    if current not in SCHEMA_UPDATES:
+        raise SchemaError(f"This release has no update path from schema {version_label(current)}.")
+    if current[0] < target[0] and not manual:
+        raise SchemaError(
+            f"Schema {version_label(current)} requires an offline update to {version_label(target)}. "
+            "Stop Leonof and run `leonof update-schema`."
+        )
+
+
+async def prepare_schema(db, *, manual=False):
+    updates = sorted(SCHEMA_UPDATES)
+    target = updates[-1]
+    current = await read_version(db)
+    check_version(current, target, manual=manual)
+    if current == target:
+        log = logger.info if manual else logger.debug
+        log(f"Database schema is up to date ({version_label(target)}).")
+        return
+
+    async with db.transaction():
+        await db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        await db.execute("SET LOCAL lock_timeout = '5s'")
+        if not manual:
+            await db.execute("SET LOCAL statement_timeout = '30s'")
+        await db.execute("SELECT pg_advisory_xact_lock(%s, %s)", SCHEMA_LOCK)
+
+        current = await read_version(db)
+        check_version(current, target, manual=manual)
+        if current == target:
+            logger.info(f"Database schema is up to date ({version_label(target)}).")
+            return
+
+        if current is None or current[0] < target[0]:
+            cur = await db.execute("SELECT pg_try_advisory_xact_lock(%s, %s)", RUNTIME_LOCK)
+            if not (await cur.fetchone())[0]:
+                raise SchemaError("Stop all running Leonof instances before applying an offline schema update.")
+
+        if current is None:
+            await db.execute(
+                """CREATE TABLE leonof_schema_version (
+                       singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                       major int NOT NULL CHECK (major > 0),
+                       minor int NOT NULL CHECK (minor >= 0)
+                   )""",
+            )
+
+        package = files("leonof")
+        for version in updates:
+            if current is None or version > current:
+                script = package.joinpath(SCHEMA_UPDATES[version]).read_text(encoding="utf-8")
+                await db.execute(script, prepare=False)
+
+        await db.execute(
+            """INSERT INTO leonof_schema_version (major, minor) VALUES (%s, %s)
+               ON CONFLICT (singleton) DO UPDATE SET major = excluded.major, minor = excluded.minor""",
+            target,
+        )
+
+    logger.info(f"Database schema updated to {version_label(target)}.")

@@ -8,13 +8,17 @@ Leonof uses PostgreSQL. The Python package includes the database schema.
 
 A connection string is required in the configuration file.
 
-For a new database or after upgrading Leonof, apply the schema before starting the bot. The command uses the database connection from `~/.config/leonof.toml`. Use `-c` to select a different configuration file.
+For a new database or an existing database without a recorded schema version, stop Leonof and initialize the schema. The command uses the database connection from `~/.config/leonof.toml`. Use `-c` to select a different configuration file.
 
 ```sh
 leonof update-schema
 ```
 
-Leonof applies the schema in a single transaction, then exits. Existing records are preserved.
+The initial schema version is `1.0`. Startup applies any pending updates within the same major version before connecting to Discord. For a major upgrade, stop all Leonof instances, run `leonof update-schema`, then start the updated bot. An older Leonof release refuses to start or update a database with a newer schema.
+
+Updates commit the SQL and version together. Leonof uses PostgreSQL advisory locks to serialize updates and check that version-aware bot instances are offline for major upgrades. Use a direct database connection or session pooling so the runtime lock stays on the bot’s connection.
+
+`schema.sql` is the `1.0` baseline. Add later SQL files under `src/leonof/migrations/` and register their versions and paths in `src/leonof/schema.py`. The updater owns the transaction, so leave transaction-control statements out of the SQL files. Use minor versions for changes that are backward-compatible and can finish quickly enough for startup. Use a major version for changes that require an offline maintenance window.
 
 ## Discord panel
 
