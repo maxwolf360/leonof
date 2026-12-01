@@ -96,7 +96,7 @@ def render_collectible_card(artwork, label=None, owner=None, *, unique=False):
             owner_width = width * 3 // 4 if unique else None
             owner_size = draw_badge(overlay, owner, owner_size, top=True, area_width=owner_width)
             if unique:
-                draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True)
+                draw_badge(overlay, ("✨ Unique",), owner_size, top=True, left_aligned=True)
         card = Image.alpha_composite(card, overlay)
 
     card.putalpha(rounded_mask(card.size, radius))
