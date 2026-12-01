@@ -218,6 +218,17 @@ async def ephemeral(interaction, text):
         await interaction.response.send_message(**params)
 
 
+class DashboardPost(ui.LayoutView):
+    def __init__(self, panel, body=""):
+        super().__init__(timeout=None)
+        button = ui.Button(label="Open dashboard", style=discord.ButtonStyle.primary, custom_id="leonof:open-dashboard")
+        button.callback = panel.open_dashboard
+        body = body or "Your dashboard is only visible to you."
+        self.add_item(ui.Container(
+            ui.TextDisplay(f"## Dashboard\n{body}"), ui.ActionRow(button), accent_color=discord.Color.blurple(),
+        ))
+
+
 class Panel(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -226,10 +237,13 @@ class Panel(commands.Cog):
         self.showcase = Showcase(bot, self.guild_locks)
 
     async def cog_load(self):
+        self.dashboard_post = DashboardPost(self)
+        self.bot.add_view(self.dashboard_post)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
 
     async def cog_unload(self):
+        self.dashboard_post.stop()
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
 
@@ -244,10 +258,13 @@ class Panel(commands.Cog):
     @app_commands.command(name="leonof", description="Open Leonof's points and server settings panel")
     @app_commands.guild_only()
     async def leonof(self, interaction: discord.Interaction):
+        await self.open_dashboard(interaction)
+
+    async def open_dashboard(self, interaction: discord.Interaction):
         if interaction.guild_id not in self.bot.guild_settings:
             await ephemeral(interaction, "Leonof is still loading settings for this server. Try again shortly.")
             return
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await PanelView(self, interaction, "home").render(interaction)
 
 
@@ -606,10 +623,23 @@ class PanelView(ui.LayoutView):
             )
 
     async def show_settings(self, interaction):
+        async def publish_dashboard(event, channels, body):
+            channel = delivery_channel(self.guild, channels[0].id, ())
+            view = DashboardPost(self.cog, body.strip())
+            # The registered view handles clicks from every dashboard post.
+            view.stop()
+            post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
+            return f"Published [the dashboard post]({post.jump_url})."
+
+        publish = self.form("Publish dashboard", [
+            ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
+            ("Introductory text (optional)", text_input(limit=3600, paragraph=True, required=False)),
+        ], publish_dashboard)
         self.section(
             "### Feature switches\nChoose which features are enabled in this server.",
             self.link("features", style=discord.ButtonStyle.primary),
         )
+        self.section("**Dashboard post**\nGive members a button that opens their personal dashboard.", publish)
         self.container.add_item(ui.Separator())
         self.text("### Configure features")
         for extension, (label, page, description) in FEATURES.items():

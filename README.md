@@ -26,6 +26,8 @@ After installing or updating Leonof, the bot owner can run `$globalsync` to regi
 
 Run `/leonof` in a server to open the private panel. The home screen has buttons for points, the leaderboard, point rules, the wallet, the shop, and your collection. Administrators also see **Server settings**. Open **Feature switches** there to turn features and point announcements on or off, or open a feature’s settings to configure it. Changes are saved when you submit a form or select an option. Reopen `/leonof` when a panel expires.
 
+Use **Server settings → Publish dashboard** to post an **Open dashboard** button in a text or announcement channel. You can add introductory text. Each member gets their own private dashboard when they click, and the posted button keeps working after Leonof restarts.
+
 ### Welcome
 
 Choose a channel in **Welcome settings**, then enable welcome messages in **Feature switches**. Welcome message cleanup removes a member's welcome message when they leave the server.
