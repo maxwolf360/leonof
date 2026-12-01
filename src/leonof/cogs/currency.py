@@ -185,7 +185,7 @@ class Currency(commands.Cog):
             await self.ensure_wallet(member, db)
             if not await db.exchange(member.id, quote.source, quote.points, quote.units, quote.rate, quote.exchange_id):
                 raise ValueError("Your exchange has changed. Review a new preview before confirming.")
-            await user.refresh_progress()
+            await user.refresh_progress(announce=quote.source == "reputation")
         return f"Exchanged {quote.points:,} {quote.source} points for **{quote.currency}**."
 
     async def purchase_quote(self, member, item_id):

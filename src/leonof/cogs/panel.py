@@ -52,11 +52,13 @@ PAGES = {
     "reputation": "Reputation reactions",
     "activity": "Activity awards",
     "leveling": "Levels and roles",
-    "announcements": "Points announcements",
+    "announcements": "Reputation announcements",
     "point_tools": "Member point adjustments",
     "reaction_roles": "Reaction roles",
     "reaction_groups": "Reaction role groups",
+    "reaction_group_create": "Create reaction role group",
     "reaction_posts": "Reaction role posts",
+    "reaction_post_edit": "Edit reaction role post",
     "currency_settings": "Currency and shop",
     "currency": "Currency settings",
     "manage_shop": "Manage shop",
@@ -77,7 +79,9 @@ SETTINGS_PARENTS = {
     "point_tools": "points_settings",
     "reaction_roles": "settings",
     "reaction_groups": "reaction_roles",
+    "reaction_group_create": "reaction_groups",
     "reaction_posts": "reaction_roles",
+    "reaction_post_edit": "reaction_posts",
     "currency_settings": "settings",
     "currency": "currency_settings",
     "manage_shop": "currency_settings",
@@ -89,7 +93,7 @@ SETTINGS_PARENTS = {
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"status"}
 FEATURES = {
     "welcome": ("Welcome messages", "welcome", "Greet new members and remove their welcome messages when they leave."),
-    "reputation": ("Points", "points_settings", "Set up reputation, activity, levels, and point announcements."),
+    "reputation": ("Points", "points_settings", "Set up reputation and activity awards, levels, and announcements."),
     "reaction_roles": ("Reaction roles", "reaction_roles", "Publish posts and let members pick roles by reacting."),
     "currency": ("Currency", "currency_settings", "Configure payday and point exchanges, and manage collectible items."),
 }
@@ -174,6 +178,21 @@ def stored_collectible_media(message):
             if isinstance(child, discord.MediaGalleryComponent) and child.items:
                 return child.items[0].media
     return None
+
+
+def reaction_post_text(message):
+    if message.embeds:
+        embed = message.embeds[0]
+        return embed.title or "", embed.description or message.content, bool(embed.thumbnail.url)
+    if message.components:
+        items = list(ui.LayoutView.from_message(message).walk_children())
+        text = next((item.content for item in items if isinstance(item, ui.TextDisplay)), "")
+        heading, _, body = text.partition("\n")
+        if heading.startswith("## "):
+            return heading[3:], body, any(isinstance(item, ui.Thumbnail) for item in items)
+        if text:
+            return "", text, False
+    return "", message.content, False
 
 
 def collectible_owner(member):
@@ -306,7 +325,7 @@ class ShopFilters:
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
                  exchange=None, purchase=None, gift=None, refund_id=None, before=None, schedule_id=None,
-                 shop_filters=None, session=None):
+                 shop_filters=None, channel_id=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -326,6 +345,7 @@ class PanelView(ui.LayoutView):
         self.refund_id = refund_id
         self.before = before
         self.schedule_id = schedule_id
+        self.channel_id = channel_id
         self.shop_filters = shop_filters or ShopFilters()
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
@@ -469,7 +489,7 @@ class PanelView(ui.LayoutView):
         await PanelView(
             self.cog, interaction, self.page, index=self.index, member_id=self.member_id,
             group=self.group, exchange=exchange, purchase=purchase, gift=gift, before=self.before,
-            schedule_id=self.schedule_id, shop_filters=self.shop_filters, session=self._session,
+            schedule_id=self.schedule_id, shop_filters=self.shop_filters, channel_id=self.channel_id, session=self._session,
         ).render(interaction, None if exchange or purchase or gift else status)
 
     def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary):
@@ -630,7 +650,7 @@ class PanelView(ui.LayoutView):
             name = title(self.guild.name)
             body = body.strip()
             if not body:
-                body = f"Your personal dashboard for {name} is only visible to you."
+                body = f"Your personal dashboard for {name}, only visible to you."
                 reputation = self.extension("reputation")
                 if reputation and reputation.settings["enabled"]:
                     currency = self.extension("currency")
@@ -784,8 +804,10 @@ class PanelView(ui.LayoutView):
         reputation = self.extension("reputation")
         if reputation:
             self.container.add_item(ui.Separator())
-            self.text("### Points messages\nThese switches apply when Points is on.")
-            for key, label in (("announcements", "Announcements"), ("verbose_messages", "Verbose messages")):
+            self.text("### Reputation announcements\nThese switches apply when Points is on.")
+            for key, label in (
+                ("announcements", "Level and role announcements"), ("verbose_messages", "Reputation point updates"),
+            ):
                 state = toggle_status(reputation.settings[key])
                 self.section(f"**{label}**\n{state}", self.toggle("reputation", key, label))
 
@@ -893,7 +915,8 @@ class PanelView(ui.LayoutView):
         self.section("**Reputation**\nSet reaction channels, emoji awards, and the message age limit.", self.link("reputation"))
         self.section("**Activity**\nChoose channels, awards, and limits for messages, media, and reactions.", self.link("activity"))
         self.section("**Leveling**\nSet point thresholds and configure level roles.", self.link("leveling"))
-        self.section("**Announcements**\nChoose where Leonof posts level, role, and point updates.", self.link("announcements", "Announcements"))
+        self.section("**Reputation announcements**\nChoose where Leonof posts reputation updates and related level and role changes.",
+                     self.link("announcements"))
         self.section("**Member adjustments**\nManually set a member’s reputation balance.", self.link("point_tools", "Adjust points"))
         self.row(self.export("reputation"))
 
@@ -1743,10 +1766,11 @@ class PanelView(ui.LayoutView):
 
     async def show_announcements(self, interaction):
         settings = self.extension("reputation").settings
+        self.text("Activity point changes update levels and roles silently.")
         self.text(f"### Level and role announcements\n{channel_name(settings['announcements_channel_id'])}")
-        self.channel_setting("reputation", "announcements_channel_id", "Announcements channel")
-        self.text(f"### Verbose point messages\n{channel_name(settings['verbose_messages_channel_id'])}")
-        self.channel_setting("reputation", "verbose_messages_channel_id", "Verbose point messages channel")
+        self.channel_setting("reputation", "announcements_channel_id", "Level and role announcements channel")
+        self.text(f"### Reputation point updates\n{channel_name(settings['verbose_messages_channel_id'])}")
+        self.channel_setting("reputation", "verbose_messages_channel_id", "Reputation point updates channel")
 
     async def show_point_tools(self, interaction):
         settings = self.extension("reputation").settings
@@ -1915,65 +1939,130 @@ class PanelView(ui.LayoutView):
 
             self.select(ui.Select(placeholder="Manage a reaction role group", options=options), manage)
 
-        async def new_group(event, name, link, kind, remove):
+        self.row(self.link("reaction_group_create", "Create group"))
+
+    async def show_reaction_group_create(self, interaction):
+        await self.reaction_message_picker(self.reaction_group_form)
+
+    def reaction_group_form(self, post):
+        async def new_group(event, name, kind, remove):
             name = name.strip()
             if not name:
                 raise ValueError("Enter a group name.")
-            message = await self.message_from_link(link)
-            created = await self.groups().create(name, kind[0], remove[0] == "yes", message.id, message.channel.id)
+            try:
+                await post.channel.fetch_message(post.id)
+            except discord.NotFound:
+                raise ValueError("That message was deleted. Choose another message.") from None
+            created = await self.groups().create(name, kind[0], remove[0] == "yes", post.id, post.channel.id)
             if not created:
                 raise ValueError("A reaction role group already uses that name.")
-            return f"Created **{title(name)}** for [this post]({message.jump_url})."
+            return f"Created **{title(name)}** for [this post]({post.jump_url})."
 
-        self.row(self.form("Create group", [
+        return self.form("Create group", [
             ("Group name", text_input()),
-            ("Message link", text_input(limit=250)),
             ("Roles per member", ui.Select(options=choices({"single": "One", "multi": "Multiple"}, "multi"))),
             ("Remove role when reaction is removed", ui.Select(options=choices({"yes": "Yes", "no": "No"}, "yes"))),
-        ], new_group))
+        ], new_group)
 
     async def show_reaction_posts(self, interaction):
-        self.text("Publish a post or edit a post Leonof already sent. Use its message link when creating a group.")
+        self.text("Publish a post or edit a post Leonof already sent. Attach reaction roles under **Manage groups**.")
+        self.row(self.reaction_post_form(), self.link("reaction_post_edit", "Edit post"))
 
-        async def publish(event, channels, heading, body, source, icon):
-            target = channels[0]
-            channel = self.guild.get_channel(target.id) or await self.guild.fetch_channel(target.id)
-            post = await channel.send(view=await self.post_view(heading, body, source, icon), allowed_mentions=NO_MENTIONS)
-            return f"Published [the reaction role post]({post.jump_url})."
+    async def show_reaction_post_edit(self, interaction):
+        if not self.group:
+            await self.reaction_message_picker(self.reaction_post_form, own_posts=True)
+            return
 
-        async def edit(event, link, heading, body, source, icon):
-            post = await self.message_from_link(link)
-            if post.author.id != self.bot.user.id:
-                raise ValueError("Select a post authored by Leonof.")
-            await post.edit(
-                content=None, embed=None, attachments=[],
-                view=await self.post_view(heading, body, source, icon), allowed_mentions=NO_MENTIONS,
-            )
+        group = await self.groups().read(self.group)
+        if not group:
+            self.text("This group no longer exists.")
+            return
+        try:
+            post = await self.message_from_link(self.post_link(group))
+        except (ValueError, discord.HTTPException):
+            self.text("Leonof could not read this group’s post.")
+            return
+        if post.author.id != self.bot.user.id:
+            self.text("Only posts authored by Leonof can be edited here.")
+            return
+        self.text(f"[View post]({post.jump_url})")
+        self.row(self.reaction_post_form(post))
+
+    async def reaction_message_picker(self, form_for, *, own_posts=False):
+        async def select_channel(event, channels):
+            await self.open_page(event, self.page, channel_id=channels[0].id)
+
+        channel = self.guild.get_channel_or_thread(self.channel_id) if self.channel_id else None
+        self.select(ui.ChannelSelect(
+            placeholder="Choose a channel", channel_types=MESSAGE_CHANNELS,
+            default_values=[channel] if channel else [],
+        ), select_channel)
+        if self.channel_id is None:
+            return
+
+        try:
+            channel = channel or await self.guild.fetch_channel(self.channel_id)
+            if not isinstance(channel, discord.abc.Messageable):
+                self.text("Choose a channel with message history.")
+                return
+            before = discord.Object(id=self.before) if self.before else None
+            messages = [post async for post in channel.history(limit=26, before=before)]
+        except discord.HTTPException:
+            self.text("Leonof could not read message history in that channel.")
+            return
+
+        posts = {str(post.id): post for post in messages[:25] if not own_posts or post.author.id == self.bot.user.id}
+        options = []
+        for key, post in posts.items():
+            heading, body, _ = reaction_post_text(post)
+            preview = " ".join((heading or body).split())
+            options.append(discord.SelectOption(
+                label=preview[:100] or "Message", value=key, description=f"Posted {post.created_at:%Y-%m-%d %H:%M} UTC",
+            ))
+
+        async def select_post(event, values):
+            await form_for(posts[values[0]]).callback(event)
+
+        if options:
+            self.select(ui.Select(placeholder="Choose a message", options=options), select_post)
+        else:
+            self.text("No Leonof posts on this page." if own_posts else "No messages on this page.")
+        controls = []
+        if self.before:
+            controls.append(self.link(self.page, "Latest messages", channel_id=self.channel_id))
+        if len(messages) > 25:
+            controls.append(self.link(self.page, "Older messages", channel_id=self.channel_id, before=messages[24].id))
+        if controls:
+            self.row(*controls)
+
+    def reaction_post_form(self, post=None):
+        heading, body, icon = reaction_post_text(post) if post else ("", "", False)
+        fields = [
+            ("Title", text_input(heading[:256], limit=256)),
+            ("Body", text_input(body[:4000], limit=4000, paragraph=True)),
+            ("Show server icon", ui.Select(options=choices({"yes": "Yes", "no": "No"}, "yes" if icon else "no"))),
+        ]
+        if post is None:
+            async def publish(event, channels, heading, body, icon):
+                target = channels[0]
+                channel = self.guild.get_channel(target.id) or await self.guild.fetch_channel(target.id)
+                sent = await channel.send(view=self.post_view(heading, body, icon), allowed_mentions=NO_MENTIONS)
+                return f"Published [the reaction role post]({sent.jump_url})."
+
+            return self.form("Publish post", [("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)), *fields], publish)
+
+        async def edit(event, heading, body, icon):
+            await post.edit(content=None, embed=None, attachments=[], view=self.post_view(heading, body, icon),
+                            allowed_mentions=NO_MENTIONS)
             return f"Updated [the reaction role post]({post.jump_url})."
 
-        def post_fields():
-            return [
-                ("Title", text_input(limit=200)),
-                ("Body (or supply a source link)", text_input(limit=3600, paragraph=True, required=False)),
-                ("Source message link", text_input(limit=250, required=False)),
-                ("Show server icon", ui.Select(options=choices({"yes": "Yes", "no": "No"}, "no"))),
-            ]
-
-        self.row(
-            self.form("Publish post", [("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)), *post_fields()], publish),
-            self.form("Edit post", [("Message link", text_input(limit=250)), *post_fields()], edit),
-        )
+        return self.form("Edit post", fields, edit)
 
     def post_link(self, group):
         return f"https://discord.com/channels/{self.guild.id}/{group['channel_id']}/{group['message_id']}"
 
-    async def post_view(self, heading, body, source, icon):
+    def post_view(self, heading, body, icon):
         heading, body = heading.strip(), body.strip()
-        if source.strip():
-            if body:
-                raise ValueError("Enter a body or a source message link.")
-            message = await self.message_from_link(source)
-            body = message.content.strip()
         if not heading or not body:
             raise ValueError("Enter a title and body.")
         if len(heading) + len(body) + 4 > 4000:
@@ -2071,6 +2160,7 @@ class PanelView(ui.LayoutView):
             self.form("Set reaction role", [("Emoji", text_input()), ("Role", ui.RoleSelect())], set_reaction),
             self.form("Remove reaction role", [("Emoji", text_input())], remove_reaction),
             self.form("Remove group", [("Type REMOVE to confirm", text_input())], remove_group, style=discord.ButtonStyle.danger),
+            self.link("reaction_post_edit", "Edit group post", group=self.group),
         )
 
 

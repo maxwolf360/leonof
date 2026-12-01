@@ -202,14 +202,15 @@ class ReputationUser:
             thresholds[self.level] - self.level_points if self.level < len(thresholds) else None
         )
 
-    async def refresh_progress(self):
+    async def refresh_progress(self, *, announce=True):
         old_level = self.level
         await self.read_points()
         try:
-            await self.recalculate_roles()
+            await self.recalculate_roles(announce=announce)
         except discord.HTTPException:
             logger.exception(f"Could not update level roles for member {self.member.id} in guild {self.guild.id}")
-        await self.announce_level_change(old_level)
+        if announce:
+            await self.announce_level_change(old_level)
 
     async def announce_level_change(self, old_level):
         if self.level == old_level or not self.settings["announcements"]:
@@ -239,7 +240,7 @@ class ReputationUser:
         except discord.HTTPException:
             logger.exception(f"Could not send points notification to channel {channel_id}")
 
-    async def recalculate_roles(self):
+    async def recalculate_roles(self, *, announce=True):
         configured = self.settings["roles"]
         if not configured:
             return
@@ -247,6 +248,7 @@ class ReputationUser:
         current_roles = {str(role.id): role for role in self.member.roles}
         earned = earned_role_ids(self.settings, self.level)
         stacking = self.settings["stack"] or sum(self.level >= level for level in configured.values()) < 2
+        announce = announce and self.settings["announcements"]
 
         for role_id in earned:
             if role_id in current_roles:
@@ -255,7 +257,7 @@ class ReputationUser:
             if role is None:
                 continue
             await self.member.add_roles(role)
-            if self.settings["announcements"]:
+            if announce:
                 await self.send_notice(
                     "announcements_channel_id",
                     f"## 🏅 Role Earned\n{self.member.mention} earned {role.mention} at level {self.level}.",
@@ -266,7 +268,7 @@ class ReputationUser:
             if role_id not in configured or role_id in earned:
                 continue
             await self.member.remove_roles(role)
-            if self.settings["announcements"] and stacking:
+            if announce and stacking:
                 await self.send_notice(
                     "announcements_channel_id",
                     f"## ❌ Role Lost\n{self.member.mention} lost {role.mention} at level {self.level}.",
@@ -294,7 +296,7 @@ class ReputationUser:
 
             await self.async_init()
             if await self.db_activity_history.award(message.id, "", points, message.created_at):
-                await self.refresh_progress()
+                await self.refresh_progress(announce=False)
 
     async def award_reaction_activity(self, message: discord.Message, reaction: str):
         async with self.lock:
@@ -306,7 +308,7 @@ class ReputationUser:
 
             await self.async_init()
             if await self.db_activity_history.award(message.id, reaction, points, datetime.now(timezone.utc)):
-                await self.refresh_progress()
+                await self.refresh_progress(announce=False)
 
     async def receive_reaction(self, message: discord.Message, reaction_key: str, reacter_id: int, *, label: str):
         async with self.lock:

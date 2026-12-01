@@ -24,7 +24,7 @@ Updates commit the SQL and version together. Leonof uses PostgreSQL advisory loc
 
 After installing or updating Leonof, the bot owner can run `$globalsync` to register `/leonof` and `/payday` and remove the retired global commands. If you previously registered commands in a specific server, run `$localsync` there to remove those registrations too.
 
-Run `/leonof` in a server to open the private panel. The home screen has buttons for points, the leaderboard, point rules, the wallet, the shop, and your collection. Administrators also see **Server settings**. Open **Feature switches** there to turn features and point announcements on or off, or open a feature’s settings to configure it. Changes are saved when you submit a form or select an option. Reopen `/leonof` when a panel expires.
+Run `/leonof` in a server to open the private panel. The home screen has buttons for points, the leaderboard, point rules, the wallet, the shop, and your collection. Administrators also see **Server settings**. Open **Feature switches** there to turn features and reputation announcements on or off, or open a feature’s settings to configure it. Changes are saved when you submit a form or select an option. Reopen `/leonof` when a panel expires.
 
 Use **Server settings → Publish dashboard** to post an **Open dashboard** button in a text or announcement channel. You can add introductory text. Each member gets their own private dashboard when they click, and the posted button keeps working after Leonof restarts.
 
@@ -38,15 +38,15 @@ Reputation points come from configured emoji reactions to your messages in the s
 
 Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award when Leonof receives it. Those two awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
 
-Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Announcements**, or to adjust a member's reputation balance.
+Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Reputation announcements**, or to adjust a member's reputation balance. Activity point changes update levels and roles silently.
 
 Both balances count toward levels by default. Use **Levels and roles** to choose which points count, set thresholds or a curve, assign roles, and configure role stacking. With stacking disabled, a member keeps the role for their highest qualifying level that has one. Use **Recalculate roles** to apply changed leveling settings to existing members. The leaderboard continues to rank members by reputation points.
 
 ### Reaction roles
 
-Enable reaction roles in **Feature switches**. Under **Reaction roles → Manage posts**, publish a new post with text or a source message link, or use the link to an existing post. Under **Manage groups**, create a group for the post, choose whether members can keep one or multiple roles in that group, and decide whether removing a reaction removes its role. Open the group to add or remove emoji-to-role mappings. Each emoji can belong to one group per post. Leonof needs Manage Roles and a role above the roles it assigns, plus access to the post and permission to add or clear reactions.
+Enable reaction roles in **Feature switches**. Under **Reaction roles → Manage posts**, choose **Publish post** and enter the channel, title, and body. To update a post Leonof sent, choose **Edit post**, then pick its channel and message to open the prefilled form. You can also use **Edit group post** from an existing group. Saving an older embed converts it to Components V2 in place and keeps its reaction-role groups.
 
-New bot messages use Discord Components V2. Use **Edit post** with a link to an older Leonof reaction-role post to convert it in place and keep the same message link and role groups.
+Under **Manage groups → Create group**, pick the channel and message, then choose whether members can keep one or multiple roles in the group and whether removing a reaction removes its role. Open the group to manage emoji-to-role mappings. Each emoji can belong to one group per post. Leonof needs Manage Roles and a role above the roles it assigns, plus access to the post and permission to add or clear reactions.
 
 ### Scheduled messages
 
