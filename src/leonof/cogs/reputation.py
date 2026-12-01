@@ -224,7 +224,7 @@ class ReputationUser:
             text += f"\n\n*{self.points_for_next_level:,} points until next level.*"
         await self.send_notice("announcements_channel_id", text, thumbnail=True)
 
-    async def send_notice(self, setting, text, *, thumbnail=False):
+    async def send_notice(self, setting, text, *, thumbnail=False, details=None):
         channel_id = self.settings[setting]
         if channel_id is None:
             return
@@ -233,8 +233,12 @@ class ReputationUser:
             if channel is None:
                 channel = await self.guild.fetch_channel(channel_id)
             avatar = self.member.avatar.url if thumbnail and self.member.avatar else None
+            view = message_view(text, thumbnail=avatar)
+            if details is not None:
+                view.children[0].add_item(discord.ui.Separator(visible=False))
+                view.children[0].add_item(discord.ui.TextDisplay(details))
             await channel.send(
-                view=message_view(text, thumbnail=avatar),
+                view=view,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.HTTPException:
@@ -339,10 +343,13 @@ class ReputationUser:
         if removed:
             description = f"<@{reacter_id}> took away reputation points from {self.member.mention}."
         else:
-            description = f"<@{reacter_id}> gave reputation points to {self.member.mention}!\n"
+            description = f"<@{reacter_id}> gave reputation points to {self.member.mention}!"
         outcome = "Removed" if removed else "Reaction"
         amount = -points if removed else points
-        text = f"{description}\n**{outcome}:** {emoji}\n**Points:** {amount:,}\n**Message:** {message.jump_url}"
+        details = f"**{outcome}:** {emoji}\n**Points:** {amount:,}\n**Message:** {message.jump_url}"
         if self.points_for_next_level is not None:
-            text += f"\n\n*{self.points_for_next_level:,} points until next level.*"
-        await self.send_notice("verbose_messages_channel_id", text)
+            details += f"\n\n*{self.points_for_next_level:,} points until next level.*"
+        if removed:
+            await self.send_notice("verbose_messages_channel_id", f"{description}\n{details}")
+        else:
+            await self.send_notice("verbose_messages_channel_id", description, details=details)

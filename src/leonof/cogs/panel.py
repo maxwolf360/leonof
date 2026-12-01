@@ -1332,6 +1332,7 @@ class PanelView(ui.LayoutView):
             self.channel_setting("currency", "media_channel_id", "Media storage channel")
             if not media_channel_id:
                 self.text("Choose a media storage channel to upload collectible images.")
+            self.text("New items start as drafts. Use **Edit series** to group them, then **Publish series** to list them together.")
             self.row(self.item_form(db))
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
@@ -1394,7 +1395,8 @@ class PanelView(ui.LayoutView):
         elif shop and item.get("sold"):
             details.append("*Sold*")
         if admin:
-            details.append("**Listed**" if item["listed"] else "**Unlisted**")
+            status = "Draft" if item["draft"] else "Listed" if item["listed"] else "Unlisted"
+            details.append(f"**{status}**")
         return "\n".join(details)
 
     async def show_item(self, item, details, currency, db, wallet_balance):
@@ -1414,15 +1416,29 @@ class PanelView(ui.LayoutView):
             self.text(details)
 
         if admin:
-            async def toggle_item(event):
-                async def action():
-                    await db.set_listed(item["item_id"], not item["listed"])
-                    return "Listing updated."
+            if item["draft"]:
+                series = item["series_number"] is not None
 
-                await self.change(event, action)
+                async def publish(event):
+                    async def action():
+                        count = await db.publish_drafts(item["item_id"], item["collection_key"], item["series_number"])
+                        if not count:
+                            raise ValueError("The draft changed. Review it before publishing.")
+                        return "Series published." if series else "Item published."
 
-            action = "Unlist item" if item["listed"] else "List item"
-            self.row(self.item_form(db, item), self.item_series_form(db, item), self.button(action, toggle_item))
+                    await self.change(event, action)
+
+                listing = self.button("Publish series" if series else "Publish item", publish, style=discord.ButtonStyle.primary)
+            else:
+                async def toggle_item(event):
+                    async def action():
+                        await db.set_listed(item["item_id"], not item["listed"])
+                        return "Listing updated."
+
+                    await self.change(event, action)
+
+                listing = self.button("Unlist item" if item["listed"] else "List item", toggle_item)
+            self.row(self.item_form(db, item), self.item_series_form(db, item), listing)
         elif shop and not item["owned"]:
             async def buy(event):
                 await self.change(event, lambda: currency.purchase_quote(event.user, item["item_id"]))
@@ -1598,7 +1614,7 @@ class PanelView(ui.LayoutView):
             await db.save_item(
                 values.get("item_id"), heading, description, image, price, selected.id if selected else None,
             )
-            return "Item saved."
+            return "Item saved." if item else "Draft item saved."
 
         fields = [
             ("Title", text_input(values.get("title"))),

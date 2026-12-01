@@ -84,6 +84,8 @@ Cards in **My collection** show your display name, account username, and Discord
 
 In **Manage shop**, use **Edit series** to give a collectible a collection name, series number, and collectible number. For example, collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Changing the name updates the IDs across that collection in the server. Clear all three fields to make an item standalone.
 
+New items start as drafts. They stay out of the Shop while you edit them or assign them to a series. Use **Publish series** on a draft card to list all drafts with the same collection name and series number, or **Publish item** for a standalone draft. Cards previously unlisted stay unlisted.
+
 In **Edit series**, choose **Unique in this server** to give each collectible in the series one owner across the server. The owner can use **Gift card** in **My collection**, choose a recipient, and confirm the transfer. Gifting moves the card and its purchase receipt together.
 
 In **Currency settings → Edit Unique badge**, choose the Unicode emoji shown in unique card details and on the artwork in **Shop** and **My collection**. The default is ✨. Leave the field blank for a text-only badge.

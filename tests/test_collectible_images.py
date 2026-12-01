@@ -103,6 +103,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         cog = SimpleNamespace(bot=bot)
         item = {
             "item_id": 1, "title": "Trading card", "description": "Description", "price": 10, "listed": True,
+            "draft": False,
             "collection_name": "Best Players", "series_number": 1, "collectible_number": 2,
             "owned": True, "purchased_role_id": 42, "role_pending": False, "unique_series": True,
         }

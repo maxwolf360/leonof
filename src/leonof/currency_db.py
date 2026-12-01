@@ -194,9 +194,25 @@ class DbCurrency:
 
     async def set_listed(self, item_id, listed):
         await self.db.execute(
-            "UPDATE shop_items SET listed = %s WHERE guild_id = %s AND item_id = %s",
+            "UPDATE shop_items SET listed = %s WHERE guild_id = %s AND item_id = %s AND NOT draft",
             (listed, self.guild_id, item_id),
         )
+
+    async def publish_drafts(self, item_id, collection_key, series_number):
+        cur = await self.db.execute(
+            """UPDATE shop_items AS item SET listed = true, draft = false
+               FROM shop_items AS selected
+               WHERE selected.guild_id = %s AND selected.item_id = %s AND selected.draft
+                 AND lower(replace(selected.collection_name, ' ', '')) IS NOT DISTINCT FROM %s::text
+                 AND selected.series_number IS NOT DISTINCT FROM %s::int
+                 AND item.guild_id = selected.guild_id AND item.draft
+                 AND (item.item_id = selected.item_id OR (
+                     lower(replace(item.collection_name, ' ', '')) = lower(replace(selected.collection_name, ' ', ''))
+                     AND item.series_number = selected.series_number
+                 ))""",
+            (self.guild_id, item_id, collection_key, series_number),
+        )
+        return cur.rowcount
 
     async def purchase(self, member_id, item_id, price, role_id, balance, title):
         async with self.db.cursor(row_factory=dict_row) as cur:
