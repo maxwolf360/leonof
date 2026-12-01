@@ -16,6 +16,16 @@ def collectible_id(item):
     return None
 
 
+def rounded_mask(size, radius, *, opacity=255):
+    width, height = size
+    # Draw at 3× resolution so the curved edges have smooth alpha transitions.
+    mask = Image.new("L", (width * 3, height * 3))
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, mask.width - 1, mask.height - 1), radius=radius * 3, fill=opacity,
+    )
+    return mask.resize(size, Image.Resampling.LANCZOS)
+
+
 def draw_badge(overlay, labels, font_size, *, top=False):
     margin = round(min(overlay.size) * 0.035)
     font_data = INTER_FONT.read_bytes()
@@ -37,16 +47,14 @@ def draw_badge(overlay, labels, font_size, *, top=False):
 
     x = overlay.width - margin - width
     y = margin if top else overlay.height - margin - height
-    draw = ImageDraw.Draw(overlay)
-    draw.rounded_rectangle(
-        (x, y, x + width - 1, y + height - 1),
-        radius=round(height * 0.3),
-        fill=(12, 16, 24, 175),
-    )
-    line_y = y + pad_y
+    badge = Image.new("RGBA", (width, height), (12, 16, 24))
+    badge.putalpha(rounded_mask(badge.size, round(height * 0.3), opacity=175))
+    draw = ImageDraw.Draw(badge)
+    line_y = pad_y
     for label, font, (_, upper, right, bottom) in rows:
-        draw.text((x + width - pad_x - right, line_y - upper), label, font=font, fill="white")
+        draw.text((width - pad_x - right, line_y - upper), label, font=font, fill="white")
         line_y += bottom - upper + gap
+    overlay.alpha_composite(badge, (x, y))
     return font_size
 
 
@@ -78,20 +86,15 @@ def render_collectible_card(artwork, label=None, owner=None):
 
     if label or owner:
         overlay = Image.new("RGBA", card.size)
-        owner_size = max(1, round(edge * 0.045))
+        owner_size = max(1, round(edge * 0.0225))
         if label:
             label_size = draw_badge(overlay, (label,), max(1, round(edge * 0.065)))
-            owner_size = min(owner_size, max(1, int(label_size * 0.8)))
+            owner_size = min(owner_size, max(1, int(label_size * 0.4)))
         if owner:
             draw_badge(overlay, owner, owner_size, top=True)
         card = Image.alpha_composite(card, overlay)
 
-    # Draw the corner mask at 3× resolution for smooth edges.
-    mask = Image.new("L", (width * 3, height * 3))
-    ImageDraw.Draw(mask).rounded_rectangle(
-        (0, 0, mask.width - 1, mask.height - 1), radius=radius * 3, fill=255,
-    )
-    card.putalpha(mask.resize(card.size, Image.Resampling.LANCZOS))
+    card.putalpha(rounded_mask(card.size, radius))
 
     blur = max(1, round(edge * 0.02))
     padding = 4 * blur

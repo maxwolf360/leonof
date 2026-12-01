@@ -87,7 +87,7 @@ FEATURES = {
     "currency": ("Currency", "currency_settings", "Configure payday and point exchanges, and manage collectible items."),
 }
 TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
-ACTIVITY_CHANNELS = [
+MESSAGE_CHANNELS = [
     *TEXT_CHANNELS,
     discord.ChannelType.public_thread,
     discord.ChannelType.private_thread,
@@ -1031,10 +1031,11 @@ class PanelView(ui.LayoutView):
             forward.disabled = self.index == final
             self.row(back, forward)
 
-    def collectible_details(self, item, settings):
+    def collectible_details(self, item, settings, *, compact=False):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
-        details = [f"### {title(item['title'])}"]
+        heading = title(item["title"])
+        details = [f"**{heading}**" if compact else f"### {heading}"]
         label = collectible_id(item)
         if label:
             details.append(f"-# {label}")
@@ -1087,7 +1088,18 @@ class PanelView(ui.LayoutView):
             controls = []
             if own_collection:
                 async def share(event):
-                    await self.share_collectible(event, db, item["item_id"])
+                    if not await self.interaction_check(event):
+                        return
+
+                    async def submit(submission, channels):
+                        await self.share_collectible(submission, db, item["item_id"], channels[0].id)
+
+                    current = event.channel
+                    defaults = [discord.Object(id=current.id)] if current and current.type in MESSAGE_CHANNELS else []
+                    picker = ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)
+                    await event.response.send_modal(PanelForm(
+                        "Share collectible", [("Share to channel", picker)], submit, self.interaction_check,
+                    ))
 
                 controls.append(self.button("Share to channel", share))
             if item["role_pending"]:
@@ -1103,22 +1115,36 @@ class PanelView(ui.LayoutView):
             if controls:
                 self.row(*controls)
 
-    async def share_collectible(self, event, db, item_id):
+    async def collectible_share_channel(self, member, channel_id):
+        try:
+            channel = self.guild.get_channel_or_thread(channel_id) or await self.guild.fetch_channel(channel_id)
+        except (discord.Forbidden, discord.NotFound, discord.InvalidData):
+            raise ValueError("Choose an accessible channel in this server.") from None
+        if not isinstance(channel, discord.abc.Messageable) or channel.type not in MESSAGE_CHANNELS:
+            raise ValueError("Choose a channel that supports messages.")
+
+        in_thread = isinstance(channel, discord.Thread)
+        permission = "send_messages_in_threads" if in_thread else "send_messages"
+        member_permissions = channel.permissions_for(member)
+        if (not member_permissions.view_channel or not getattr(member_permissions, permission)
+                or (in_thread and channel.locked and not member_permissions.manage_threads)):
+            raise ValueError("You can share cards in channels where you can post.")
+        if in_thread and channel.type == discord.ChannelType.private_thread and not member_permissions.manage_threads:
+            try:
+                await channel.fetch_member(member.id)
+            except (discord.Forbidden, discord.NotFound):
+                raise ValueError("You can share cards in private threads you’ve joined.") from None
+        bot_permissions = channel.permissions_for(self.guild.me)
+        if not (bot_permissions.view_channel and getattr(bot_permissions, permission) and bot_permissions.attach_files):
+            raise ValueError("Leonof needs permission to send messages and attach files in the selected channel.")
+        return channel
+
+    async def share_collectible(self, event, db, item_id, channel_id):
         if self.page != "collection" or not await self.interaction_check(event):
             return
         await event.response.defer(ephemeral=True, thinking=True)
         try:
-            channel = event.channel
-            if not isinstance(channel, discord.abc.Messageable):
-                raise ValueError("Open your collection in the channel where you want to share the card.")
-            in_thread = isinstance(channel, discord.Thread)
-            send_permission = "send_messages_in_threads" if in_thread else "send_messages"
-            if (not getattr(event.permissions, send_permission)
-                    or (in_thread and channel.locked and not event.permissions.manage_threads)):
-                raise ValueError("You can share cards in channels where you can post.")
-            if not getattr(event.app_permissions, send_permission) or not event.app_permissions.attach_files:
-                raise ValueError("Leonof needs permission to send messages and attach files in this channel.")
-
+            channel = await self.collectible_share_channel(event.user, channel_id)
             items = await db.items(event.user.id, owned_only=True, item_id=item_id)
             if not items:
                 raise ValueError("This collectible is no longer in your collection.")
@@ -1128,8 +1154,8 @@ class PanelView(ui.LayoutView):
             )
             if not isinstance(image, discord.File):
                 raise ValueError("Leonof could not prepare a personalized image for this collectible.")
-            details = self.collectible_details(item, {})
-            text = f"{event.user.mention} shared an item from their collection.\n\n{details}"
+            details = self.collectible_details(item, {}, compact=True)
+            text = f"{event.user.mention} shared an item from their collection.\n{details}"
             post = await channel.send(view=message_view(text, image=image), file=image,
                                       allowed_mentions=NO_MENTIONS, nonce=event.id)
             status = f"Shared **{title(item['title'])}**.\n{post.jump_url}"
@@ -1444,7 +1470,7 @@ class PanelView(ui.LayoutView):
             ("activity_reaction_cap", "Reaction points cap per message", 0),
         ]
         self.text("### Awards and limits\n" + "\n".join(f"**{label}:** {settings[key]}" for key, label, _ in fields))
-        self.channel_list("activity_channels", ACTIVITY_CHANNELS)
+        self.channel_list("activity_channels", MESSAGE_CHANNELS)
 
         async def awards(event, *values):
             changes = {
