@@ -1305,7 +1305,9 @@ class PanelView(ui.LayoutView):
             filename = collectible_image_filename(urlsplit(media.url).path, media.content_type, stem=stem)
             # discord.py does not bind a connection state to media parsed from message components.
             image = await self.bot.http.get_from_cdn(media.url)
-            card = await asyncio.to_thread(render_collectible_card, image, collectible_id(item), owner)
+            card = await asyncio.to_thread(
+                render_collectible_card, image, collectible_id(item), owner, unique=item.get("unique_series", False),
+            )
             if card is not None:
                 image = card
                 filename = f"{stem}.{CARD_FORMAT.lower()}"

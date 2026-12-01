@@ -27,8 +27,9 @@ def rounded_mask(size, radius, *, opacity=255):
     return mask.resize(size, Image.Resampling.LANCZOS)
 
 
-def draw_badge(overlay, labels, font_size, *, top=False):
+def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, area_width=None):
     margin = round(min(overlay.size) * 0.035)
+    area_width = overlay.width if area_width is None else area_width
     font_data = INTER_FONT.read_bytes()
     while True:
         rows = []
@@ -42,11 +43,11 @@ def draw_badge(overlay, labels, font_size, *, top=False):
         gap = round(font_size * 0.2)
         width = max(right - left for _, _, (left, _, right, _) in rows) + 2 * pad_x
         height = sum(bottom - upper for _, _, (_, upper, _, bottom) in rows) + gap * (len(rows) - 1) + 2 * pad_y
-        if (width + 2 * margin <= overlay.width and height + 2 * margin <= overlay.height) or font_size == 1:
+        if (width + 2 * margin <= area_width and height + 2 * margin <= overlay.height) or font_size == 1:
             break
         font_size -= 1
 
-    x = overlay.width - margin - width
+    x = margin if left_aligned else overlay.width - margin - width
     y = margin if top else overlay.height - margin - height
     badge = Image.new("RGBA", (width, height), (12, 16, 24))
     badge.putalpha(rounded_mask(badge.size, round(height * 0.3), opacity=175))
@@ -59,7 +60,7 @@ def draw_badge(overlay, labels, font_size, *, top=False):
     return font_size
 
 
-def render_collectible_card(artwork, label=None, owner=None):
+def render_collectible_card(artwork, label=None, owner=None, *, unique=False):
     try:
         with Image.open(BytesIO(artwork)) as source:
             if (not owner and getattr(source, "is_animated", False)) or source.width * source.height > MAX_ARTWORK_PIXELS:
@@ -92,7 +93,10 @@ def render_collectible_card(artwork, label=None, owner=None):
             label_size = draw_badge(overlay, (label,), max(1, round(edge * 0.065)))
             owner_size = min(owner_size, max(1, int(label_size * 0.53)))
         if owner:
-            draw_badge(overlay, owner, owner_size, top=True)
+            owner_width = width * 3 // 4 if unique else None
+            owner_size = draw_badge(overlay, owner, owner_size, top=True, area_width=owner_width)
+            if unique:
+                draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True)
         card = Image.alpha_composite(card, overlay)
 
     card.putalpha(rounded_mask(card.size, radius))
