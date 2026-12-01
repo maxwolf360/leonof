@@ -103,11 +103,13 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         cog = SimpleNamespace(bot=bot)
         item = {
             "item_id": 1, "title": "Trading card", "description": "Description", "price": 10, "listed": True,
-            "owned": True, "purchased_role_id": None, "role_pending": False, "unique_series": True,
+            "collection_name": "Best Players", "series_number": 1, "collectible_number": 2,
+            "owned": True, "purchased_role_id": 42, "role_pending": False, "unique_series": True,
         }
         db = SimpleNamespace(items=AsyncMock(return_value=[item]))
         badge = ("@Card Collector", "collector.11", "ID 123456789012345678")
         extension = "webp" if features.check("webp") else "png"
+        card_details = "### Trading card\n-# BestPlayers-01-02\n**💎 Unique**\nDescription\n**Included role:** <@&42>"
 
         async def artwork(item, owner, *, budget):
             return discord.File(io.BytesIO(b"artwork"), filename=f"collectible-1.{extension}")
@@ -120,6 +122,12 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
                              if isinstance(child, discord.ui.Button) and child.label == "Share to channel"]
             self.assertEqual(len(share_buttons), int(page == "collection"))
             self.assertEqual(view.load_collectible_image.await_args.args[1], badge if page == "collection" else None)
+            section = view.to_components()[0]["components"][0]
+            details = section["components"][0]["content"]
+            if page == "collection":
+                self.assertEqual(details, card_details)
+            elif page == "shop":
+                self.assertTrue(details.startswith(f"{card_details}\n"))
             for image in view.image_files:
                 image.close()
 
@@ -137,10 +145,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         with handle_message_parameters(**destination.send.await_args.kwargs) as request:
             payload = json.loads(request.multipart[0]["value"])
             text, gallery = payload["components"][0]["components"]
-            self.assertTrue(text["content"].startswith(
-                f"{owner.mention} shared an item from their collection.\n\n**Trading card**\n",
-            ))
-            self.assertIn("**💎 Unique**", text["content"])
+            self.assertEqual(text["content"], f"{owner.mention} shared an item from their collection.\n\n{card_details}")
             self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://collectible-1.{extension}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
 

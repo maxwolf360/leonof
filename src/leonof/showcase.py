@@ -13,7 +13,7 @@ from leonof.util import logger
 
 DEFAULT_SETTINGS = {
     "enabled": False, "source_channels": [], "destination_id": None, "emoji_id": None,
-    "minimum_votes": 3, "award": 0, "round_days": 1, "close_time": time(0), "time_zone": "UTC",
+    "minimum_votes": 3, "award": 0, "round_days": 7, "round_weekday": 0, "close_time": time(0), "time_zone": "UTC",
     "starts_at": None, "ends_at": None,
 }
 
@@ -39,10 +39,22 @@ def is_entry(message):
 
 def round_bounds(settings, now, previous_end=None):
     zone = ZoneInfo(settings["time_zone"])
-    local_date = (previous_end or now).astimezone(zone).date()
+    boundary = previous_end or now
+    local_date = boundary.astimezone(zone).date()
     days = timedelta(days=settings["round_days"])
+    weekday = settings["round_weekday"]
+    if weekday is not None and days.days % 7 == 0:
+        date = local_date + timedelta(days=(weekday - local_date.weekday()) % 7)
+        start = datetime.combine(date, settings["close_time"], tzinfo=zone)
+        if start.astimezone(UTC) < boundary:
+            start += timedelta(days=7)
+        end = start + days
+        while end.astimezone(UTC) <= now:
+            start, end = end, end + days
+        return start.astimezone(UTC), end.astimezone(UTC)
+
     close = datetime.combine(local_date, settings["close_time"], tzinfo=zone)
-    start = previous_end or now
+    start = boundary
     if previous_end is None:
         if close.astimezone(UTC) <= now:
             close += timedelta(days=1)
@@ -82,19 +94,25 @@ class Showcase:
         old = await self.settings(guild.id)
         new = old | changes
         if new["enabled"]:
-            if not (new["source_channels"] and new["destination_id"] and new["emoji_id"]):
-                raise ValueError("Choose source channels, a showcase channel, and a voting emoji first.")
-            emoji = guild.get_emoji(new["emoji_id"])
-            if emoji is None or not emoji.is_usable():
-                raise ValueError("Choose a custom emoji from this server that Leonof can use.")
+            if new["emoji_id"]:
+                emoji = guild.get_emoji(new["emoji_id"])
+                if emoji is None or not emoji.is_usable():
+                    raise ValueError("Choose a custom emoji from this server that Leonof can use.")
             for channel_id in new["source_channels"]:
                 showcase_channel(guild, channel_id, source=True)
-            showcase_channel(guild, new["destination_id"], source=False)
-            restart = not old["enabled"] or new["emoji_id"] != old["emoji_id"]
-            reschedule = any(new[key] != old[key] for key in ("round_days", "close_time", "time_zone"))
-            if restart or reschedule:
-                start, end = round_bounds(new, discord.utils.utcnow())
-                changes |= {"starts_at": start if restart else old["starts_at"], "ends_at": end}
+            if new["destination_id"]:
+                showcase_channel(guild, new["destination_id"], source=False)
+
+        if new["enabled"] and new["source_channels"] and new["destination_id"] and new["emoji_id"]:
+            now = discord.utils.utcnow()
+            schedule_changed = any(new[key] != old[key] for key in ("round_days", "round_weekday", "close_time", "time_zone"))
+            reset = new["emoji_id"] != old["emoji_id"] and old["starts_at"] is not None and old["starts_at"] <= now
+            if (old["starts_at"] is None or (schedule_changed and old["starts_at"] > now)
+                    or (reset and old["ends_at"] <= now)):
+                start, end = round_bounds(new, now)
+                changes |= {"starts_at": start, "ends_at": end}
+            elif reset:
+                changes |= {"starts_at": now}
         else:
             changes |= {"starts_at": None, "ends_at": None}
 
@@ -109,8 +127,12 @@ class Showcase:
         if message.guild is None or not is_entry(message):
             return
         settings = await self.settings(message.guild.id)
-        if (not settings["enabled"] or message.channel.id not in settings["source_channels"]
-                or message.created_at < settings["starts_at"]):
+        start, end = settings["starts_at"], settings["ends_at"]
+        if not settings["enabled"] or start is None or message.channel.id not in settings["source_channels"]:
+            return
+        if message.created_at >= end:
+            start, _ = round_bounds(settings, message.created_at, end)
+        if message.created_at < start:
             return
         emoji = message.guild.get_emoji(settings["emoji_id"])
         if emoji and not any(getattr(reaction.emoji, "id", None) == emoji.id and reaction.me
@@ -121,7 +143,7 @@ class Showcase:
         if payload.guild_id is None or not payload.data.get("embeds"):
             return
         settings = await self.settings(payload.guild_id)
-        if settings["enabled"] and payload.channel_id in settings["source_channels"]:
+        if settings["enabled"] and settings["starts_at"] is not None and payload.channel_id in settings["source_channels"]:
             channel = self.bot.get_channel(payload.channel_id)
             if channel is not None:
                 try:
@@ -153,7 +175,7 @@ class Showcase:
             async with self.guild_locks[guild_id]:
                 try:
                     settings = await self.settings(guild_id)
-                    if settings["enabled"] and settings["ends_at"] <= discord.utils.utcnow():
+                    if settings["enabled"] and settings["ends_at"] is not None and settings["ends_at"] <= discord.utils.utcnow():
                         await self.close_round(guild, settings)
                 except Exception:
                     logger.exception(f"Could not close the showcase round in guild {guild_id}")

@@ -4,6 +4,7 @@ import io
 import json
 import re
 
+from calendar import day_name
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -730,8 +731,9 @@ class PanelView(ui.LayoutView):
             await self.change(event, action)
 
         enabled = showcase["enabled"]
+        state = "On · Setup required" if enabled and showcase["starts_at"] is None else toggle_status(enabled)
         self.section(
-            f"**Showcase**\n{toggle_status(enabled)}",
+            f"**Showcase**\n{state}",
             self.button("Disable showcase" if enabled else "Enable showcase", toggle_showcase,
                         style=discord.ButtonStyle.secondary if enabled else discord.ButtonStyle.success),
         )
@@ -751,6 +753,10 @@ class PanelView(ui.LayoutView):
         destination_id = settings["destination_id"]
         destination = self.guild.get_channel(destination_id) if destination_id else None
         sources = ", ".join(f"<#{channel_id}>" for channel_id in source_ids) or "None selected"
+        days, weekday = settings["round_days"], settings["round_weekday"]
+        schedule = "Daily" if days == 1 else "Weekly" if days == 7 else f"Every {days} days"
+        if weekday is not None and days % 7 == 0:
+            schedule += f" on {day_name[weekday]}"
         self.text(
             f"**Status:** {toggle_status(settings['enabled'])}\n"
             f"**Source channels:** {sources}\n"
@@ -758,15 +764,22 @@ class PanelView(ui.LayoutView):
             f"**Voting emoji:** {emoji or settings['emoji_id'] or 'None selected'}\n"
             f"**Minimum votes:** {settings['minimum_votes']:,}\n"
             f"**Winner’s reputation points:** {settings['award']:,}\n"
-            f"**Round schedule:** Every {settings['round_days']} day(s) at {settings['close_time']:%H:%M} "
+            f"**Round schedule:** {schedule} at {settings['close_time']:%H:%M} "
             f"{title(settings['time_zone'])}"
         )
-        if settings["ends_at"]:
-            self.text(f"**Current round closes:** {discord.utils.format_dt(settings['ends_at'], 'F')}")
+        if settings["starts_at"] is not None:
+            current = settings["starts_at"] <= discord.utils.utcnow()
+            self.text(
+                f"**{'Current round opened' if current else 'Next round opens'}:** "
+                f"{discord.utils.format_dt(settings['starts_at'], 'F')}\n"
+                f"**{'Current' if current else 'Next'} round closes:** {discord.utils.format_dt(settings['ends_at'], 'F')}"
+            )
+        elif settings["enabled"]:
+            self.text("Choose source channels, a showcase channel, and a voting emoji to schedule the first round.")
         if settings["emoji_id"]:
             self.text("-# Changing the voting emoji voids the current round. Only newer posts can enter with the new emoji.")
         if not settings["enabled"]:
-            self.text("Configure the channels and emoji, then enable Showcase in Feature switches.")
+            self.text("Set the channels and emoji and turn on Showcase in Feature switches to schedule the first round.")
 
         async def update_channels(event, sources, destinations):
             await showcase.save(self.guild, {
@@ -792,7 +805,7 @@ class PanelView(ui.LayoutView):
             })
             return "Showcase voting settings saved."
 
-        async def update_schedule(event, days, closing, time_zone):
+        async def update_schedule(event, days, closing, time_zone, weekdays):
             try:
                 close_time = datetime.strptime(closing.strip(), "%H:%M").time()
             except ValueError:
@@ -803,9 +816,10 @@ class PanelView(ui.LayoutView):
                 raise ValueError("Use a time zone like America/New_York, Europe/London, or UTC.") from None
             await showcase.save(self.guild, {
                 "round_days": integer(days, "Days between rounds", minimum=1, maximum=3650),
+                "round_weekday": None if weekdays[0] == "none" else int(weekdays[0]),
                 "close_time": close_time, "time_zone": zone.key,
             })
-            return "Showcase schedule saved."
+            return "Showcase schedule saved. Changes apply starting with the next round."
 
         channel_form = self.form("Edit channels", [
             ("Source channels", ui.ChannelSelect(channel_types=TEXT_CHANNELS, max_values=25, default_values=[
@@ -820,10 +834,14 @@ class PanelView(ui.LayoutView):
         ]
         if settings["emoji_id"]:
             voting_fields.append(("Type RESET to change the emoji", text_input(limit=5, required=False)))
+        weekdays = {"none": "No fixed weekday"} | {str(index): day for index, day in enumerate(day_name)}
         schedule_form = self.form("Edit schedule", [
             ("Days between rounds (1 = daily, 7 = weekly)", text_input(settings["round_days"], limit=4)),
-            ("Closing time (HH:MM)", text_input(f"{settings['close_time']:%H:%M}", limit=5)),
+            ("Round changeover time (HH:MM)", text_input(f"{settings['close_time']:%H:%M}", limit=5)),
             ("Time zone", text_input(settings["time_zone"])),
+            ("Round day (7, 14, 21 days, etc.)", ui.Select(
+                options=choices(weekdays, "none" if weekday is None else str(weekday)),
+            )),
         ], update_schedule)
         self.row(channel_form, self.form("Edit voting", voting_fields, update_voting), schedule_form)
 
@@ -1230,11 +1248,11 @@ class PanelView(ui.LayoutView):
         settings = currency.settings if currency else {}
         return settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
 
-    def collectible_details(self, item, settings, *, compact=False):
+    def collectible_details(self, item, settings):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         heading = title(item["title"])
-        details = [f"**{heading}**" if compact else f"### {heading}"]
+        details = [f"### {heading}"]
         label = collectible_id(item)
         if label:
             details.append(f"-# {label}")
@@ -1363,7 +1381,7 @@ class PanelView(ui.LayoutView):
             )
             if not isinstance(image, discord.File):
                 raise ValueError("Leonof could not prepare a personalized image for this collectible.")
-            details = self.collectible_details(item, {}, compact=True)
+            details = self.collectible_details(item, {})
             text = f"{event.user.mention} shared an item from their collection.\n\n{details}"
             post = await channel.send(view=message_view(text, image=image), file=image,
                                       allowed_mentions=NO_MENTIONS, nonce=event.id)

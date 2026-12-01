@@ -54,7 +54,7 @@ Use **Roles to ping** to choose which roles receive a notification. Each role mu
 
 ### Showcase
 
-Open **Server settings → Showcase** to pick the source channels, showcase channel, and a custom emoji from the server. Set the minimum votes and the winner’s reputation award, then enable Showcase in **Feature switches**. The default round closes daily at midnight UTC and requires three votes. Set **Days between rounds** to `7` for weekly rounds.
+Enable Showcase in **Server settings → Feature switches** and pick the source channels, showcase channel, and a custom voting emoji in **Server settings → Showcase**. New showcases open and close weekly on Mondays at 00:00 UTC and require three votes. Under **Edit schedule**, set the number of days between rounds, the changeover time and time zone, and the weekday for schedules that repeat in whole weeks. Schedule edits apply to the next round. You can also set the minimum votes and the winner’s reputation award.
 
 Leonof adds the voting emoji to image and video posts in the source channels. When it closes a round, it tallies the reactions present on posts made during that round. Each member can vote once per post. Votes from the author and bots are excluded. The highest qualifying tally wins, with the earlier post winning ties. Leonof publishes the media and a link to the original, then awards the configured reputation points. To make voting itself award points, configure the same emoji under **Reputation reactions**.
 
