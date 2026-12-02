@@ -48,7 +48,7 @@ class Welcome(commands.Cog):
                     logger.warning(f"Welcome message exceeded the length limit in guild {guild_id}. Using the default.")
                     text = welcome_text(None, member)
                 message = await channel.send(
-                    view=message_view(text),
+                    view=message_view(text, thumbnail=member.display_avatar.url),
                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]),
                 )
                 if settings["prune"] == 1:

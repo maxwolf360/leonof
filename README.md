@@ -30,7 +30,7 @@ Use **Server settings → Publish dashboard** to post an **Open dashboard** butt
 
 ### Welcome
 
-Choose a channel in **Welcome settings**, then enable welcome messages in **Feature switches**. Use **Edit welcome message** to customize the text with Markdown. `{member}` mentions the new member and `{server}` inserts the server name. Clear the message field to restore the default. Welcome message cleanup removes a member's welcome message when they leave the server.
+Choose a channel in **Welcome settings**, then enable welcome messages in **Feature switches**. Use **Edit welcome message** to customize the text with Markdown. `{member}` mentions the new member and `{server}` inserts the server name. Use `<#CHANNEL_ID>` to mention a channel. Clear the message field to restore the default. Welcome message cleanup removes a member's welcome message when they leave the server.
 
 ### Points and levels
 
