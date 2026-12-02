@@ -13,6 +13,8 @@ from psycopg import Error
 from psycopg.errors import UniqueViolation
 
 from leonof.cogs.reputation import earned_role_ids, level_points
+from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image
+from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, POINT_COLUMNS
 from leonof.db import DbReputationPoints
 from leonof.messages import message_view
@@ -112,6 +114,43 @@ class Currency(commands.Cog):
         await LeonofGuildMember(self.bot.db, member, member.guild).async_init()
         await db.create_wallet(member.id)
 
+    async def announce_activity(self, member, amount, *, purchase=None):
+        guild = member.guild
+        settings = self.settings(guild.id)
+        field = "payday_announcements_channel_id" if purchase is None else "shop_announcements_channel_id"
+        channel_id = settings.get(field)
+        if channel_id is None:
+            return
+
+        try:
+            channel = guild.get_channel(channel_id) or await guild.fetch_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel):
+                raise ValueError("Choose a text or announcement channel.")
+            value = amount_label(amount, settings)
+            thumbnail = None
+            if purchase is None:
+                text = f"{member.mention} collected their payday of {value}!"
+            else:
+                items = await self.db(guild.id).items(member.id, owned_only=True, item_id=purchase.item_id)
+                item = items[0] if items else {}
+                label = discord.utils.escape_markdown(collectible_id(item) or purchase.title)
+                text = f"{member.mention} just bought {label} for {value}!"
+                if item and guild.me and channel.permissions_for(guild.me).attach_files:
+                    try:
+                        image = await load_collectible_image(
+                            self.bot, guild, item, collectible_owner(member), unique=item["unique_series"],
+                            unique_emoji=settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI),
+                            budget=min(guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
+                        )
+                        if isinstance(image, discord.File):
+                            thumbnail = image
+                    except Exception:
+                        logger.exception(f"Could not render purchase artwork for item {purchase.item_id} in guild {guild.id}")
+            await channel.send(view=message_view(text, thumbnail=thumbnail), file=thumbnail,
+                               allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            logger.exception(f"Could not post a currency announcement to channel {channel_id} in guild {guild.id}")
+
     async def adjust_balance(self, guild, member_id, amount, adjustment_id):
         settings = self.settings(guild.id)
         if not settings.get("enabled"):
@@ -153,6 +192,7 @@ class Currency(commands.Cog):
         starts_at, ends_at = payday_window(hour, zone, discord.utils.utcnow())
         amount = await db.payday(member.id, hour, zone, starts_at, ends_at)
         if amount is not None:
+            await self.announce_activity(member, amount)
             return f"💰 Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
         wallet = await db.wallet(member.id)
         settings = self.settings(member.guild.id)
@@ -250,6 +290,7 @@ class Currency(commands.Cog):
             bought = False
         if not bought:
             raise ValueError("Your wallet or the listing changed. Review a new purchase preview before confirming.")
+        await self.announce_activity(member, quote.price, purchase=quote)
         title = discord.utils.escape_markdown(quote.title)
         if quote.role_id is not None and not await self.deliver_role(member, quote.item_id):
             return f"Added **{title}** to your collection. You can retry the role grant from your collection."

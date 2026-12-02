@@ -68,6 +68,8 @@ Each server has its own currency settings, member wallets, shop listings, and co
 
 Use **Edit payday** in Currency settings to set the allowance, reset hour (0–23), and time zone, such as `America/New_York`. The default reset is midnight UTC. Members can claim from **My wallet** or use `/payday` once per reset window. Set the allowance to zero to disable claims.
 
+In **Currency settings**, choose a **Payday announcements** channel for successful claims and a **Shop announcements** channel for completed purchases. Clear either channel to turn off those posts. Shop announcements show the buyer’s personalized card as a thumbnail when Leonof can load the artwork and attach files in that channel.
+
 **My wallet** shows the balance, transaction history, and how many points are available to exchange. Use **Gift currency** to choose another member of the server, enter a whole amount, and confirm after reviewing your balance before and after the gift. The gift appears in both members’ transaction histories.
 
 Admins can use **Server settings → Currency and shop → Adjust currency** to add or remove currency from a member’s wallet when currency is enabled. Each change appears in the member’s transaction history.

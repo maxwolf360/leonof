@@ -1,8 +1,10 @@
+import re
+
 import discord
 from discord import ui
 
 
-def message_view(text: str, *, thumbnail: str | None = None, filename: str | None = None,
+def message_view(text: str, *, thumbnail: str | discord.File | None = None, filename: str | None = None,
                  image: discord.File | None = None) -> ui.LayoutView:
     body = ui.TextDisplay(text)
     if thumbnail:
@@ -16,3 +18,20 @@ def message_view(text: str, *, thumbnail: str | None = None, filename: str | Non
     view.add_item(container)
     view.stop()
     return view
+
+
+async def message_from_link(guild, link):
+    match = re.fullmatch(
+        r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?",
+        link.strip(),
+    )
+    if not match or int(match[1]) != guild.id:
+        raise ValueError("Enter a Discord message link from this server.")
+    try:
+        channel_id = int(match[2])
+        channel = guild.get_channel_or_thread(channel_id) or await guild.fetch_channel(channel_id)
+        if isinstance(channel, discord.abc.Messageable):
+            return await channel.fetch_message(int(match[3]))
+    except discord.NotFound:
+        pass
+    raise ValueError("That message could not be found in this server.")

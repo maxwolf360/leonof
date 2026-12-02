@@ -9,8 +9,6 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
-from mimetypes import guess_extension, guess_type
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -26,12 +24,13 @@ from leonof.cogs.currency import CurrencyGift, Exchange, Gift, Purchase, amount_
 from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
 from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
-from leonof.collectibles import (
-    CARD_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_card, supports_badge_emoji,
+from leonof.collectible_media import (
+    COLLECTIBLE_UPLOAD_BUDGET, collectible_image_filename, collectible_owner, load_collectible_image, stored_collectible_media,
 )
+from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, supports_badge_emoji
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
-from leonof.messages import message_view
+from leonof.messages import message_from_link, message_view
 from leonof.scheduled_messages import (
     FREQUENCIES, ScheduledMessages, delivery_channel, next_send, parse_schedule_time, scheduled_post_text,
 )
@@ -116,8 +115,6 @@ COLLECTIBLES_PER_PAGE = 3
 # Reserve space for headings, status messages, and navigation within Discord's 4,000-character limit.
 COLLECTIBLE_PAGE_TEXT_BUDGET = 3600
 COLLECTIBLE_ARTWORK_NOTICE = "\nArtwork unavailable. Use **Edit item** to upload an image."
-# Leave room for components and multipart overhead within Discord's 25 MiB message limit.
-COLLECTIBLE_UPLOAD_BUDGET = 24 * 1024 * 1024
 CURVES = {
     "arcane": lambda level: 100 * level + 75,
     "disgaea": lambda level: 100 + 0.04 * level**3 + 0.8 * level**2 + 2 * level + 0.5,
@@ -163,31 +160,11 @@ def avatar_thumbnail(member):
     return ui.Thumbnail(member.display_avatar.url, description=f"{member.display_name}’s avatar")
 
 
-def collectible_image_filename(filename, content_type, *, stem="collectible-image"):
-    content_type = (content_type or "").partition(";")[0].strip().lower()
-    if content_type in ("", "application/octet-stream"):
-        content_type = guess_type(filename)[0] or ""
-    if not content_type.startswith("image/"):
-        raise ValueError("Upload an image file.")
-    return f"{stem}{guess_extension(content_type) or ''}"
-
-
 def collectible_collection_name(value):
     name = " ".join(value.split())
     if not name.replace(" ", "").isalnum():
         raise ValueError("Enter a collection name using letters, digits, and spaces.")
     return name
-
-
-def stored_collectible_media(message):
-    # Discord returns component media separately from the message's attachments.
-    for component in message.components:
-        if not isinstance(component, discord.Container):
-            continue
-        for child in component.children:
-            if isinstance(child, discord.MediaGalleryComponent) and child.items:
-                return child.items[0].media
-    return None
 
 
 def reaction_post_text(message):
@@ -203,11 +180,6 @@ def reaction_post_text(message):
         if text:
             return "", text, False
     return "", message.content, False
-
-
-def collectible_owner(member):
-    display_name = " ".join(member.display_name.split())
-    return f"@{display_name}", member.name, f"ID {member.id}"
 
 
 def channel_name(channel_id):
@@ -1165,6 +1137,12 @@ class PanelView(ui.LayoutView):
             ("Unicode emoji (blank to hide)", text_input(badge_emoji or None, limit=32, required=False)),
         ], edit_badge)
         self.row(currency_form, payday_form, badge_form)
+        for field, label in (
+            ("payday_announcements_channel_id", "Payday announcements"),
+            ("shop_announcements_channel_id", "Shop announcements"),
+        ):
+            self.text(f"**{label}:** {channel_name(settings.get(field))}")
+            self.channel_setting("currency", field, f"{label} channel")
 
     async def show_shop(self, interaction):
         quote = self.purchase
@@ -1554,33 +1532,11 @@ class PanelView(ui.LayoutView):
         await event.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
 
     async def load_collectible_image(self, item, owner=None, *, budget=COLLECTIBLE_UPLOAD_BUDGET):
-        link = item["image"]
-        if not link.startswith("https://discord.com/channels/"):
-            return None
-        try:
-            post = await self.message_from_link(link)
-            media = stored_collectible_media(post)
-            if (post.author.id != self.bot.user.id or media is None or media.attachment_id is None
-                    or not media.url.startswith("https://")):
-                raise ValueError("The storage message has no Leonof gallery image.")
-            stem = f"collectible-{item['item_id']}"
-            filename = collectible_image_filename(urlsplit(media.url).path, media.content_type, stem=stem)
-            # discord.py does not bind a connection state to media parsed from message components.
-            image = await self.bot.http.get_from_cdn(media.url)
-            unique = item.get("unique_series", False) and (owner is not None or self.page == "shop")
-            card = await asyncio.to_thread(
-                render_collectible_card, image, collectible_id(item), owner, unique=unique,
-                unique_emoji=self.unique_badge_emoji() if unique else "",
-            )
-            if card is not None:
-                image = card
-                filename = f"{stem}.{CARD_FORMAT.lower()}"
-            if (owner and card is None) or len(image) > budget:
-                return media.url
-            return discord.File(io.BytesIO(image), filename=filename)
-        except (ValueError, discord.DiscordException, ClientError, TimeoutError) as error:
-            logger.warning(f"Could not load collectible image at {link}: {error}")
-            return None
+        unique = item.get("unique_series", False) and (owner is not None or self.page == "shop")
+        return await load_collectible_image(
+            self.bot, self.guild, item, owner, unique=unique,
+            unique_emoji=self.unique_badge_emoji() if unique else "", budget=budget,
+        )
 
     async def collectible_storage_channel(self):
         channel_id = self.extension("currency").settings["media_channel_id"]
@@ -2112,7 +2068,7 @@ class PanelView(ui.LayoutView):
             self.text("This group no longer exists.")
             return
         try:
-            post = await self.message_from_link(self.post_link(group))
+            post = await message_from_link(self.guild, self.post_link(group))
         except (ValueError, discord.HTTPException):
             self.text("Leonof could not read this group’s post.")
             return
@@ -2204,22 +2160,6 @@ class PanelView(ui.LayoutView):
         thumbnail = str(self.guild.icon.url) if self.guild.icon and icon[0] == "yes" else None
         return message_view(f"## {heading}\n{body}", thumbnail=thumbnail)
 
-    async def message_from_link(self, link):
-        match = re.fullmatch(
-            r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?",
-            link.strip(),
-        )
-        if not match or int(match[1]) != self.guild.id:
-            raise ValueError("Enter a Discord message link from this server.")
-        try:
-            channel_id = int(match[2])
-            channel = self.guild.get_channel_or_thread(channel_id) or await self.guild.fetch_channel(channel_id)
-            if isinstance(channel, discord.abc.Messageable):
-                return await channel.fetch_message(int(match[3]))
-        except discord.NotFound:
-            pass
-        raise ValueError("That message could not be found in this server.")
-
     async def show_reaction_group(self):
         db_groups = self.groups()
         group = await db_groups.read(self.group)
@@ -2251,7 +2191,7 @@ class PanelView(ui.LayoutView):
             existing = await db_groups.read_by_message_id(current["message_id"], reaction)
             if existing and existing["group_id"] != current["group_id"]:
                 raise ValueError("This emoji belongs to another group on the same post.")
-            message = await self.message_from_link(self.post_link(current))
+            message = await message_from_link(self.guild, self.post_link(current))
             await message.add_reaction(reaction)
             reactions = {**current["reactions"], reaction: role.id}
             await db_groups.set_reactions(self.group, reactions)
@@ -2264,7 +2204,7 @@ class PanelView(ui.LayoutView):
             if reaction not in reactions:
                 raise ValueError("That emoji is not configured in this group.")
             try:
-                message = await self.message_from_link(self.post_link(current))
+                message = await message_from_link(self.guild, self.post_link(current))
                 await message.clear_reaction(reaction)
             except ValueError:
                 pass  # A deleted Discord message must not prevent removing its configuration.
