@@ -675,9 +675,6 @@ class PanelView(ui.LayoutView):
             ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
             ("Introductory text (optional)", text_input(limit=3600, paragraph=True, required=False)),
         ], publish_dashboard)
-        if self.extension("moderation"):
-            label, page, description = FEATURES["moderation"]
-            self.section(f"**{label}**\n{description}", self.link(page))
         self.section(
             "### Feature switches\nChoose which features are enabled in this server.",
             self.link("features", style=discord.ButtonStyle.primary),
@@ -686,7 +683,7 @@ class PanelView(ui.LayoutView):
         self.container.add_item(ui.Separator())
         self.text("### Configure features")
         for extension, (label, page, description) in FEATURES.items():
-            if extension != "moderation" and self.extension(extension):
+            if self.extension(extension):
                 self.section(f"**{label}**\n{description}", self.link(page))
         self.section("**Scheduled messages**\nSend one-time or recurring reminders.", self.link("scheduled_messages"))
         self.section("**Showcase**\nFeature the image or video post with the most votes.", self.link("showcase"))
