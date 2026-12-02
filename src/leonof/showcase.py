@@ -6,6 +6,7 @@ import discord
 from discord.ext import tasks
 from psycopg import sql
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from leonof.messages import message_view
 from leonof.util import logger
@@ -14,7 +15,7 @@ from leonof.util import logger
 DEFAULT_SETTINGS = {
     "enabled": False, "source_channels": [], "destination_id": None, "emoji_id": None,
     "minimum_votes": 3, "award": 0, "round_days": 7, "round_weekday": 0, "close_time": time(0), "time_zone": "UTC",
-    "starts_at": None, "ends_at": None,
+    "starts_at": None, "ends_at": None, "winner_per_channel": False,
 }
 
 
@@ -183,11 +184,13 @@ class Showcase:
 
     async def close_round(self, guild, settings):
         minimum = settings["minimum_votes"]
-        winner, votes = None, 0
+        per_channel = settings["winner_per_channel"]
+        winners = {}
         for channel_id in settings["source_channels"]:
             if guild.get_channel(channel_id) is None:
                 continue
             channel = showcase_channel(guild, channel_id, source=True)
+            key = channel_id if per_channel else None
             async for message in channel.history(limit=None, after=settings["starts_at"], before=settings["ends_at"]):
                 reaction = next((reaction for reaction in message.reactions
                                  if getattr(reaction.emoji, "id", None) == settings["emoji_id"]), None)
@@ -199,26 +202,34 @@ class Showcase:
                     if count:
                         voters.update({user.id async for user in reaction.users(limit=None, type=kind)
                                        if not user.bot and not user.system and user.id != message.author.id})
-                if len(voters) >= minimum and (winner is None or (len(voters), -message.id) > (votes, -winner.id)):
-                    winner, votes = message, len(voters)
+                winner, votes = winners.get(key, (None, 0))
+                tally = len(voters)
+                if tally >= minimum and (winner is None or (tally, -message.id) > (votes, -winner.id)):
+                    winners[key] = message, tally
 
         start, end = round_bounds(settings, discord.utils.utcnow(), settings["ends_at"])
+        selected = [
+            {"source_id": message.channel.id, "message_id": message.id, "author_id": message.author.id, "votes": votes}
+            for message, votes in winners.values()
+        ]
         await self.db.execute(
             """WITH closed AS (
                    UPDATE showcase_settings SET starts_at = %s, ends_at = %s
-                   WHERE guild_id = %s AND enabled AND starts_at = %s AND ends_at = %s
+                   WHERE guild_id = %s AND enabled AND starts_at = %s AND ends_at = %s AND winner_per_channel = %s
                    RETURNING guild_id
                )
-               INSERT INTO showcase_winners (guild_id, round_end, destination_id, source_id, message_id, author_id, votes, award)
-               SELECT guild_id, %s, %s, %s, %s, %s, %s, %s FROM closed WHERE %s::bigint IS NOT NULL""",
-            (start, end, guild.id, settings["starts_at"], settings["ends_at"], settings["ends_at"],
-             settings["destination_id"], winner.channel.id if winner else None, winner.id if winner else None,
-             winner.author.id if winner else None, votes, settings["award"], winner.id if winner else None),
+               INSERT INTO showcase_winners (guild_id, round_end, destination_id, source_id, message_id, author_id,
+                                             votes, award, winner_per_channel)
+               SELECT guild_id, %s, %s, source_id, message_id, author_id, votes, %s, %s
+               FROM closed CROSS JOIN jsonb_to_recordset(%s) AS winner(source_id bigint, message_id bigint, author_id bigint, votes int)""",
+            (start, end, guild.id, settings["starts_at"], settings["ends_at"], per_channel,
+             settings["ends_at"], settings["destination_id"], settings["award"], per_channel, Jsonb(selected)),
         )
 
     async def publish_pending(self, guild):
         async with self.db.cursor(row_factory=dict_row) as cur:
-            await cur.execute("SELECT * FROM showcase_winners WHERE guild_id = %s AND NOT finished ORDER BY round_end", (guild.id,))
+            await cur.execute("SELECT * FROM showcase_winners WHERE guild_id = %s AND NOT finished ORDER BY round_end, source_id",
+                              (guild.id,))
             winners = await cur.fetchall()
         for winner in winners:
             try:
@@ -229,7 +240,8 @@ class Showcase:
     async def publish(self, guild, winner):
         destination = showcase_channel(guild, winner["destination_id"], source=False)
         link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
-        text = f"## Showcase winner\n<@{winner['author_id']}> · **Votes:** {winner['votes']:,}"
+        heading = f"Showcase winner in <#{winner['source_id']}>" if winner["winner_per_channel"] else "Showcase winner"
+        text = f"## {heading}\n<@{winner['author_id']}> · **Votes:** {winner['votes']:,}"
         if winner["award"]:
             text += f"\n**Reputation points:** {winner['award']:,}"
         text += f"\n{link}"
@@ -253,8 +265,9 @@ class Showcase:
             return
 
         await self.db.execute(
-            "UPDATE showcase_winners SET attempted_at = COALESCE(attempted_at, now()) WHERE guild_id = %s AND round_end = %s",
-            (guild.id, winner["round_end"]),
+            """UPDATE showcase_winners SET attempted_at = COALESCE(attempted_at, now())
+               WHERE guild_id = %s AND round_end = %s AND source_id = %s""",
+            (guild.id, winner["round_end"], winner["source_id"]),
         )
         view = message_view(text)
         spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
@@ -266,6 +279,7 @@ class Showcase:
         await self.finish(guild, winner, award=winner["award"])
 
     async def finish(self, guild, winner, *, award):
+        key = (guild.id, winner["round_end"], winner["source_id"])
         reputation = self.bot.get_cog("Reputation")
         settings = reputation.settings_for(guild.id) if reputation else {}
         member = guild.get_member(winner["author_id"])
@@ -273,16 +287,16 @@ class Showcase:
             user = reputation.points_user(settings, member)
             async with user.lock:
                 await user.async_init()
-                if await self.finish_once(guild.id, winner["round_end"], award):
+                if await self.finish_once(*key, award):
                     await user.refresh_progress()
         else:
-            await self.finish_once(guild.id, winner["round_end"], award)
+            await self.finish_once(*key, award)
 
-    async def finish_once(self, guild_id, round_end, award):
+    async def finish_once(self, guild_id, round_end, source_id, award):
         cur = await self.db.execute(
             """WITH finished AS (
                    UPDATE showcase_winners SET finished = true
-                   WHERE guild_id = %s AND round_end = %s AND NOT finished RETURNING guild_id, author_id
+                   WHERE guild_id = %s AND round_end = %s AND source_id = %s AND NOT finished RETURNING guild_id, author_id
                ), member AS (
                    INSERT INTO guild_members (guild_id, member_id)
                    SELECT guild_id, author_id FROM finished WHERE %s > 0 ON CONFLICT DO NOTHING
@@ -293,6 +307,6 @@ class Showcase:
                    SET points_received = COALESCE(reputation_points.points_received, 0) + excluded.points_received
                )
                SELECT 1 FROM finished""",
-            (guild_id, round_end, award, award, award),
+            (guild_id, round_end, source_id, award, award, award),
         )
         return await cur.fetchone() is not None

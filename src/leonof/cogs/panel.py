@@ -845,6 +845,8 @@ class PanelView(ui.LayoutView):
         destination_id = settings["destination_id"]
         destination = self.guild.get_channel(destination_id) if destination_id else None
         sources = ", ".join(f"<#{channel_id}>" for channel_id in source_ids) or "None selected"
+        winner_options = {"overall": "One overall", "per_channel": "One per source channel"}
+        winner_mode = "per_channel" if settings["winner_per_channel"] else "overall"
         days, weekday = settings["round_days"], settings["round_weekday"]
         schedule = "Daily" if days == 1 else "Weekly" if days == 7 else f"Every {days} days"
         if weekday is not None and days % 7 == 0:
@@ -854,8 +856,9 @@ class PanelView(ui.LayoutView):
             f"**Source channels:** {sources}\n"
             f"**Showcase channel:** {channel_name(destination_id)}\n"
             f"**Voting emoji:** {emoji or settings['emoji_id'] or 'None selected'}\n"
+            f"**Winners per round:** {winner_options[winner_mode]}\n"
             f"**Minimum votes:** {settings['minimum_votes']:,}\n"
-            f"**Winner’s reputation points:** {settings['award']:,}\n"
+            f"**Reputation points per winner:** {settings['award']:,}\n"
             f"**Round schedule:** {schedule} at {settings['close_time']:%H:%M} "
             f"{title(settings['time_zone'])}"
         )
@@ -913,6 +916,10 @@ class PanelView(ui.LayoutView):
             })
             return "Showcase schedule saved. Changes apply starting with the next round."
 
+        async def update_winners(event, modes):
+            await showcase.save(self.guild, {"winner_per_channel": modes[0] == "per_channel"})
+            return "Showcase winner selection saved."
+
         channel_form = self.form("Edit channels", [
             ("Source channels", ui.ChannelSelect(channel_types=TEXT_CHANNELS, max_values=25, default_values=[
                 channel for channel_id in source_ids if (channel := self.guild.get_channel(channel_id))
@@ -922,7 +929,7 @@ class PanelView(ui.LayoutView):
         voting_fields = [
             ("Custom voting emoji or ID", text_input(str(emoji) if emoji else settings["emoji_id"])),
             ("Minimum votes", text_input(settings["minimum_votes"])),
-            ("Winner’s reputation points", text_input(settings["award"])),
+            ("Reputation points per winner", text_input(settings["award"])),
         ]
         if settings["emoji_id"]:
             voting_fields.append(("Type RESET to change the emoji", text_input(limit=5, required=False)))
@@ -935,7 +942,10 @@ class PanelView(ui.LayoutView):
                 options=choices(weekdays, "none" if weekday is None else str(weekday)),
             )),
         ], update_schedule)
-        self.row(channel_form, self.form("Edit voting", voting_fields, update_voting), schedule_form)
+        winners_form = self.form("Edit winners", [
+            ("Winners per round", ui.Select(options=choices(winner_options, winner_mode))),
+        ], update_winners)
+        self.row(channel_form, self.form("Edit voting", voting_fields, update_voting), schedule_form, winners_form)
 
     async def show_points_settings(self, interaction):
         self.section("**Reputation**\nSet reaction channels, emoji awards, and the message age limit.", self.link("reputation"))
