@@ -4,6 +4,19 @@ import discord
 from discord import ui
 
 
+LINK = re.compile(r'(?<![\w.@])(?:https?://|www\.|discord\.gg/|discord(?:app)?\.com/invite/)[^\s<>"`|]+', re.I)
+
+
+def hyperlinks(content):
+    for match in LINK.finditer(content):
+        url = match.group().rstrip(".,;:!?*~")
+        for opening, closing in (("(", ")"), ("[", "]")):
+            excess = url.count(closing) - url.count(opening)
+            if excess > 0:
+                url = url[:max(len(url) - excess, len(url.rstrip(closing)))]
+        yield url if url.lower().startswith(("http://", "https://")) else f"https://{url}"
+
+
 def message_view(text: str, *, thumbnail: str | discord.File | None = None, filename: str | None = None,
                  image: discord.File | None = None) -> ui.LayoutView:
     body = ui.TextDisplay(text)

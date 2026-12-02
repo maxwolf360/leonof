@@ -208,7 +208,11 @@ class LeonofExtensionSettings():
                 ),
                 (*changes.values(), self.guild.id)
             )
-            self.settings = await cur.fetchone()
+            settings = await cur.fetchone()
+            if settings is None:
+                logger.error(f"Could not update {table} for guild {self.guild.id}. The settings row is missing.")
+                raise ValueError("This server’s settings for this feature are missing from the database.")
+            self.settings = settings
 
 
 class LeonofError(Exception):

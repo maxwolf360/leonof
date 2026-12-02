@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import discord
@@ -8,7 +9,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from leonof.messages import message_view
+from leonof.messages import hyperlinks, message_view
 from leonof.util import logger
 
 
@@ -27,12 +28,38 @@ def voting_emoji_key(settings):
     return settings["emoji_id"] or (reaction_key(settings["emoji_text"]) if settings["emoji_text"] else None)
 
 
+def embed_media_urls(message):
+    if not message.embeds:
+        return
+    links = set(hyperlinks(message.content))
+    for embed in message.embeds:
+        if embed.type == "gifv":
+            if url := embed.video.proxy_url or embed.video.url:
+                yield url
+        elif embed.type == "image":
+            for image in (embed.image, embed.thumbnail):
+                if image.url in links:
+                    yield image.proxy_url or image.url
+                    break
+        elif embed.type == "video":
+            video = embed.video
+            if not video.url or video.url not in links:
+                continue
+            content_type = (video.content_type or "").split(";", 1)[0].strip().lower()
+            if content_type.startswith("video/") or (
+                content_type in ("", "application/octet-stream")
+                and urlsplit(video.url).path.lower().endswith((".mp4", ".webm", ".mov", ".m4v"))
+            ):
+                yield video.proxy_url or video.url
+
+
 def media_urls(message):
     urls = [
         attachment.url for attachment in message.attachments
         if (attachment.content_type or "").startswith(("image/", "video/"))
         or (attachment.width and attachment.height)
     ]
+    urls.extend(embed_media_urls(message))
     return list(dict.fromkeys(url for url in urls if url))[:10]
 
 
@@ -166,6 +193,13 @@ class Showcase:
         vote_key = voting_emoji_key(settings)
         if emoji and not any(reaction.me and reaction_key(reaction.emoji) == vote_key for reaction in message.reactions):
             await message.add_reaction(emoji)
+
+    async def seed_embed(self, message):
+        if message.guild is None or not any(embed_media_urls(message)):
+            return
+        moderation = self.bot.get_cog("Moderation")
+        if moderation is None or not moderation.blocks_message_content(message):
+            await self.seed(message)
 
     @tasks.loop(seconds=30)
     async def dispatch(self):

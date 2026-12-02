@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 import discord
 from discord.ext import commands, tasks
 
-from leonof.messages import message_view
+from leonof.messages import hyperlinks, message_view
 from leonof.util import logger
 
 
@@ -18,7 +18,6 @@ MAX_REACTION_WINDOW_MINUTES = 60
 MAX_TIMEOUT_MINUTES = 28 * 24 * 60
 ACTIONS = {"block": "Block", "kick": "Kick", "timeout": "Timeout"}
 ACTION_PRIORITY = {"block": 0, "timeout": 1, "kick": 2}
-LINK = re.compile(r'(?<![\w.@])(?:https?://|www\.|discord\.gg/|discord(?:app)?\.com/invite/)[^\s<>"`|]+', re.I)
 DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 
 
@@ -49,16 +48,6 @@ def parse_link_rules(domains, patterns):
         except (re.error, OverflowError, RecursionError) as error:
             raise ValueError(f"Regular expression {index} is invalid. {error}.") from None
     return domain_rules, regex_rules
-
-
-def hyperlinks(content):
-    for match in LINK.finditer(content):
-        url = match.group().rstrip(".,;:!?*~")
-        for opening, closing in (("(", ")"), ("[", "]")):
-            excess = url.count(closing) - url.count(opening)
-            if excess > 0:
-                url = url[:max(len(url) - excess, len(url.rstrip(closing)))]
-        yield url if url.lower().startswith(("http://", "https://")) else f"https://{url}"
 
 
 def blocked_link(content, settings):
@@ -211,14 +200,24 @@ class Moderation(commands.Cog):
         await self.log_action(guild, ["**Action:** Ban by ID", f"**User ID:** {user_id}", f"**Admin:** {moderator.mention}",
                                       f"**Reason:** {discord.utils.escape_markdown(reason)}" if reason else "Banned user."])
 
-    async def moderate(self, message, *, edited=False):
+    def message_settings(self, message):
         member = message.author
         if (message.guild is None or message.webhook_id is not None or message.is_system()
                 or not isinstance(member, discord.Member) or member.bot or member.guild_permissions.administrator):
-            return False
-        settings = self.settings(message.guild.id)
+            return {}
+        return self.settings(message.guild.id)
+
+    def blocks_message_content(self, message):
+        if message.guild is not None and (message.guild.id, message.id) in self.rejected:
+            return True
+        settings = self.message_settings(message)
+        return settings.get("enabled", False) and bool(content_rules(message.content, settings))
+
+    async def moderate(self, message, *, edited=False):
+        settings = self.message_settings(message)
         if not settings.get("enabled"):
             return False
+        member = message.author
         key = (message.guild.id, member.id)
         rules = [] if edited else self.spam_rules(key, message.channel.id, settings)
         rules.extend(content_rules(message.content, settings))

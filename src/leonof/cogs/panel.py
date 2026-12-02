@@ -44,12 +44,12 @@ from leonof.util import logger
 PAGES = {
     "home": "Dashboard",
     "points": "Member points",
-    "leaderboard": "Reputation leaderboard",
-    "rules": "Reactions, levels, and roles",
+    "leaderboard": "Leaderboard",
+    "rules": "Point rules",
     "wallet": "My wallet",
     "shop": "Shop",
     "collection": "My collection",
-    "status": "Bot status",
+    "status": "Ping bot",
     "settings": "Server settings",
     "features": "Feature switches",
     "welcome": "Welcome settings",
@@ -267,6 +267,10 @@ class Panel(commands.Cog):
     async def on_allowed_message(self, message):
         await self.showcase.seed(message)
 
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload):
+        await self.showcase.seed_embed(payload.message)
+
     @app_commands.command(name="leonof", description="Open Leonof's points and server settings panel")
     @app_commands.guild_only()
     async def leonof(self, interaction: discord.Interaction):
@@ -433,8 +437,6 @@ class PanelView(ui.LayoutView):
             heading = f"{interaction.user.mention}'s {heading}"
         elif self.page == "points":
             heading = f"<@{self.member_id}>'s points"
-        elif self.page == "wallet":
-            heading = f"{interaction.user.mention}'s wallet"
         elif self.page == "reaction_groups" and self.group:
             parent = "reaction_groups"
             heading = title(self.group[:100])
@@ -633,8 +635,8 @@ class PanelView(ui.LayoutView):
             self.text("### Points and levels")
             self.row(
                 self.link("points", "My points"),
-                self.link("leaderboard", "Leaderboard"),
-                self.link("rules", "Point rules"),
+                self.link("leaderboard"),
+                self.link("rules"),
             )
         if currency:
             self.text("### Collectibles")
@@ -643,7 +645,7 @@ class PanelView(ui.LayoutView):
             self.container.add_item(ui.Separator(spacing=discord.SeparatorSpacing.small))
             self.row(
                 self.link("settings", style=discord.ButtonStyle.primary),
-                self.link("status", "Ping bot"),
+                self.link("status"),
             )
 
     async def show_settings(self, interaction):
@@ -1899,14 +1901,30 @@ class PanelView(ui.LayoutView):
             self.text("Reputation is unavailable.")
             return
         settings = extension.settings
-        tabs = []
-        for rule, label in (("reactions", "Reputation reactions"), ("levels", "Level thresholds"), ("roles", "Level roles")):
-            button = self.link("rules", label, rule=rule)
-            if rule == self.rule:
-                button.style = discord.ButtonStyle.primary
-                button.disabled = True
-            tabs.append(button)
-        self.row(*tabs)
+        help_text = [
+            "Use an emoji from Reputation reactions on someone else’s post to give the author reputation points. "
+            f"The post must have an attachment or embed and be no more than {settings['max_message_age_minutes']:,} min old.",
+        ]
+        channels = settings["reaction_channels"]
+        if channels:
+            listed = ", ".join(f"<#{channel_id}>" for channel_id in channels[:PAGE_SIZE])
+            if len(channels) > PAGE_SIZE:
+                listed += f" and {len(channels) - PAGE_SIZE:,} more channels"
+            help_text.append(f"Reputation reactions count in {listed}.")
+        else:
+            help_text.append("This server has no channels configured for reputation reactions.")
+        if cap := settings["reputation_per_message_cap"]:
+            help_text.append(f"You can give up to {cap:,} reputation points per post across all emoji reactions.")
+        if not settings["enabled"]:
+            help_text.append("Points are disabled in this server.")
+        self.text("\n\n".join(help_text))
+
+        rules = {"reactions": "Reputation reactions", "levels": "Level thresholds", "roles": "Level roles"}
+
+        async def select_rule(event, values):
+            await self.open_page(event, "rules", rule=values[0])
+
+        self.select(ui.Select(placeholder="Choose point rules", options=choices(rules, self.rule)), select_rule)
         if self.rule == "reactions":
             lines = [f"{self.reputation_emoji_label(reaction)} · {points:,} points"
                      for reaction, points in sorted(settings["reactions"].items(), key=lambda entry: entry[1])]
