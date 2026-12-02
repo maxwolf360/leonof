@@ -63,6 +63,7 @@ PAGES = {
     "reaction_post_edit": "Edit reaction role post",
     "currency_settings": "Currency and shop",
     "currency": "Currency settings",
+    "wallet_tools": "Adjust currency",
     "manage_shop": "Manage shop",
     "manage_collections": "Manage collections",
     "scheduled_messages": "Scheduled messages",
@@ -86,6 +87,7 @@ SETTINGS_PARENTS = {
     "reaction_post_edit": "reaction_posts",
     "currency_settings": "settings",
     "currency": "currency_settings",
+    "wallet_tools": "currency_settings",
     "manage_shop": "currency_settings",
     "manage_collections": "currency_settings",
     "scheduled_messages": "settings",
@@ -284,11 +286,13 @@ class Panel(commands.Cog):
 
 
 class PanelForm(ui.Modal):
-    def __init__(self, label, fields, submit, check):
+    def __init__(self, label, fields, submit, check, *, summary=None):
         super().__init__(title=label, timeout=300)
         self.fields = fields
         self.submit = submit
         self.check = check
+        if summary:
+            self.add_item(ui.TextDisplay(summary))
         for name, item in fields:
             if not isinstance(item, (ui.TextInput, ui.FileUpload)):
                 item.required = item.min_values > 0
@@ -486,7 +490,7 @@ class PanelView(ui.LayoutView):
             schedule_id=self.schedule_id, shop_filters=self.shop_filters, channel_id=self.channel_id, session=self._session,
         ).render(interaction, None if exchange or purchase or gift else status)
 
-    def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary):
+    def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary, summary=None):
         async def open_form(interaction):
             if not await self.interaction_check(interaction):
                 return
@@ -494,7 +498,9 @@ class PanelView(ui.LayoutView):
             async def submit(event, *values):
                 await self.change(event, lambda: action(event, *values))
 
-            await interaction.response.send_modal(PanelForm(label, deepcopy(fields), submit, self.interaction_check))
+            text = await summary() if summary else None
+            modal = PanelForm(label, deepcopy(fields), submit, self.interaction_check, summary=text)
+            await interaction.response.send_modal(modal)
 
         return self.button(label, open_form, style=style)
 
@@ -929,22 +935,38 @@ class PanelView(ui.LayoutView):
         self.row(self.export("reputation"))
 
     async def show_currency_settings(self, interaction):
-        async def adjust(event, members, actions, value):
-            currency = self.bot.get_cog("Currency")
-            amount = integer(value, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
-            if actions[0] == "remove":
-                amount = -amount
-            return await currency.adjust_balance(self.guild, members[0].id, amount, event.id)
-
         self.section("**Currency**\nSet the name, symbol, payday allowance, and exchange rate.", self.link("currency"))
-        self.section("**Member wallets**\nAdd or remove currency from a member’s wallet.", self.form("Adjust currency", [
-            ("Member", ui.UserSelect()),
-            ("Action", ui.Select(options=choices({"add": "Add currency", "remove": "Remove currency"}))),
-            ("Amount", text_input(limit=19)),
-        ], adjust))
+        self.section("**Member wallets**\nAdd or remove currency from a member’s wallet.", self.link("wallet_tools"))
         self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
         self.section("**Member collections**\nRemove a purchased collectible and refund its original price.",
                      self.link("manage_collections"))
+
+    async def show_wallet_tools(self, interaction):
+        currency = self.bot.get_cog("Currency")
+        if currency is None or not currency.settings(self.guild.id).get("enabled"):
+            self.disabled(interaction, "Enable currency to adjust member wallets.")
+            return
+
+        async def select_member(interaction, members):
+            member = members[0]
+
+            async def summary():
+                balance = (await currency.db(self.guild.id).wallet(member.id))["balance"]
+                value = amount_label(balance, currency.settings(self.guild.id))
+                return f"**Member:** {member.mention}\n**Current balance:** {value}"
+
+            async def adjust(event, actions, value):
+                amount = integer(value, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
+                if actions[0] == "remove":
+                    amount = -amount
+                return await currency.adjust_balance(self.guild, member.id, amount, event.id)
+
+            await self.form("Adjust currency", [
+                ("Action", ui.Select(options=choices({"add": "Add currency", "remove": "Remove currency"}))),
+                ("Amount", text_input(limit=19)),
+            ], adjust, summary=summary).callback(interaction)
+
+        self.select(ui.UserSelect(placeholder="Choose a member"), select_member)
 
     async def show_reaction_roles(self, interaction):
         self.section("**Groups**\nAttach groups to Discord messages and assign roles to emoji.", self.link("reaction_groups", "Manage groups"))
@@ -1005,14 +1027,24 @@ class PanelView(ui.LayoutView):
             return
 
         if settings["enabled"]:
-            balance = await DbReputationPoints(self.bot.db, self.guild.id).read(self.owner)
-            if balance:
-                pending = await db.pending_reputation(self.owner)
-                reputation = balance["points_received"] or 0
-                self.text(
+            async def available_points():
+                balance = await DbReputationPoints(self.bot.db, self.guild.id).read(self.owner)
+                reputation = (balance["points_received"] or 0) if balance else 0
+                activity = balance["activity_points"] if balance else 0
+                pending = await db.pending_reputation(self.owner) if reputation else 0
+                return (
                     f"**Reputation points available:** {max(0, reputation - pending):,}\n"
-                    f"**Activity points available:** {balance['activity_points']:,}"
+                    f"**Activity points available:** {activity:,}"
                 )
+
+            async def wallet_summary():
+                current = (await db.wallet(self.owner))["balance"]
+                return f"**Your wallet balance:** {amount_label(current, currency.settings(self.guild.id))}"
+
+            async def exchange_summary():
+                return f"{await available_points()}\n{await wallet_summary()}"
+
+            self.text(await available_points())
             self.text(f"**Exchange rate:** {settings['points_per_currency']:,} points per {amount_label(1, settings)}")
 
             async def quote(event, source, points):
@@ -1021,7 +1053,8 @@ class PanelView(ui.LayoutView):
             exchange = self.form("Exchange points", [
                 ("Points to use", ui.Select(options=choices({"reputation": "Reputation", "activity": "Activity"}))),
                 ("Number of points", text_input()),
-            ], quote)
+            ], quote, summary=exchange_summary)
+
             async def gift_quote(event, members, amount):
                 amount = integer(amount, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
                 return await currency.currency_gift_quote(event.user, members[0].id, amount)
@@ -1029,7 +1062,7 @@ class PanelView(ui.LayoutView):
             gift = self.form("Gift currency", [
                 ("Recipient", ui.UserSelect()),
                 ("Amount", text_input(limit=19)),
-            ], gift_quote)
+            ], gift_quote, summary=wallet_summary)
             gift.disabled = wallet["balance"] == 0
             controls = [exchange, gift]
             if settings["payday_amount"]:
@@ -1869,20 +1902,32 @@ class PanelView(ui.LayoutView):
             return
         self.text("Set a member’s reputation point balance. This can change their level and level roles.")
 
-        async def edit_points(event, members, value):
-            current = self.extension("reputation").settings
-            if not current["enabled"]:
-                raise ValueError("Enable points first.")
-            points = integer(value, "Reputation points")
-            member = await self.reputation_cog().fetch_member(self.guild, members[0].id)
-            if member is None:
-                raise ValueError("That member is no longer in this server.")
-            await self.reputation_cog().points_user(current, member).set_points(points)
-            return f"Set {member.mention}’s reputation points to {points:,}."
+        async def select_member(interaction, members):
+            selected = members[0]
 
-        self.row(self.form("Adjust member points", [
-            ("Member", ui.UserSelect()), ("Reputation points", text_input()),
-        ], edit_points))
+            async def summary():
+                balance = await DbReputationPoints(self.bot.db, self.guild.id).read(selected.id)
+                reputation = (balance["points_received"] or 0) if balance else 0
+                activity = balance["activity_points"] if balance else 0
+                return (f"**Member:** {selected.mention}\n**Current reputation points:** {reputation:,}\n"
+                        f"**Current activity points:** {activity:,}")
+
+            async def edit_points(event, value):
+                current = self.extension("reputation").settings
+                if not current["enabled"]:
+                    raise ValueError("Enable points first.")
+                points = integer(value, "Reputation points")
+                member = await self.reputation_cog().fetch_member(self.guild, selected.id)
+                if member is None:
+                    raise ValueError("That member is no longer in this server.")
+                await self.reputation_cog().points_user(current, member).set_points(points)
+                return f"Set {member.mention}’s reputation points to {points:,}."
+
+            await self.form("Adjust member points", [
+                ("Reputation points", text_input()),
+            ], edit_points, summary=summary).callback(interaction)
+
+        self.select(ui.UserSelect(placeholder="Choose a member"), select_member)
 
     async def show_activity(self, interaction):
         extension = self.extension("reputation")

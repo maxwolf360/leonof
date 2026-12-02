@@ -40,6 +40,8 @@ Activity points come from sending messages, sharing images or videos, and adding
 
 Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Reputation announcements**, or to adjust a member's reputation balance. Activity point changes update levels and roles silently.
 
+In **Adjust points**, choose a member to open the editor with their current points balances.
+
 Both balances count toward levels by default. Use **Levels and roles** to choose which points count, set thresholds or a curve, assign roles, and configure role stacking. With stacking disabled, a member keeps the role for their highest qualifying level that has one. Use **Recalculate roles** to apply changed leveling settings to existing members. The leaderboard continues to rank members by reputation points.
 
 ### Reaction roles
@@ -72,7 +74,7 @@ In **Currency settings**, choose a **Payday announcements** channel for successf
 
 **My wallet** shows the balance, transaction history, and how many points are available to exchange. Use **Gift currency** to choose another member of the server, enter a whole amount, and confirm after reviewing your balance before and after the gift. The gift appears in both members’ transaction histories.
 
-Admins can use **Server settings → Currency and shop → Adjust currency** to add or remove currency from a member’s wallet when currency is enabled. Each change appears in the member’s transaction history.
+Admins can use **Server settings → Currency and shop → Adjust currency** when currency is enabled. Choose a member to see their current wallet balance in the form and add or remove currency. Each change appears in the member’s transaction history.
 
 Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
 
