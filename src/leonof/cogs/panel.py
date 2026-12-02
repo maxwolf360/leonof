@@ -24,6 +24,7 @@ from psycopg.types.json import Jsonb
 
 from leonof.cogs.currency import CurrencyGift, Exchange, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.reputation import level_points
+from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
 from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
 from leonof.collectibles import (
     CARD_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_card, supports_badge_emoji,
@@ -1820,7 +1821,21 @@ class PanelView(ui.LayoutView):
             f"**Remove messages when members leave:** {toggle_status(settings['prune'])}"
         )
         self.channel_setting("welcome", "channel_id", "Welcome channel")
+        self.text("Use `{member}` to mention the new member and `{server}` for the server name. "
+                  "Clear the message field to restore the default.")
+
+        async def edit(event, text):
+            template = text.strip() or None
+            if len(welcome_text(template, event.user)) > WELCOME_MESSAGE_LIMIT:
+                raise ValueError(f"The welcome message must fit within {WELCOME_MESSAGE_LIMIT:,} characters after substitutions.")
+            return await self.save("welcome", {"message_template": template}, "Welcome message saved.")
+
+        edit_message = self.form("Edit welcome message", [
+            ("Message", text_input(settings.get("message_template") or DEFAULT_WELCOME_MESSAGE,
+                                   limit=WELCOME_MESSAGE_LIMIT, paragraph=True, required=False)),
+        ], edit)
         self.row(
+            edit_message,
             self.toggle("welcome", "prune", "Welcome message cleanup"),
             self.export("welcome"),
         )

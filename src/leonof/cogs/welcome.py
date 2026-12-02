@@ -1,5 +1,6 @@
 import discord
 import psycopg
+import re
 
 from datetime import datetime, timezone
 from discord.ext import commands
@@ -7,6 +8,15 @@ from leonof.messages import message_view
 from leonof.util import LeonofGuildMember, logger
 from psycopg import sql
 from psycopg.rows import DictRow, dict_row
+
+
+DEFAULT_WELCOME_MESSAGE = "Welcome {member} to **{server}**!"
+WELCOME_MESSAGE_LIMIT = 4000
+
+
+def welcome_text(template, member):
+    values = {"member": member.mention, "server": discord.utils.escape_markdown(member.guild.name)}
+    return re.sub(r"\{(member|server)\}", lambda match: values[match[1]], template or DEFAULT_WELCOME_MESSAGE)
 
 
 class Welcome(commands.Cog):
@@ -33,9 +43,12 @@ class Welcome(commands.Cog):
             if not channel:
                 channel = await self.bot.fetch_channel(settings["channel_id"])
             if channel:
-                guild_name = discord.utils.escape_markdown(member.guild.name)
+                text = welcome_text(settings.get("message_template"), member)
+                if len(text) > WELCOME_MESSAGE_LIMIT:
+                    logger.warning(f"Welcome message exceeded the length limit in guild {guild_id}. Using the default.")
+                    text = welcome_text(None, member)
                 message = await channel.send(
-                    view=message_view(f"Welcome {member.mention} to **{guild_name}**!"),
+                    view=message_view(text),
                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]),
                 )
                 if settings["prune"] == 1:
