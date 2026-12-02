@@ -192,6 +192,24 @@ class DbCurrency:
         )
         return (await cur.fetchone())[0]
 
+    async def import_series_state(self, name, series_number):
+        cur = await self.db.execute(
+            """WITH series AS (
+                   SELECT %s::bigint AS guild_id, lower(replace(%s, ' ', '')) AS collection_key, %s::int AS series_number
+               ) SELECT EXISTS (SELECT 1 FROM shop_unique_series JOIN series USING (guild_id, collection_key, series_number)),
+                        ARRAY(SELECT collectible_number FROM shop_items JOIN series USING (guild_id, series_number)
+                              WHERE lower(replace(collection_name, ' ', '')) = series.collection_key)""",
+            (self.guild_id, name, series_number),
+        )
+        return await cur.fetchone()
+
+    async def import_draft(self, name, series_number, unique, card, image):
+        cur = await self.db.execute(
+            "SELECT shop_import_draft(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (self.guild_id, name, series_number, card.number, unique, card.title, card.description, image, card.price),
+        )
+        return (await cur.fetchone())[0]
+
     async def set_listed(self, item_id, listed):
         await self.db.execute(
             "UPDATE shop_items SET listed = %s WHERE guild_id = %s AND item_id = %s AND NOT draft",

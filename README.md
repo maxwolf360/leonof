@@ -86,6 +86,16 @@ In **Manage shop**, use **Edit series** to give a collectible a collection name,
 
 New items start as drafts. They stay out of the Shop while you edit them or assign them to a series. Use **Publish series** on a draft card to list all drafts with the same collection name and series number, or **Publish item** for a standalone draft. Cards previously unlisted stay unlisted.
 
+To add a batch, use **Manage shop → Import series**. Upload a ZIP with `collectibles.csv` at its root and include the artwork named in the `image` column. Choose the collection name, series number, and ownership in the form. If the series already exists, choose its current ownership setting and use unused card numbers.
+
+```csv
+number,title,description,price,image
+1,First Card,A short description,10,01.webp
+2,Second Card,Another description,10,artwork/02.png
+```
+
+The importer validates the CSV and images, then posts each original image to the media storage channel and saves its card as a draft. Use JPEG, PNG, WebP, or GIF. Each import supports up to 50 cards and 32 MiB of artwork, subject to Discord’s upload limits. If an import stops partway through, remove the rows Leonof reports as imported and retry the rest. Review the completed series before publishing it.
+
 In **Edit series**, choose **Unique in this server** to give each collectible in the series one owner across the server. The owner can use **Gift card** in **My collection**, choose a recipient, and confirm the transfer. Gifting moves the card and its purchase receipt together.
 
 In **Currency settings → Edit Unique badge**, choose the Unicode emoji shown in unique card details and on the artwork in **Shop** and **My collection**. The default is ✨. Leave the field blank for a text-only badge.

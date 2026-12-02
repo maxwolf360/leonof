@@ -18,11 +18,13 @@ import emoji
 from aiohttp import ClientError
 from discord import app_commands, ui
 from discord.ext import commands
+from psycopg import Error
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from leonof.cogs.currency import CurrencyGift, Exchange, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.reputation import level_points
+from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
 from leonof.collectibles import (
     CARD_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_card, supports_badge_emoji,
 )
@@ -167,6 +169,13 @@ def collectible_image_filename(filename, content_type, *, stem="collectible-imag
     if not content_type.startswith("image/"):
         raise ValueError("Upload an image file.")
     return f"{stem}{guess_extension(content_type) or ''}"
+
+
+def collectible_collection_name(value):
+    name = " ".join(value.split())
+    if not name.replace(" ", "").isalnum():
+        raise ValueError("Enter a collection name using letters, digits, and spaces.")
+    return name
 
 
 def stored_collectible_media(message):
@@ -1333,7 +1342,7 @@ class PanelView(ui.LayoutView):
             if not media_channel_id:
                 self.text("Choose a media storage channel to upload collectible images.")
             self.text("New items start as drafts. Use **Edit series** to group them, then **Publish series** to list them together.")
-            self.row(self.item_form(db))
+            self.row(self.item_form(db), self.import_series_form(db))
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
             return
@@ -1562,7 +1571,7 @@ class PanelView(ui.LayoutView):
             logger.warning(f"Could not load collectible image at {link}: {error}")
             return None
 
-    async def upload_collectible_image(self, attachment, heading):
+    async def collectible_storage_channel(self):
         channel_id = self.extension("currency").settings["media_channel_id"]
         if channel_id is None:
             raise ValueError("Choose a media storage channel before uploading an image.")
@@ -1579,8 +1588,9 @@ class PanelView(ui.LayoutView):
             raise ValueError(
                 "Leonof needs to view the media storage channel, send messages, attach files, and read its message history."
             )
-        filename = collectible_image_filename(attachment.filename, attachment.content_type)
-        file = await attachment.to_file(filename=filename)
+        return channel
+
+    async def store_collectible_image(self, channel, file, heading):
         post = await channel.send(
             view=message_view(f"Collectible image for **{title(heading)}**", image=file),
             file=file,
@@ -1591,6 +1601,60 @@ class PanelView(ui.LayoutView):
             if stored_collectible_media(post) is None:
                 raise ValueError("Discord did not save the image in the media storage channel.")
         return post.jump_url
+
+    async def upload_collectible_image(self, attachment, heading):
+        channel = await self.collectible_storage_channel()
+        filename = collectible_image_filename(attachment.filename, attachment.content_type)
+        file = await attachment.to_file(filename=filename)
+        return await self.store_collectible_image(channel, file, heading)
+
+    def import_series_form(self, db):
+        async def import_series(event, archives, name, series, ownership):
+            name = collectible_collection_name(name)
+            series = integer(series, "Series number", minimum=1)
+            unique = ownership[0] == "unique"
+            archive = archives[0]
+            if archive.size > MAX_IMPORT_BYTES:
+                raise ValueError("Split the import into ZIP files of at most 32 MiB each.")
+            channel = await self.collectible_storage_channel()
+            data = await archive.read()
+            cards = await asyncio.to_thread(read_collectible_zip, data, self.guild.filesize_limit)
+            existing_unique, numbers = await db.import_series_state(name, series)
+            if (numbers or existing_unique) and existing_unique != unique:
+                raise ValueError("Choose the existing series’ ownership setting.")
+            taken = {card.number for card in cards}.intersection(numbers)
+            if taken:
+                conflicts = ", ".join(str(number) for number in sorted(taken)[:8])
+                suffix = " and more" if len(taken) > 8 else ""
+                raise ValueError(f"Card numbers already in use in this series: {conflicts}{suffix}.")
+
+            for index, card in enumerate(cards):
+                try:
+                    file = discord.File(io.BytesIO(card.artwork), filename=f"collectible-image{card.extension}")
+                    image = await self.store_collectible_image(channel, file, card.title)
+                    if not await db.import_draft(name, series, unique, card, image):
+                        raise ValueError("The series ownership setting changed.")
+                except (discord.HTTPException, ClientError, TimeoutError, Error, ValueError) as error:
+                    logger.warning(f"Collectible import stopped at card {card.number} in guild {self.guild.id}: {error}")
+                    status = f"Imported {index} of {len(cards)} drafts. The import stopped at card #{card.number}."
+                    if isinstance(error, ValueError):
+                        status += f" {error}"
+                    if index:
+                        status += f" Remove the first {index} card rows from the CSV before retrying."
+                    return status
+            summary = "1 draft" if len(cards) == 1 else f"{len(cards)} drafts"
+            return f"Imported {summary} into **{title(name)}**, series {series}."
+
+        button = self.form("Import series", [
+            ("ZIP with collectibles.csv and artwork", ui.FileUpload()),
+            ("Collection name", text_input(limit=50)),
+            ("Series number", text_input(limit=10)),
+            ("Series ownership", ui.Select(options=choices({
+                "standard": "One copy per member", "unique": "Unique in this server",
+            }, "standard"))),
+        ], import_series)
+        button.disabled = not self.extension("currency").settings["media_channel_id"]
+        return button
 
     def item_form(self, db, item=None):
         values = item or {}
@@ -1636,11 +1700,10 @@ class PanelView(ui.LayoutView):
         old_name = item.get("collection_name")
 
         async def save(event, name, series, number, ownership):
-            name = " ".join(name.split())
+            name = name.strip()
             series, number = series.strip(), number.strip()
             if name or series or number:
-                if not name.replace(" ", "").isalnum():
-                    raise ValueError("Enter a collection name using letters, digits, and spaces.")
+                name = collectible_collection_name(name)
                 series = integer(series, "Series number", minimum=1)
                 number = integer(number, "Collectible number", minimum=1)
             unique = {"keep": None, "unique": True, "standard": False}[ownership[0]]
