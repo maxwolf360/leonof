@@ -1754,8 +1754,14 @@ class PanelView(ui.LayoutView):
             await user.async_init()
             text = (f"**Reputation points:** {user.points_received:,}\n"
                     f"**Activity points:** {user.activity_points:,}\n**Level:** {user.level}")
+            progress = []
             if user.points_for_next_level is not None:
-                text += f"\n\n*{user.points_for_next_level:,} points until next level.*"
+                progress.append(f"{user.points_for_next_level:,} points until next level.")
+            if self.member_id == self.owner:
+                source = {"both": "Both reputation and activity", "reputation": "Only reputation", "activity": "Only activity"}
+                progress.append(f"{source[extension.settings['level_points']]} points count toward your level.")
+            if progress:
+                text += f"\n\n*{' '.join(progress)}*"
             self.section(text, avatar_thumbnail(member))
         else:
             self.text("That member is no longer in this server.")
