@@ -219,7 +219,9 @@ class Showcase:
                                         (discord.ReactionType.burst, reaction.burst_count)):
                         if count:
                             voters.update({user.id async for user in reaction.users(limit=None, type=kind)
-                                           if not user.bot and not user.system and user.id != message.author.id})
+                                           if not user.bot and not user.system and user.id != message.author.id
+                                           and (moderation is None or not moderation.reaction_rejected(
+                                               guild.id, message.id, user.id, reaction.emoji, kind))})
                 winner, votes = winners.get(key, (None, 0))
                 tally = len(voters)
                 if tally >= minimum and (winner is None or (tally, -message.id) > (votes, -winner.id)):

@@ -8,12 +8,16 @@ from urllib.parse import unquote, urlsplit
 import discord
 from discord.ext import commands, tasks
 
+from leonof.messages import message_view
 from leonof.util import logger
 
 
 MAX_LIMIT = 100
 MAX_WINDOW_SECONDS = 300
-MAX_TIMEOUT_SECONDS = 28 * 24 * 60 * 60
+MAX_REACTION_WINDOW_MINUTES = 60
+MAX_TIMEOUT_MINUTES = 28 * 24 * 60
+ACTIONS = {"block": "Block", "kick": "Kick", "timeout": "Timeout"}
+ACTION_PRIORITY = {"block": 0, "timeout": 1, "kick": 2}
 LINK = re.compile(r'(?<![\w.@])(?:https?://|www\.|discord\.gg/|discord(?:app)?\.com/invite/)[^\s<>"`|]+', re.I)
 DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 
@@ -72,12 +76,24 @@ def blocked_link(content, settings):
     return False
 
 
+def content_rules(content, settings):
+    folded = content.casefold()
+    rules = []
+    if any(term.casefold() in folded for term in settings["content_terms"]):
+        rules.append(("content", "Blocked content"))
+    if settings["link_mode"] != "off" and blocked_link(content, settings):
+        rules.append(("link", "Blocked link"))
+    return rules
+
+
 class Moderation(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.recent = {}
-        self.timing_out = set()
+        self.recent_reactions = {}
+        self.enforcing = set()
         self.rejected = set()
+        self.rejected_reactions = {}
 
     async def cog_load(self):
         self.expire_history.start()
@@ -91,13 +107,15 @@ class Moderation(commands.Cog):
 
     @tasks.loop(minutes=1)
     async def expire_history(self):
-        cutoff = monotonic() - MAX_WINDOW_SECONDS
-        self.recent = {key: history for key, history in self.recent.items() if history[0] > cutoff}
+        now = monotonic()
+        self.recent = {key: history for key, history in self.recent.items() if history[0] > now - MAX_WINDOW_SECONDS}
+        self.recent_reactions = {key: times for key, times in self.recent_reactions.items()
+                                 if times[-1] > now - MAX_REACTION_WINDOW_MINUTES * 60}
 
-    def spam_rule(self, key, channel_id, settings):
+    def spam_rules(self, key, channel_id, settings):
         message_limit, channel_limit = settings["message_limit"], settings["channel_limit"]
         if not (message_limit or channel_limit):
-            return None
+            return []
         now = monotonic()
         _, messages, channels = self.recent.get(key) or (0, deque(maxlen=MAX_LIMIT + 1), {})
         self.recent[key] = (now, messages, channels)
@@ -114,11 +132,84 @@ class Moderation(commands.Cog):
             channels[channel_id] = now
             if len(channels) > MAX_LIMIT:
                 del channels[next(iter(channels))]
+        rules = []
         if message_limit and len(messages) > message_limit:
-            return "Message spam"
+            rules.append(("message", "Message spam"))
         if channel_limit and len(channels) >= channel_limit:
-            return "Channel spam"
-        return None
+            rules.append(("channel", "Channel spam"))
+        return rules
+
+    def action(self, settings, prefix, reason):
+        if prefix == "link":
+            return "block", 0, reason
+        action = settings[f"{prefix}_action"]
+        return action, settings[f"{prefix}_timeout_minutes"] if action == "timeout" else 0, reason
+
+    async def log_action(self, guild, lines):
+        channel_id = self.settings(guild.id).get("log_channel_id")
+        if channel_id is None:
+            return
+        try:
+            channel = guild.get_channel(channel_id) or await guild.fetch_channel(channel_id)
+            await channel.send(view=message_view("## Moderation\n" + "\n".join(lines)),
+                               allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as error:
+            logger.warning(f"Could not send moderation log to channel {channel_id} in guild {guild.id}. {error}")
+
+    async def enforce(self, member, channel_id, action, minutes, rule, remove, *, item):
+        guild = member.guild
+        status = []
+        removed = True
+        try:
+            await remove()
+            status.append(f"Removed {item}.")
+        except discord.NotFound:
+            status.append(f"The {item} was already gone.")
+        except discord.HTTPException as error:
+            removed = False
+            status.append(f"Could not remove {item}.")
+            logger.warning(f"Could not remove moderated {item} in guild {guild.id}, channel {channel_id}. {error}")
+
+        key = (guild.id, member.id, action)
+        if action != "block" and key not in self.enforcing:
+            self.enforcing.add(key)
+            reason = f"Leonof moderation. {rule}"
+            try:
+                if action == "kick":
+                    await member.kick(reason=reason)
+                    status.append("Kicked member.")
+                elif member.is_timed_out():
+                    status.append("Member was already timed out.")
+                else:
+                    await member.timeout(timedelta(minutes=minutes), reason=reason)
+                    status.append(f"Timed out member for {minutes:,} min.")
+            except discord.HTTPException as error:
+                status.append(f"Could not {action} member.")
+                logger.warning(f"Could not {action} member {member.id} in guild {guild.id}. {error}")
+            finally:
+                self.enforcing.discard(key)
+        await self.log_action(guild, [f"**Rule:** {rule}", f"**Member:** {member.mention}", f"**Channel:** <#{channel_id}>",
+                                      f"**Action:** {ACTIONS[action]}", " ".join(status)])
+        return removed
+
+    async def pre_ban(self, guild, moderator, user_id, reason):
+        if user_id in (guild.owner_id, moderator.id, self.bot.user.id):
+            raise ValueError("Choose a different Discord user ID.")
+        target = guild.get_member(user_id)
+        if target is None:
+            try:
+                target = await guild.fetch_member(user_id)
+            except discord.NotFound:
+                pass
+        if target is not None and moderator.id != guild.owner_id and target.top_role >= moderator.top_role:
+            raise ValueError("You can only ban members below your highest role.")
+        audit_reason = f"Requested by {moderator.id}. {reason or 'Pre-ban by Discord user ID.'}"
+        try:
+            await guild.ban(discord.Object(id=user_id), delete_message_seconds=0, reason=audit_reason)
+        except discord.NotFound:
+            raise ValueError("Discord could not find that user ID.") from None
+        await self.log_action(guild, ["**Action:** Ban by ID", f"**User ID:** {user_id}", f"**Admin:** {moderator.mention}",
+                                      f"**Reason:** {discord.utils.escape_markdown(reason)}" if reason else "Banned user."])
 
     async def moderate(self, message, *, edited=False):
         member = message.author
@@ -129,39 +220,68 @@ class Moderation(commands.Cog):
         if not settings.get("enabled"):
             return False
         key = (message.guild.id, member.id)
-        rule = None if edited else self.spam_rule(key, message.channel.id, settings)
-        if rule is None and settings["link_mode"] != "off" and blocked_link(message.content, settings):
-            rule = "Blocked link"
-        if rule is None:
+        rules = [] if edited else self.spam_rules(key, message.channel.id, settings)
+        rules.extend(content_rules(message.content, settings))
+        if not rules:
             return False
-
+        action, minutes, rule = max((self.action(settings, prefix, reason) for prefix, reason in rules),
+                                    key=lambda action: (ACTION_PRIORITY[action[0]], action[1]))
         message_key = (message.guild.id, message.id)
         self.rejected.add(message_key)
-        try:
-            await message.delete()
-        except discord.NotFound:
+        if await self.enforce(member, message.channel.id, action, minutes, rule, message.delete, item="message"):
             self.rejected.discard(message_key)
-        except discord.HTTPException as error:
-            logger.warning(f"Could not delete moderated message {message.id} in guild {message.guild.id}. {error}")
-        else:
-            self.rejected.discard(message_key)
+        return True
 
-        if key not in self.timing_out and not member.is_timed_out():
-            self.timing_out.add(key)
-            try:
-                await member.timeout(timedelta(seconds=settings["timeout_seconds"]), reason=f"Leonof moderation. {rule}")
-            except discord.HTTPException as error:
-                logger.warning(f"Could not time out member {member.id} in guild {message.guild.id}. {error}")
-            finally:
-                self.timing_out.discard(key)
+    def reaction_key(self, user_id, emoji, kind):
+        return user_id, getattr(emoji, "id", None) or str(emoji).replace("\ufe0f", ""), kind
+
+    def reaction_rejected(self, guild_id, message_id, user_id, emoji, kind):
+        return self.reaction_key(user_id, emoji, kind) in self.rejected_reactions.get((guild_id, message_id), ())
+
+    def forget_rejected_reaction(self, payload):
+        message_key = (payload.guild_id, payload.message_id)
+        reactions = self.rejected_reactions.get(message_key)
+        key = self.reaction_key(payload.user_id, payload.emoji, payload.type)
+        if reactions is None or key not in reactions:
+            return False
+        reactions.remove(key)
+        if not reactions:
+            del self.rejected_reactions[message_key]
+        return True
+
+    async def moderate_reaction(self, payload):
+        member = payload.member
+        if payload.guild_id is None or member is None or member.bot or member.guild_permissions.administrator:
+            return False
+        settings = self.settings(payload.guild_id)
+        limit = settings.get("reaction_limit", 0)
+        if not settings.get("enabled") or not limit:
+            return False
+        key = (payload.guild_id, payload.user_id)
+        times = self.recent_reactions.setdefault(key, deque(maxlen=MAX_LIMIT + 1))
+        now = monotonic()
+        cutoff = now - settings["reaction_window_minutes"] * 60
+        while times and times[0] <= cutoff:
+            times.popleft()
+        times.append(now)
+        if len(times) <= limit:
+            return False
+
+        message_key = (payload.guild_id, payload.message_id)
+        self.rejected_reactions.setdefault(message_key, set()).add(self.reaction_key(payload.user_id, payload.emoji, payload.type))
+        channel = self.bot.get_partial_messageable(payload.channel_id, guild_id=payload.guild_id)
+        message = channel.get_partial_message(payload.message_id)
+        action, minutes, rule = self.action(settings, "reaction", "Reaction spam")
+        await self.enforce(member, payload.channel_id, action, minutes, rule,
+                           lambda: message.remove_reaction(payload.emoji, member), item="reaction")
         return True
 
     @commands.Cog.listener()
     async def on_raw_message_edit(self, payload):
         settings = self.settings(payload.guild_id)
-        if not settings.get("enabled") or settings["link_mode"] == "off" or "content" not in payload.data:
+        if not settings.get("enabled") or "content" not in payload.data:
             return
-        if not blocked_link(payload.data["content"], settings):
+        if not content_rules(payload.data["content"], settings):
             return
         try:
             channel = self.bot.get_channel(payload.channel_id) or await self.bot.fetch_channel(payload.channel_id)
@@ -176,10 +296,13 @@ class Moderation(commands.Cog):
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
         self.rejected.discard((payload.guild_id, payload.message_id))
+        self.rejected_reactions.pop((payload.guild_id, payload.message_id), None)
 
     @commands.Cog.listener()
     async def on_raw_bulk_message_delete(self, payload):
         self.rejected.difference_update((payload.guild_id, message_id) for message_id in payload.message_ids)
+        for message_id in payload.message_ids:
+            self.rejected_reactions.pop((payload.guild_id, message_id), None)
 
 
 async def setup(bot):

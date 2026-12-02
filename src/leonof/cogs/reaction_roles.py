@@ -11,7 +11,7 @@ class ReactionRoles(commands.Cog):
     # Listeners
 
     @commands.Cog.listener()
-    async def on_raw_reaction_add(self, payload):
+    async def on_allowed_reaction_add(self, payload):
         extension = self.bot.guild_settings.get(payload.guild_id, {}).get(self.name)
         if not extension or not extension.settings.get("enabled") or payload.user_id == self.bot.user.id:
             return
@@ -68,7 +68,7 @@ class ReactionRoles(commands.Cog):
                         await message.remove_reaction(emoji, member)
 
     @commands.Cog.listener()
-    async def on_raw_reaction_remove(self, payload):
+    async def on_allowed_reaction_remove(self, payload):
         extension = self.bot.guild_settings.get(payload.guild_id, {}).get(self.name)
         if not extension or not extension.settings.get("enabled") or payload.user_id == self.bot.user.id:
             return

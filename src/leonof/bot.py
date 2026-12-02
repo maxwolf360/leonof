@@ -65,6 +65,19 @@ class LeonofBot(commands.Bot):
         self.dispatch("allowed_message", message)
         await super().on_message(message)
 
+    async def on_raw_reaction_add(self, payload):
+        moderation = self.get_cog("Moderation")
+        if moderation is not None:
+            if await moderation.moderate_reaction(payload):
+                return
+            moderation.forget_rejected_reaction(payload)
+        self.dispatch("allowed_reaction_add", payload)
+
+    async def on_raw_reaction_remove(self, payload):
+        moderation = self.get_cog("Moderation")
+        if moderation is None or not moderation.forget_rejected_reaction(payload):
+            self.dispatch("allowed_reaction_remove", payload)
+
     async def on_command_error(self, ctx, error):
         if isinstance(error, commands.CommandNotFound):
             return

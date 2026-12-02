@@ -9,6 +9,7 @@ SCHEMA_UPDATES = {
     (1, 4): "migrations/1.4.sql", (1, 5): "migrations/1.5.sql", (1, 6): "migrations/1.6.sql", (1, 7): "migrations/1.7.sql",
     (1, 8): "migrations/1.8.sql", (1, 9): "migrations/1.9.sql", (1, 10): "migrations/1.10.sql",
     (1, 11): "migrations/1.11.sql", (1, 12): "migrations/1.12.sql",
+    (1, 13): "migrations/1.13.sql",
 }
 SCHEMA_LOCK = (0x4C454F4E, 1)
 RUNTIME_LOCK = (0x4C454F4E, 2)

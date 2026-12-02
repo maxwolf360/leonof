@@ -80,11 +80,11 @@ class Reputation(commands.Cog):
             await user.award_message_activity(message, points)
 
     @commands.Cog.listener()
-    async def on_raw_reaction_add(self, payload):
+    async def on_allowed_reaction_add(self, payload):
         await self.handle_reaction(payload, removed=False)
 
     @commands.Cog.listener()
-    async def on_raw_reaction_remove(self, payload):
+    async def on_allowed_reaction_remove(self, payload):
         await self.handle_reaction(payload, removed=True)
 
     async def handle_reaction(self, payload, *, removed):
@@ -331,11 +331,12 @@ class ReputationUser:
             points = self.settings["reactions"][reaction_key]
             deadline = message.created_at + timedelta(minutes=self.settings["max_message_age_minutes"])
             awarded = await self.db_reaction_history.award(
-                self.member.id, reacter_id, message.id, self.guild.id, reaction_key, points, deadline
+                self.member.id, reacter_id, message.id, self.guild.id, reaction_key, points, deadline,
+                cap=self.settings["reputation_per_message_cap"],
             )
-            if awarded:
+            if awarded is not None:
                 await self.refresh_progress()
-                await self.announce_reaction(message, label, reacter_id, points, removed=False)
+                await self.announce_reaction(message, label, reacter_id, awarded, removed=False)
 
     async def lose_reaction(self, message: discord.Message, reaction_key: str, reacter_id: int, *, label: str):
         async with self.lock:

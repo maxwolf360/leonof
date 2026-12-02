@@ -36,6 +36,8 @@ Choose a channel in **Welcome settings**, then enable welcome messages in **Feat
 
 Reputation points come from configured emoji reactions to your messages in the server's reputation reaction channels. The message must have an attachment or embed and be within the configured age limit. Only reactions from other users count. In **Reputation reactions**, enter a Unicode emoji or paste a custom emoji or its Discord ID to set an award.
 
+Use **Set reputation cap** in **Reputation reactions** to limit the total positive reputation one member can give on one message, across all emoji. Leonof awards up to the remaining cap. Removing a reaction frees the amount it awarded while the reaction award is still reversible. Set the cap to zero to disable it.
+
 Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award when Leonof receives it. Those two awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
 
 Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Reputation announcements**, or to adjust a member's points. Activity point changes update levels and roles silently.
@@ -52,11 +54,15 @@ Under **Manage groups → Create group**, pick the channel and message, then cho
 
 ### Moderation
 
-Use **Server settings → Moderation** to configure the rules, then enable **Moderation** in **Feature switches**. Leonof deletes a message that triggers a rule and times out its author for the configured duration (60 seconds by default). Moderation runs before activity awards and Showcase. Administrators, bots, and webhooks are exempt. Leonof needs **Manage Messages** in the channels it moderates and **Moderate Members** with a role above the members it can time out.
+Use **Server settings → Moderation** to configure the rules, then enable **Moderation** in **Feature switches**. **Block** removes the triggering message or reaction. **Kick** and **Timeout** remove it and apply the selected penalty. Configure timeout durations in minutes for each rule. If a message triggers several rules, Leonof applies the strongest action. Moderation runs before activity awards, reaction roles, and Showcase. Administrators, bots, and webhooks are exempt from automatic moderation.
 
 - **Message limit** allows up to the configured number of messages per member across the server in a rolling window. With 5 messages per 10 seconds, the sixth triggers the rule.
 - **Channel spam threshold** triggers when a member posts in the configured number of distinct channels within a rolling window. With 5 channels in 5 seconds, posting in the fifth triggers the rule. Set either spam limit to zero to turn that rule off.
-- **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invite links, including links added in an edit. In **Allowlist**, each link must match a rule. In **Blocklist**, any matching link triggers the rule. Enter domains or Python regular expressions, one per line. Domain rules match both the domain and its subdomains. Regular expressions match against the extracted URL.
+- **Reaction spam** limits how many reactions a member can add across the server within a rolling window measured in minutes. Set the limit to zero to turn it off.
+- **Content blocklist** matches case-insensitive terms or phrases anywhere in a message, including edits. Enter one term per line and choose one action for the list.
+- **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invite links, including links added in an edit. In **Allowlist**, each link must match a rule. In **Blocklist**, any matching link triggers the rule. Enter domains or Python regular expressions, one per line. Domain rules match both the domain and its subdomains. Regular expressions match against the extracted URL. Link violations use **Block**.
+
+Select a **Moderation log channel** where Leonof can send messages to record actions. Use **Ban by Discord ID** to ban a user even if they haven't joined. Leonof needs **Manage Messages** to remove messages and reactions, **Kick Members** or **Moderate Members** for the corresponding actions, and **Ban Members** to pre-ban. Its role must be above the roles of the members it acts on.
 
 ### Scheduled messages
 

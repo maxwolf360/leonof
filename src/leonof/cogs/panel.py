@@ -21,7 +21,9 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from leonof.cogs.currency import CurrencyGift, Exchange, Gift, Purchase, amount_label, payday_window
-from leonof.cogs.moderation import MAX_LIMIT, MAX_TIMEOUT_SECONDS, MAX_WINDOW_SECONDS, parse_link_rules
+from leonof.cogs.moderation import (
+    ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS, parse_link_rules,
+)
 from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
 from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
@@ -99,11 +101,11 @@ SETTINGS_PARENTS = {
 }
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"status"}
 FEATURES = {
+    "moderation": ("Moderation", "moderation", "Set spam limits, filter links and content, and manage moderation actions."),
     "welcome": ("Welcome messages", "welcome", "Greet new members and remove their welcome messages when they leave."),
     "reputation": ("Points", "points_settings", "Set up reputation and activity awards, levels, and announcements."),
     "reaction_roles": ("Reaction roles", "reaction_roles", "Publish posts and let members pick roles by reacting."),
     "currency": ("Currency", "currency_settings", "Configure payday and point exchanges, and manage collectible items."),
-    "moderation": ("Moderation", "moderation", "Set message, channel, and link rules."),
 }
 TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
 MESSAGE_CHANNELS = [
@@ -673,6 +675,9 @@ class PanelView(ui.LayoutView):
             ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
             ("Introductory text (optional)", text_input(limit=3600, paragraph=True, required=False)),
         ], publish_dashboard)
+        if self.extension("moderation"):
+            label, page, description = FEATURES["moderation"]
+            self.section(f"**{label}**\n{description}", self.link(page))
         self.section(
             "### Feature switches\nChoose which features are enabled in this server.",
             self.link("features", style=discord.ButtonStyle.primary),
@@ -681,7 +686,7 @@ class PanelView(ui.LayoutView):
         self.container.add_item(ui.Separator())
         self.text("### Configure features")
         for extension, (label, page, description) in FEATURES.items():
-            if self.extension(extension):
+            if extension != "moderation" and self.extension(extension):
                 self.section(f"**{label}**\n{description}", self.link(page))
         self.section("**Scheduled messages**\nSend one-time or recurring reminders.", self.link("scheduled_messages"))
         self.section("**Showcase**\nFeature the image or video post with the most votes.", self.link("showcase"))
@@ -818,18 +823,50 @@ class PanelView(ui.LayoutView):
     async def show_moderation(self, interaction):
         settings = self.extension("moderation").settings
         modes = {"off": "Off", "allowlist": "Allowlist", "blocklist": "Blocklist"}
-        message_limit = settings["message_limit"]
-        channel_limit = settings["channel_limit"]
-        message_status = f"{message_limit} per {settings['message_window_seconds']} seconds" if message_limit else "Off"
-        channel_status = f"{channel_limit} channels in {settings['channel_window_seconds']} seconds" if channel_limit else "Off"
 
-        async def spam(event, messages, message_seconds, channels, channel_seconds):
-            return await self.save("moderation", {
-                "message_limit": integer(messages, "Message limit", maximum=MAX_LIMIT),
-                "message_window_seconds": integer(message_seconds, "Message window", minimum=1, maximum=MAX_WINDOW_SECONDS),
-                "channel_limit": integer(channels, "Channel threshold", maximum=MAX_LIMIT),
-                "channel_window_seconds": integer(channel_seconds, "Channel window", minimum=1, maximum=MAX_WINDOW_SECONDS),
-            })
+        def action_fields(prefix):
+            return [
+                ("Action", ui.Select(options=choices(ACTIONS, settings[f"{prefix}_action"]))),
+                ("Timeout minutes (for Timeout)", text_input(settings[f"{prefix}_timeout_minutes"], required=False)),
+            ]
+
+        def action_changes(prefix, selection, minutes):
+            if len(selection) != 1 or selection[0] not in ACTIONS:
+                raise ValueError("Choose a moderation action.")
+            changes = {f"{prefix}_action": selection[0]}
+            if selection[0] == "timeout":
+                changes[f"{prefix}_timeout_minutes"] = integer(minutes, "Timeout minutes", minimum=1, maximum=MAX_TIMEOUT_MINUTES)
+            return changes
+
+        def action_label(prefix):
+            action = settings[f"{prefix}_action"]
+            if action == "timeout":
+                return f"Timeout for {settings[f'{prefix}_timeout_minutes']:,} min"
+            return ACTIONS[action]
+
+        self.text(f"**Status:** {toggle_status(settings['enabled'])}")
+        for prefix, label, window_field, unit, max_window in (
+            ("message", "Message spam", "message_window_seconds", "seconds", MAX_WINDOW_SECONDS),
+            ("channel", "Channel spam", "channel_window_seconds", "seconds", MAX_WINDOW_SECONDS),
+            ("reaction", "Reaction spam", "reaction_window_minutes", "minutes", MAX_REACTION_WINDOW_MINUTES),
+        ):
+            limit = settings[f"{prefix}_limit"]
+            count_label = "Distinct channels to trigger" if prefix == "channel" else "Maximum per member"
+            threshold = f"{limit} channels in" if prefix == "channel" else f"{limit} per"
+            status = f"{threshold} {settings[window_field]} {unit} · {action_label(prefix)}" if limit else "Off"
+
+            async def save_limit(event, count, window, selection, minutes, *, prefix=prefix,
+                                 window_field=window_field, max_window=max_window):
+                return await self.save("moderation", action_changes(prefix, selection, minutes) | {
+                    f"{prefix}_limit": integer(count, "Limit", maximum=MAX_LIMIT),
+                    window_field: integer(window, "Window", minimum=1, maximum=max_window),
+                })
+
+            self.section(f"**{label}:** {status}", self.form(f"Edit {label.lower()}", [
+                (f"{count_label} (0 = off)", text_input(limit)),
+                (f"Window in {unit}", text_input(settings[window_field])),
+                *action_fields(prefix),
+            ], save_limit))
 
         async def links(event, selection, domains, patterns):
             if len(selection) != 1 or selection[0] not in modes:
@@ -837,17 +874,6 @@ class PanelView(ui.LayoutView):
             domains, patterns = parse_link_rules(domains, patterns)
             return await self.save("moderation", {"link_mode": selection[0], "link_domains": domains, "link_patterns": patterns})
 
-        async def timeout(event, value):
-            seconds = integer(value, "Timeout seconds", minimum=1, maximum=MAX_TIMEOUT_SECONDS)
-            return await self.save("moderation", {"timeout_seconds": seconds})
-
-        self.text(f"**Status:** {toggle_status(settings['enabled'])}")
-        self.section(f"**Message limit:** {message_status}\n**Channel spam threshold:** {channel_status}", self.form("Edit spam limits", [
-            ("Maximum messages per member (0 = off)", text_input(message_limit)),
-            ("Message window in seconds", text_input(settings["message_window_seconds"])),
-            ("Distinct channels to trigger (0 = off)", text_input(channel_limit)),
-            ("Channel window in seconds", text_input(settings["channel_window_seconds"])),
-        ], spam))
         self.section(f"**Link policy:** {modes[settings['link_mode']]}\n"
                      f"{len(settings['link_domains'])} domain rules · {len(settings['link_patterns'])} regular expressions",
                      self.form("Edit link policy", [
@@ -857,9 +883,29 @@ class PanelView(ui.LayoutView):
                          ("Regular expressions, one per line", text_input("\n".join(settings["link_patterns"]), limit=2000,
                                                                           paragraph=True, required=False)),
                      ], links))
-        self.section(f"**Timeout:** {settings['timeout_seconds']:,} seconds", self.form("Edit timeout", [
-            ("Timeout duration in seconds", text_input(settings["timeout_seconds"])),
-        ], timeout))
+        async def content(event, value, selection, minutes):
+            terms = list(dict.fromkeys(line.strip() for line in value.splitlines() if line.strip()))
+            return await self.save("moderation", {"content_terms": terms} | action_changes("content", selection, minutes))
+
+        count = len(settings["content_terms"])
+        content_status = f"{count} terms · {action_label('content')}" if count else "Off"
+        self.section(f"**Content blocklist:** {content_status}", self.form("Edit content blocklist", [
+            ("Terms or phrases, one per line", text_input("\n".join(settings["content_terms"]), limit=2000,
+                                                          paragraph=True, required=False)),
+            *action_fields("content"),
+        ], content))
+
+        async def pre_ban(event, value, reason):
+            user_id = integer(value, "Discord user ID", minimum=1, maximum=2**64 - 1)
+            await self.bot.get_cog("Moderation").pre_ban(self.guild, event.user, user_id, reason.strip())
+            return f"Banned Discord user `{user_id}`."
+
+        self.section("**Pre-ban by ID**\nBan a Discord user even if they haven’t joined this server.", self.form("Ban by Discord ID", [
+            ("Discord user ID to ban", text_input(limit=20)),
+            ("Reason (optional)", text_input(limit=400, required=False)),
+        ], pre_ban))
+        self.text(f"**Moderation log:** {channel_name(settings['log_channel_id'])}")
+        self.channel_setting("moderation", "log_channel_id", "Moderation log channel")
 
     async def show_showcase(self, interaction):
         showcase = self.cog.showcase
@@ -1919,6 +1965,14 @@ class PanelView(ui.LayoutView):
         self.row(self.form("Set message age", [
             ("Maximum age in minutes", text_input(settings["max_message_age_minutes"]))
         ], age))
+        cap = settings["reputation_per_message_cap"]
+        cap_label = f"{cap:,}" if cap else "Off"
+
+        async def set_cap(event, value):
+            return await self.save("reputation", {"reputation_per_message_cap": integer(value, "Reputation cap")})
+
+        self.section(f"**Reputation cap per giver per message:** {cap_label}",
+                     self.form("Set reputation cap", [("Points per giver per message (0 = off)", text_input(cap))], set_cap))
         self.channel_list("reaction_channels", TEXT_CHANNELS)
 
         self.container.add_item(ui.Separator())
