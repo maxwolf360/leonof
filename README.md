@@ -38,9 +38,9 @@ Reputation points come from configured emoji reactions to your messages in the s
 
 Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award when Leonof receives it. Those two awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
 
-Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Reputation announcements**, or to adjust a member's reputation balance. Activity point changes update levels and roles silently.
+Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Reputation announcements**, or to adjust a member's points. Activity point changes update levels and roles silently.
 
-In **Adjust points**, choose a member to open the editor with their current points balances.
+In **Adjust points**, choose a member to see both balances, then select reputation or activity and enter the new balance.
 
 Both balances count toward levels by default. Use **Levels and roles** to choose which points count, set thresholds or a curve, assign roles, and configure role stacking. With stacking disabled, a member keeps the role for their highest qualifying level that has one. Use **Recalculate roles** to apply changed leveling settings to existing members. The leaderboard continues to rank members by reputation points.
 

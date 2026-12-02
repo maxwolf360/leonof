@@ -202,6 +202,13 @@ class ReputationUser:
             thresholds[self.level] - self.level_points if self.level < len(thresholds) else None
         )
 
+    def next_level_text(self):
+        if self.points_for_next_level is None:
+            return ""
+        sources = {"both": "reputation or activity", "reputation": "reputation", "activity": "activity"}
+        source = sources[self.settings["level_points"]]
+        return f"{self.points_for_next_level:,} {source} points until next level."
+
     async def refresh_progress(self, *, announce=True):
         old_level = self.level
         await self.read_points()
@@ -279,12 +286,13 @@ class ReputationUser:
                     thumbnail=True,
                 )
 
-    async def set_points(self, points: int):
+    async def set_points(self, points: int, *, activity: bool = False):
         async with self.lock:
             await self.async_init()
-            await self.db_points.set(self.member.id, "points_received", points)
-            await self.refresh_progress()
-            if self.settings["verbose_messages"]:
+            column = "activity_points" if activity else "points_received"
+            await self.db_points.set(self.member.id, column, points)
+            await self.refresh_progress(announce=not activity)
+            if not activity and self.settings["verbose_messages"]:
                 await self.send_notice(
                     "verbose_messages_channel_id",
                     f"💻 An admin set {self.member.mention}’s reputation points to {points}.",
@@ -347,8 +355,8 @@ class ReputationUser:
         outcome = "Removed" if removed else "Reaction"
         amount = -points if removed else points
         details = f"**{outcome}:** {emoji}\n**Points:** {amount:,}\n**Message:** {message.jump_url}"
-        if self.points_for_next_level is not None:
-            details += f"\n\n*{self.points_for_next_level:,} points until next level.*"
+        if progress := self.next_level_text():
+            details += f"\n\n*{progress}*"
         if removed:
             await self.send_notice("verbose_messages_channel_id", f"{description}\n{details}")
         else:

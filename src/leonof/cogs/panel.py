@@ -937,7 +937,7 @@ class PanelView(ui.LayoutView):
         self.section("**Leveling**\nSet point thresholds and configure level roles.", self.link("leveling"))
         self.section("**Reputation announcements**\nChoose where Leonof posts reputation updates and related level and role changes.",
                      self.link("announcements"))
-        self.section("**Member adjustments**\nManually set a member’s reputation balance.", self.link("point_tools", "Adjust points"))
+        self.section("**Member adjustments**\nSet a member’s reputation or activity points.", self.link("point_tools", "Adjust points"))
         self.row(self.export("reputation"))
 
     async def show_currency_settings(self, interaction):
@@ -1754,14 +1754,8 @@ class PanelView(ui.LayoutView):
             await user.async_init()
             text = (f"**Reputation points:** {user.points_received:,}\n"
                     f"**Activity points:** {user.activity_points:,}\n**Level:** {user.level}")
-            progress = []
-            if user.points_for_next_level is not None:
-                progress.append(f"{user.points_for_next_level:,} points until next level.")
-            if self.member_id == self.owner:
-                source = {"both": "Both reputation and activity", "reputation": "Only reputation", "activity": "Only activity"}
-                progress.append(f"{source[extension.settings['level_points']]} points count toward your level.")
-            if progress:
-                text += f"\n\n*{' '.join(progress)}*"
+            if progress := user.next_level_text():
+                text += f"\n\n*{progress}*"
             self.section(text, avatar_thumbnail(member))
         else:
             self.text("That member is no longer in this server.")
@@ -1912,7 +1906,8 @@ class PanelView(ui.LayoutView):
         if not settings["enabled"]:
             self.disabled(interaction, "Enable points to adjust a member’s balance.")
             return
-        self.text("Set a member’s reputation point balance. This can change their level and level roles.")
+        self.text("Set a member’s reputation or activity points. This can change their level and level roles.")
+        point_types = {"reputation": "Reputation points", "activity": "Activity points"}
 
         async def select_member(interaction, members):
             selected = members[0]
@@ -1924,19 +1919,23 @@ class PanelView(ui.LayoutView):
                 return (f"**Member:** {selected.mention}\n**Current reputation points:** {reputation:,}\n"
                         f"**Current activity points:** {activity:,}")
 
-            async def edit_points(event, value):
+            async def edit_points(event, selected_types, value):
                 current = self.extension("reputation").settings
                 if not current["enabled"]:
                     raise ValueError("Enable points first.")
-                points = integer(value, "Reputation points")
+                if len(selected_types) != 1 or selected_types[0] not in point_types:
+                    raise ValueError("Choose reputation or activity points.")
+                point_type = selected_types[0]
+                points = integer(value, "New balance")
                 member = await self.reputation_cog().fetch_member(self.guild, selected.id)
                 if member is None:
                     raise ValueError("That member is no longer in this server.")
-                await self.reputation_cog().points_user(current, member).set_points(points)
-                return f"Set {member.mention}’s reputation points to {points:,}."
+                await self.reputation_cog().points_user(current, member).set_points(points, activity=point_type == "activity")
+                return f"Set {member.mention}’s {point_types[point_type].lower()} to {points:,}."
 
             await self.form("Adjust member points", [
-                ("Reputation points", text_input()),
+                ("Point type", ui.Select(options=choices(point_types))),
+                ("New balance", text_input()),
             ], edit_points, summary=summary).callback(interaction)
 
         self.select(ui.UserSelect(placeholder="Choose a member"), select_member)
