@@ -13,10 +13,18 @@ from leonof.util import logger
 
 
 DEFAULT_SETTINGS = {
-    "enabled": False, "source_channels": [], "destination_id": None, "emoji_id": None,
+    "enabled": False, "source_channels": [], "destination_id": None, "emoji_id": None, "emoji_text": None,
     "minimum_votes": 3, "award": 0, "round_days": 7, "round_weekday": 0, "close_time": time(0), "time_zone": "UTC",
     "starts_at": None, "ends_at": None, "winner_per_channel": False,
 }
+
+
+def reaction_key(emoji):
+    return getattr(emoji, "id", None) or str(emoji).replace("\ufe0f", "")
+
+
+def voting_emoji_key(settings):
+    return settings["emoji_id"] or (reaction_key(settings["emoji_text"]) if settings["emoji_text"] else None)
 
 
 def media_urls(message):
@@ -94,6 +102,7 @@ class Showcase:
     async def save(self, guild, changes):
         old = await self.settings(guild.id)
         new = old | changes
+        vote_key = voting_emoji_key(new)
         if new["enabled"]:
             if new["emoji_id"]:
                 emoji = guild.get_emoji(new["emoji_id"])
@@ -104,10 +113,10 @@ class Showcase:
             if new["destination_id"]:
                 showcase_channel(guild, new["destination_id"], source=False)
 
-        if new["enabled"] and new["source_channels"] and new["destination_id"] and new["emoji_id"]:
+        if new["enabled"] and new["source_channels"] and new["destination_id"] and vote_key:
             now = discord.utils.utcnow()
             schedule_changed = any(new[key] != old[key] for key in ("round_days", "round_weekday", "close_time", "time_zone"))
-            reset = new["emoji_id"] != old["emoji_id"] and old["starts_at"] is not None and old["starts_at"] <= now
+            reset = vote_key != voting_emoji_key(old) and old["starts_at"] is not None and old["starts_at"] <= now
             if (old["starts_at"] is None or (schedule_changed and old["starts_at"] > now)
                     or (reset and old["ends_at"] <= now)):
                 start, end = round_bounds(new, now)
@@ -135,9 +144,9 @@ class Showcase:
             start, _ = round_bounds(settings, message.created_at, end)
         if message.created_at < start:
             return
-        emoji = message.guild.get_emoji(settings["emoji_id"])
-        if emoji and not any(getattr(reaction.emoji, "id", None) == emoji.id and reaction.me
-                             for reaction in message.reactions):
+        emoji = message.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
+        vote_key = voting_emoji_key(settings)
+        if emoji and not any(reaction.me and reaction_key(reaction.emoji) == vote_key for reaction in message.reactions):
             await message.add_reaction(emoji)
 
     async def seed_embed(self, payload):
@@ -185,6 +194,7 @@ class Showcase:
     async def close_round(self, guild, settings):
         minimum = settings["minimum_votes"]
         per_channel = settings["winner_per_channel"]
+        vote_key = voting_emoji_key(settings)
         winners = {}
         for channel_id in settings["source_channels"]:
             if guild.get_channel(channel_id) is None:
@@ -192,16 +202,16 @@ class Showcase:
             channel = showcase_channel(guild, channel_id, source=True)
             key = channel_id if per_channel else None
             async for message in channel.history(limit=None, after=settings["starts_at"], before=settings["ends_at"]):
-                reaction = next((reaction for reaction in message.reactions
-                                 if getattr(reaction.emoji, "id", None) == settings["emoji_id"]), None)
-                if reaction is None or reaction.count < minimum or not is_entry(message):
+                reactions = [reaction for reaction in message.reactions if reaction_key(reaction.emoji) == vote_key]
+                if sum(reaction.count for reaction in reactions) < minimum or not is_entry(message):
                     continue
                 voters = set()
-                for kind, count in ((discord.ReactionType.normal, reaction.normal_count),
-                                    (discord.ReactionType.burst, reaction.burst_count)):
-                    if count:
-                        voters.update({user.id async for user in reaction.users(limit=None, type=kind)
-                                       if not user.bot and not user.system and user.id != message.author.id})
+                for reaction in reactions:
+                    for kind, count in ((discord.ReactionType.normal, reaction.normal_count),
+                                        (discord.ReactionType.burst, reaction.burst_count)):
+                        if count:
+                            voters.update({user.id async for user in reaction.users(limit=None, type=kind)
+                                           if not user.bot and not user.system and user.id != message.author.id})
                 winner, votes = winners.get(key, (None, 0))
                 tally = len(voters)
                 if tally >= minimum and (winner is None or (tally, -message.id) > (votes, -winner.id)):

@@ -34,7 +34,7 @@ from leonof.messages import message_from_link, message_view
 from leonof.scheduled_messages import (
     FREQUENCIES, ScheduledMessages, delivery_channel, next_send, parse_schedule_time, scheduled_post_text,
 )
-from leonof.showcase import Showcase
+from leonof.showcase import Showcase, reaction_key, voting_emoji_key
 from leonof.util import logger
 
 
@@ -652,7 +652,7 @@ class PanelView(ui.LayoutView):
             currency_enabled = currency is not None and currency.settings["enabled"]
             body = body.strip()
             if not body:
-                body = f"Your personal dashboard for {name}, only visible to you."
+                body = f"Your personal dashboard for {name}."
                 reputation = self.extension("reputation")
                 if reputation and reputation.settings["enabled"]:
                     if currency_enabled:
@@ -818,7 +818,9 @@ class PanelView(ui.LayoutView):
     async def show_showcase(self, interaction):
         showcase = self.cog.showcase
         settings = await showcase.settings(self.guild.id)
-        emoji = self.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else None
+        vote_key = voting_emoji_key(settings)
+        custom_emoji = self.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else None
+        emoji_label = custom_emoji or settings["emoji_id"] or settings["emoji_text"]
         source_ids = settings["source_channels"]
         destination_id = settings["destination_id"]
         destination = self.guild.get_channel(destination_id) if destination_id else None
@@ -833,7 +835,7 @@ class PanelView(ui.LayoutView):
             f"**Status:** {toggle_status(settings['enabled'])}\n"
             f"**Source channels:** {sources}\n"
             f"**Showcase channel:** {channel_name(destination_id)}\n"
-            f"**Voting emoji:** {emoji or settings['emoji_id'] or 'None selected'}\n"
+            f"**Voting emoji:** {emoji_label or 'None selected'}\n"
             f"**Winners per round:** {winner_options[winner_mode]}\n"
             f"**Minimum votes:** {settings['minimum_votes']:,}\n"
             f"**Reputation points per winner:** {settings['award']:,}\n"
@@ -849,7 +851,7 @@ class PanelView(ui.LayoutView):
             )
         elif settings["enabled"]:
             self.text("Choose source channels, a showcase channel, and a voting emoji to schedule the first round.")
-        if settings["emoji_id"]:
+        if vote_key:
             self.text("-# Changing the voting emoji voids the current round. Only newer posts can enter with the new emoji.")
         if not settings["enabled"]:
             self.text("Set the channels and emoji and turn on Showcase in Feature switches to schedule the first round.")
@@ -862,17 +864,21 @@ class PanelView(ui.LayoutView):
             return "Showcase channels saved."
 
         async def update_voting(event, vote_emoji, minimum, award, confirmation=""):
+            vote_emoji = vote_emoji.strip()
+            unqualified = reaction_key(vote_emoji)
+            if emoji.is_emoji(unqualified) and not emoji.is_emoji(vote_emoji):
+                vote_emoji = unqualified
             key = reputation_emoji_key(vote_emoji)
-            if not key.isascii() or not key.isdecimal():
-                raise ValueError("Choose a custom emoji from this server.")
-            selected = self.guild.get_emoji(int(key))
-            if selected is None or not selected.is_usable():
-                raise ValueError("Choose a custom emoji from this server that Leonof can use.")
-            current = await showcase.settings(self.guild.id)
-            if current["emoji_id"] and current["emoji_id"] != selected.id and confirmation.strip() != "RESET":
+            changes = {"emoji_id": None, "emoji_text": key}
+            if key.isascii() and key.isdecimal():
+                selected = self.guild.get_emoji(int(key))
+                if selected is None or not selected.is_usable():
+                    raise ValueError("Choose a custom emoji from this server that Leonof can use.")
+                changes = {"emoji_id": selected.id, "emoji_text": None}
+            current = voting_emoji_key(await showcase.settings(self.guild.id))
+            if current and current != voting_emoji_key(changes) and confirmation.strip() != "RESET":
                 raise ValueError("Changing the voting emoji voids the current round. Type RESET to confirm.")
-            await showcase.save(self.guild, {
-                "emoji_id": selected.id,
+            await showcase.save(self.guild, changes | {
                 "minimum_votes": integer(minimum, "Minimum votes", minimum=1),
                 "award": integer(award, "Winner’s reputation points"),
             })
@@ -905,11 +911,11 @@ class PanelView(ui.LayoutView):
             ("Showcase channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, default_values=[destination] if destination else [])),
         ], update_channels)
         voting_fields = [
-            ("Custom voting emoji or ID", text_input(str(emoji) if emoji else settings["emoji_id"])),
+            ("Voting emoji or custom emoji ID", text_input(emoji_label)),
             ("Minimum votes", text_input(settings["minimum_votes"])),
             ("Reputation points per winner", text_input(settings["award"])),
         ]
-        if settings["emoji_id"]:
+        if vote_key:
             voting_fields.append(("Type RESET to change the emoji", text_input(limit=5, required=False)))
         weekdays = {"none": "No fixed weekday"} | {str(index): day for index, day in enumerate(day_name)}
         schedule_form = self.form("Edit schedule", [

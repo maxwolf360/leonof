@@ -129,7 +129,7 @@ class Currency(commands.Cog):
             value = amount_label(amount, settings)
             thumbnail = None
             if purchase is None:
-                text = f"{member.mention} collected their payday of {value}!"
+                text = f"💰 {member.mention} collected their payday of **{value}**!"
             else:
                 items = await self.db(guild.id).items(member.id, owned_only=True, item_id=purchase.item_id)
                 item = items[0] if items else {}
