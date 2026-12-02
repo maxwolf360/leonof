@@ -38,7 +38,7 @@ Reputation points come from configured emoji reactions to your messages in the s
 
 Use **Set reputation cap** in **Reputation reactions** to limit the total positive reputation one member can give on one message, across all emoji. Leonof awards up to the remaining cap. Removing a reaction frees the amount it awarded while the reaction award is still reversible. Set the cap to zero to disable it.
 
-Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award when Leonof receives it. Those two awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
+Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award. Media awards use the same image, video, and embed rules as Showcase and include qualifying previews Discord generates after posting. Both awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
 
 Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Reputation announcements**, or to adjust a member's points. Activity point changes update levels and roles silently.
 
@@ -76,7 +76,7 @@ Enable Showcase in **Server settings → Feature switches** and pick the source 
 
 Leonof adds the voting emoji to eligible posts in the source channels. Posts qualify with attached images or videos, direct image or video links that Discord recognizes as media, or animated `gifv` embeds with a video URL, such as some Imgur previews. Other Discord link previews are excluded. When Leonof closes a round, it tallies the reactions present on eligible posts made during that round. Each member can vote once per post. Votes from the author and bots are excluded. By default, the highest qualifying tally across all source channels wins. The earlier post wins ties. Under **Edit winners**, choose **One per source channel** to tally each channel separately and post each qualifying winner to the shared showcase channel. Each winner receives the configured reputation award. To make voting itself award points, configure the same emoji under **Reputation reactions**.
 
-Changing the voting emoji requires `RESET` confirmation and starts a fresh round. Turning Showcase off also ends the open round. After downtime Leonof tallies the overdue round and resumes the schedule from the current round.
+Changing the voting emoji requires `RESET` confirmation and starts a fresh round. Turning Showcase off also ends the open round. After downtime Leonof tallies the overdue round and resumes the schedule from the current round. On startup, Leonof checks the current round’s source channels and adds its voting emoji to eligible posts it missed.
 
 ### Currency and shop
 

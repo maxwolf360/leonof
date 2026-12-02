@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 
 import discord
 from discord import ui
@@ -15,6 +16,41 @@ def hyperlinks(content):
             if excess > 0:
                 url = url[:max(len(url) - excess, len(url.rstrip(closing)))]
         yield url if url.lower().startswith(("http://", "https://")) else f"https://{url}"
+
+
+def embed_media_urls(message):
+    if not message.embeds:
+        return
+    links = set(hyperlinks(message.content))
+    for embed in message.embeds:
+        if embed.type == "gifv":
+            if url := embed.video.proxy_url or embed.video.url:
+                yield url
+        elif embed.type == "image":
+            for image in (embed.image, embed.thumbnail):
+                if image.url in links:
+                    yield image.proxy_url or image.url
+                    break
+        elif embed.type == "video":
+            video = embed.video
+            if not video.url or video.url not in links:
+                continue
+            content_type = (video.content_type or "").split(";", 1)[0].strip().lower()
+            if content_type.startswith("video/") or (
+                content_type in ("", "application/octet-stream")
+                and urlsplit(video.url).path.lower().endswith((".mp4", ".webm", ".mov", ".m4v"))
+            ):
+                yield video.proxy_url or video.url
+
+
+def media_urls(message):
+    urls = [
+        attachment.url for attachment in message.attachments
+        if (attachment.content_type or "").startswith(("image/", "video/"))
+        or (attachment.width and attachment.height)
+    ]
+    urls.extend(embed_media_urls(message))
+    return list(dict.fromkeys(url for url in urls if url))
 
 
 def message_view(text: str, *, thumbnail: str | discord.File | None = None, filename: str | None = None,

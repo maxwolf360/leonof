@@ -91,12 +91,12 @@ class DbActivityHistory:
             row = await cur.fetchone()
             return row[0] if row else None
 
-    async def award(self, message_id: int, reaction: str, points: int, date: datetime) -> bool:
+    async def award(self, message_id: int, reaction: str, points: int, date: datetime, *, media_awarded=True) -> bool:
         async with self.db.cursor() as cur:
             await cur.execute(
                 """WITH award AS (
-                       INSERT INTO activity_history (guild_id, member_id, message_id, reaction, points, date)
-                       VALUES (%s, %s, %s, %s, %s, %s)
+                       INSERT INTO activity_history (guild_id, member_id, message_id, reaction, points, date, media_awarded)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT DO NOTHING
                        RETURNING guild_id, member_id, points
                    )
@@ -104,7 +104,23 @@ class DbActivityHistory:
                    SET activity_points = balance.activity_points + award.points
                    FROM award
                    WHERE balance.guild_id = award.guild_id AND balance.member_id = award.member_id""",
-                (self.guild_id, self.member_id, message_id, reaction, points, date)
+                (self.guild_id, self.member_id, message_id, reaction, points, date, media_awarded)
+            )
+            return cur.rowcount == 1
+
+    async def award_late_media(self, message_id: int, points: int) -> bool:
+        async with self.db.cursor() as cur:
+            await cur.execute(
+                """WITH award AS (
+                       UPDATE activity_history SET points = points + %s, media_awarded = true
+                       WHERE guild_id = %s AND member_id = %s AND message_id = %s AND reaction = '' AND NOT media_awarded
+                       RETURNING guild_id, member_id
+                   )
+                   UPDATE reputation_points AS balance
+                   SET activity_points = balance.activity_points + %s
+                   FROM award
+                   WHERE balance.guild_id = award.guild_id AND balance.member_id = award.member_id""",
+                (points, self.guild_id, self.member_id, message_id, points),
             )
             return cur.rowcount == 1
 

@@ -6,7 +6,7 @@ import psycopg
 from datetime import datetime, timedelta, timezone
 from discord.ext import commands
 from leonof.db import DbActivityHistory, DbReputationPoints, DbReputationReactionHistory
-from leonof.messages import message_view
+from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.util import LeonofGuildMember, logger
 from weakref import WeakValueDictionary
 
@@ -55,6 +55,14 @@ class Reputation(commands.Cog):
 
     @commands.Cog.listener()
     async def on_allowed_message(self, message):
+        await self.award_post_activity(message)
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload):
+        if payload.data.get("embeds"):
+            await self.award_post_activity(payload.message, delayed=True)
+
+    async def award_post_activity(self, message, *, delayed=False):
         if (
             message.guild is None or message.webhook_id is not None
             or message.author.bot or message.author.system or message.is_system()
@@ -64,20 +72,20 @@ class Reputation(commands.Cog):
         if not settings.get("enabled") or message.channel.id not in settings["activity_channels"]:
             return
 
-        points = settings["activity_message_points"]
-        if settings["activity_media_points"] and (
-            any(
-                (attachment.content_type or "").startswith(("image/", "video/"))
-                or (attachment.width and attachment.height)
-                for attachment in message.attachments
-            )
-            or any(embed.image or embed.video for embed in message.embeds)
-        ):
-            points += settings["activity_media_points"]
+        media_points = settings["activity_media_points"]
+        if media_points and not any(embed_media_urls(message) if delayed else media_urls(message)):
+            media_points = 0
+        if delayed:
+            if not media_points:
+                return
+            moderation = self.bot.get_cog("Moderation")
+            if moderation is not None and moderation.blocks_message_content(message):
+                return
 
+        points = settings["activity_message_points"] + media_points
         if points:
             user = self.points_user(settings, message.author)
-            await user.award_message_activity(message, points)
+            await user.award_message_activity(message, points, media_points=media_points, delayed=delayed)
 
     @commands.Cog.listener()
     async def on_allowed_reaction_add(self, payload):
@@ -302,15 +310,21 @@ class ReputationUser:
                     thumbnail=True,
                 )
 
-    async def award_message_activity(self, message: discord.Message, points: int):
+    async def award_message_activity(self, message: discord.Message, points: int, *, media_points=0, delayed=False):
         async with self.lock:
+            if delayed:
+                await self.async_init()
+                if await self.db_activity_history.award_late_media(message.id, media_points):
+                    await self.refresh_progress(announce=False)
+                    return
             cooldown = timedelta(seconds=self.settings["activity_message_cooldown_seconds"])
             last_award = await self.db_activity_history.last_message_award()
             if last_award and message.created_at < last_award + cooldown:
                 return
 
-            await self.async_init()
-            if await self.db_activity_history.award(message.id, "", points, message.created_at):
+            if not delayed:
+                await self.async_init()
+            if await self.db_activity_history.award(message.id, "", points, message.created_at, media_awarded=bool(media_points)):
                 await self.refresh_progress(announce=False)
 
     async def award_reaction_activity(self, message: discord.Message, reaction: str):

@@ -1,6 +1,5 @@
 from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import discord
@@ -9,7 +8,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from leonof.messages import hyperlinks, message_view
+from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.util import logger
 
 
@@ -26,41 +25,6 @@ def reaction_key(emoji):
 
 def voting_emoji_key(settings):
     return settings["emoji_id"] or (reaction_key(settings["emoji_text"]) if settings["emoji_text"] else None)
-
-
-def embed_media_urls(message):
-    if not message.embeds:
-        return
-    links = set(hyperlinks(message.content))
-    for embed in message.embeds:
-        if embed.type == "gifv":
-            if url := embed.video.proxy_url or embed.video.url:
-                yield url
-        elif embed.type == "image":
-            for image in (embed.image, embed.thumbnail):
-                if image.url in links:
-                    yield image.proxy_url or image.url
-                    break
-        elif embed.type == "video":
-            video = embed.video
-            if not video.url or video.url not in links:
-                continue
-            content_type = (video.content_type or "").split(";", 1)[0].strip().lower()
-            if content_type.startswith("video/") or (
-                content_type in ("", "application/octet-stream")
-                and urlsplit(video.url).path.lower().endswith((".mp4", ".webm", ".mov", ".m4v"))
-            ):
-                yield video.proxy_url or video.url
-
-
-def media_urls(message):
-    urls = [
-        attachment.url for attachment in message.attachments
-        if (attachment.content_type or "").startswith(("image/", "video/"))
-        or (attachment.width and attachment.height)
-    ]
-    urls.extend(embed_media_urls(message))
-    return list(dict.fromkeys(url for url in urls if url))[:10]
 
 
 def is_entry(message):
@@ -187,8 +151,10 @@ class Showcase:
             return
         if message.created_at >= end:
             start, _ = round_bounds(settings, message.created_at, end)
-        if message.created_at < start:
-            return
+        if message.created_at >= start:
+            await self.add_voting_reaction(message, settings)
+
+    async def add_voting_reaction(self, message, settings):
         emoji = message.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
         vote_key = voting_emoji_key(settings)
         if emoji and not any(reaction.me and reaction_key(reaction.emoji) == vote_key for reaction in message.reactions):
@@ -207,10 +173,46 @@ class Showcase:
             await self.process_due()
         except Exception:
             logger.exception("Could not process showcase rounds")
+        if self.dispatch.current_loop == 0:
+            try:
+                await self.backfill_current_rounds()
+            except Exception:
+                logger.exception("Could not add showcase reactions to earlier posts")
 
     @dispatch.before_loop
     async def wait_until_ready(self):
         await self.bot.wait_until_ready()
+
+    async def backfill_current_rounds(self):
+        cur = await self.db.execute(
+            "SELECT guild_id FROM showcase_settings WHERE enabled AND starts_at <= now() AND ends_at > now()",
+        )
+        for (guild_id,) in await cur.fetchall():
+            guild = self.bot.get_guild(guild_id)
+            if guild is None or guild.unavailable:
+                continue
+            async with self.guild_locks[guild_id]:
+                await self.backfill_round(guild, await self.settings(guild_id))
+
+    async def backfill_round(self, guild, settings):
+        start, end = settings["starts_at"], settings["ends_at"]
+        now = discord.utils.utcnow()
+        if not settings["enabled"] or start is None or not start <= now < end:
+            return
+        moderation = self.bot.get_cog("Moderation")
+        for channel_id in settings["source_channels"]:
+            try:
+                channel = showcase_channel(guild, channel_id, source=True)
+                async for message in channel.history(limit=None, after=start, before=now, oldest_first=False):
+                    if discord.utils.utcnow() >= end:
+                        return
+                    if is_entry(message) and (moderation is None or not moderation.blocks_message_content(message)):
+                        try:
+                            await self.add_voting_reaction(message, settings)
+                        except discord.NotFound:
+                            continue
+            except (ValueError, discord.HTTPException) as error:
+                logger.warning(f"Could not add showcase reactions in guild {guild.id}, channel {channel_id}: {error}")
 
     async def process_due(self):
         cur = await self.db.execute(
@@ -337,7 +339,7 @@ class Showcase:
         view = message_view(f"## {title_prefix}{announcement}")
         spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
         view.children[0].add_item(discord.ui.MediaGallery(*(
-            discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls
+            discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls[:10]
         )))
         nonce = sha256(f"showcase/{guild.id}/{winner['message_id']}".encode()).hexdigest()[:25]
         await destination.send(view=view, allowed_mentions=discord.AllowedMentions.none(), nonce=nonce)
