@@ -261,10 +261,6 @@ class Panel(commands.Cog):
     async def on_message(self, message):
         await self.showcase.seed(message)
 
-    @commands.Cog.listener()
-    async def on_raw_message_edit(self, payload):
-        await self.showcase.seed_embed(payload)
-
     @app_commands.command(name="leonof", description="Open Leonof's points and server settings panel")
     @app_commands.guild_only()
     async def leonof(self, interaction: discord.Interaction):
@@ -849,12 +845,21 @@ class PanelView(ui.LayoutView):
                 f"{discord.utils.format_dt(settings['starts_at'], 'F')}\n"
                 f"**{'Current' if current else 'Next'} round closes:** {discord.utils.format_dt(settings['ends_at'], 'F')}"
             )
+            if settings["enabled"] and not current:
+                async def start_now(event):
+                    async def action():
+                        await showcase.save(self.guild, {}, start_now=True)
+                        return "Showcase round started. It closes at the next scheduled changeover."
+
+                    await self.change(event, action)
+
+                self.row(self.button("Start round now", start_now, style=discord.ButtonStyle.primary))
         elif settings["enabled"]:
-            self.text("Choose source channels, a showcase channel, and a voting emoji to schedule the first round.")
+            self.text("Choose source channels, a showcase channel, and a voting emoji to start the first round.")
         if vote_key:
             self.text("-# Changing the voting emoji voids the current round. Only newer posts can enter with the new emoji.")
         if not settings["enabled"]:
-            self.text("Set the channels and emoji and turn on Showcase in Feature switches to schedule the first round.")
+            self.text("Set the channels and emoji and turn on Showcase in Feature switches to start the first round.")
 
         async def update_channels(event, sources, destinations):
             await showcase.save(self.guild, {
