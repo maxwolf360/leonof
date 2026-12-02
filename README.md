@@ -219,7 +219,7 @@ Type=simple
 User=leonof
 WorkingDirectory=/var/lib/leonof
 ExecStart=/var/lib/leonof/.venv/bin/leonof -v
-Restart=on-abort
+Restart=on-failure
 RestartSec=30s
 
 [Install]
@@ -232,8 +232,3 @@ Reload systemd daemons and start the service. You can watch the service logs wit
 systemctl daemon-reload
 systemctl start leonof
 ```
-
-## General coding practices
-
-* Avoid `discord.*` types in classes that represent database tables (for example, `WelcomeMessages`)
-* Never write SQL inside of cogs, always create classes to wrap CRUD operations on database tables

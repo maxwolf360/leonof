@@ -10,6 +10,30 @@ from leonof.schema import SchemaError, lock_runtime, prepare_schema
 from leonof.util import arg_handler, config_handler, logger
 
 
+DATABASE_CHECK_INTERVAL = 30
+DATABASE_CHECK_TIMEOUT = 10
+
+
+async def monitor_database(db: psycopg.AsyncConnection) -> None:
+    while True:
+        await asyncio.sleep(DATABASE_CHECK_INTERVAL)
+        query = asyncio.create_task(db.execute("SELECT 1"))
+        try:
+            done, _ = await asyncio.wait({query}, timeout=DATABASE_CHECK_TIMEOUT)
+            if not done:
+                raise TimeoutError(f"No response within {DATABASE_CHECK_TIMEOUT} seconds")
+            query.result()
+        except (psycopg.Error, TimeoutError) as error:
+            logger.error(f"PostgreSQL connection check failed ({type(error).__name__}). Shutting down. {error}")
+            return
+        finally:
+            if not query.done():
+                # Close the socket before cancellation so psycopg cannot wait on an unresponsive server.
+                await db.close()
+                query.cancel()
+                await asyncio.gather(query, return_exceptions=True)
+
+
 async def update_schema(connection_string: str) -> int:
     try:
         async with await psycopg.AsyncConnection.connect(conninfo=connection_string, autocommit=True) as db:
@@ -80,7 +104,18 @@ async def main(argv: list[str] = sys.argv) -> int:
             db=db,
             config=config
         ) as bot:
-            await bot.start(config["bot"]["token"])
+            bot_task = asyncio.create_task(bot.start(config["bot"]["token"]))
+            database_task = asyncio.create_task(monitor_database(db))
+            try:
+                done, _ = await asyncio.wait({bot_task, database_task}, return_when=asyncio.FIRST_COMPLETED)
+                if database_task in done:
+                    await database_task
+                    return 1
+                await bot_task
+            finally:
+                bot_task.cancel()
+                database_task.cancel()
+                await asyncio.gather(bot_task, database_task, return_exceptions=True)
 
     return 0
 

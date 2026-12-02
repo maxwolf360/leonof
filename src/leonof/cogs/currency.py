@@ -14,7 +14,7 @@ from psycopg.errors import UniqueViolation
 
 from leonof.cogs.reputation import earned_role_ids, level_points
 from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image
-from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id
+from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, POINT_COLUMNS
 from leonof.db import DbReputationPoints
 from leonof.messages import message_view
@@ -133,8 +133,8 @@ class Currency(commands.Cog):
             else:
                 items = await self.db(guild.id).items(member.id, owned_only=True, item_id=purchase.item_id)
                 item = items[0] if items else {}
-                label = discord.utils.escape_markdown(collectible_id(item) or purchase.title)
-                text = f"{member.mention} just bought {label} for {value}!"
+                title = discord.utils.escape_markdown(purchase.title)
+                text = f"👀 {member.mention} bought **{title}** for {value}!"
                 if item and guild.me and channel.permissions_for(guild.me).attach_files:
                     try:
                         image = await load_collectible_image(
