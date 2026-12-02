@@ -839,21 +839,25 @@ class PanelView(ui.LayoutView):
             f"{title(settings['time_zone'])}"
         )
         if settings["starts_at"] is not None:
-            current = settings["starts_at"] <= discord.utils.utcnow()
+            now = discord.utils.utcnow()
+            current = settings["starts_at"] <= now
             self.text(
-                f"**{'Current round opened' if current else 'Next round opens'}:** "
+                f"**{'Eligible posts from' if current else 'Next round opens'}:** "
                 f"{discord.utils.format_dt(settings['starts_at'], 'F')}\n"
                 f"**{'Current' if current else 'Next'} round closes:** {discord.utils.format_dt(settings['ends_at'], 'F')}"
             )
-            if settings["enabled"] and not current:
+            if settings["enabled"] and now < settings["ends_at"] and (
+                not current or await showcase.earliest_start(self.guild.id, settings, settings["ends_at"]) < settings["starts_at"]
+            ):
                 async def start_now(event):
                     async def action():
                         await showcase.save(self.guild, {}, start_now=True)
-                        return "Showcase round started. It closes at the next scheduled changeover."
+                        return "Showcase eligibility updated."
 
                     await self.change(event, action)
 
-                self.row(self.button("Start round now", start_now, style=discord.ButtonStyle.primary))
+                label = "Include earlier posts" if current else "Start round now"
+                self.row(self.button(label, start_now, style=discord.ButtonStyle.primary))
         elif settings["enabled"]:
             self.text("Choose source channels, a showcase channel, and a voting emoji to start the first round.")
         if vote_key:

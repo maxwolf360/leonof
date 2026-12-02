@@ -94,6 +94,16 @@ class Showcase:
             await cur.execute("SELECT * FROM showcase_settings WHERE guild_id = %s", (guild_id,))
             return await cur.fetchone() or DEFAULT_SETTINGS.copy()
 
+    async def earliest_start(self, guild_id, settings, ends_at):
+        local_end = ends_at.astimezone(ZoneInfo(settings["time_zone"]))
+        scheduled_start = (local_end - timedelta(days=settings["round_days"])).astimezone(UTC)
+        cur = await self.db.execute(
+            "SELECT max(round_end) FROM showcase_winners WHERE guild_id = %s AND round_end < %s",
+            (guild_id, ends_at),
+        )
+        (previous_end,) = await cur.fetchone()
+        return max(scheduled_start, previous_end) if previous_end else scheduled_start
+
     async def save(self, guild, changes, *, start_now=False):
         old = await self.settings(guild.id)
         new = old | changes
@@ -112,9 +122,14 @@ class Showcase:
         now = discord.utils.utcnow()
         starts_at = old["starts_at"]
         if start_now:
-            if not ready or starts_at is None or starts_at <= now:
-                raise ValueError("There is no upcoming showcase round to start early.")
-            changes |= {"starts_at": now, "ends_at": starts_at}
+            if not ready or starts_at is None or old["ends_at"] <= now:
+                raise ValueError("There is no showcase round to update.")
+            waiting = starts_at > now
+            ends_at = starts_at if waiting else old["ends_at"]
+            start = await self.earliest_start(guild.id, new, ends_at)
+            if not waiting and start >= starts_at:
+                raise ValueError("This round already includes posts as far back as the schedule allows.")
+            changes |= {"starts_at": min(start, now), "ends_at": ends_at}
         elif ready:
             schedule_changed = any(new[key] != old[key] for key in ("round_days", "round_weekday", "close_time", "time_zone"))
             reset = vote_key != voting_emoji_key(old) and starts_at is not None and starts_at <= now
@@ -240,16 +255,24 @@ class Showcase:
     async def publish(self, guild, winner):
         destination = showcase_channel(guild, winner["destination_id"], source=False)
         link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
-        heading = f"Showcase winner in <#{winner['source_id']}>" if winner["winner_per_channel"] else "Showcase winner"
-        text = f"## {heading}\n<@{winner['author_id']}> · **Votes:** {winner['votes']:,}"
+        author = f"<@{winner['author_id']}>"
+        source_mention = f"<#{winner['source_id']}>"
+        heading = f"Showcase winner in {source_mention}" if winner["winner_per_channel"] else "Showcase winner"
+        details = f"**Votes:** {winner['votes']:,}"
         if winner["award"]:
-            text += f"\n**Reputation points:** {winner['award']:,}"
-        text += f"\n{link}"
+            details += f"\n**Reputation points:** {winner['award']:,}"
+        details += f"\n{link}"
+        announcement = (f"{heading}!\n"
+                        f"Congratulations, {author}! Your message in {source_mention} wins the showcase.\n"
+                        f"{details}")
         if winner["attempted_at"]:
+            previous_text = f"## {heading}\n{author} · {details}"
             after = winner["attempted_at"] - timedelta(minutes=1)
             async for post in destination.history(limit=None, after=after):
                 if post.author.id == self.bot.user.id:
-                    if any(isinstance(child, discord.TextDisplay) and child.content == text
+                    if any(isinstance(child, discord.TextDisplay)
+                           and (child.content == previous_text
+                                or (child.content.startswith("## ") and child.content.endswith(announcement)))
                            for component in post.components if isinstance(component, discord.Container)
                            for child in component.children):
                         await self.finish(guild, winner, award=winner["award"])
@@ -264,12 +287,15 @@ class Showcase:
             await self.finish(guild, winner, award=0)
             return
 
+        settings = await self.settings(guild.id)
+        emoji = guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
+        title_prefix = f"{emoji} " if emoji else ""
         await self.db.execute(
             """UPDATE showcase_winners SET attempted_at = COALESCE(attempted_at, now())
                WHERE guild_id = %s AND round_end = %s AND source_id = %s""",
             (guild.id, winner["round_end"], winner["source_id"]),
         )
-        view = message_view(text)
+        view = message_view(f"## {title_prefix}{announcement}")
         spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
         view.children[0].add_item(discord.ui.MediaGallery(*(
             discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls
