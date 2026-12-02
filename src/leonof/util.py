@@ -93,6 +93,11 @@ class ConfigHandler:
                         "settings_table": "currency_settings"
                     },
                     {
+                        "name": "moderation",
+                        "cog": "leonof.cogs.moderation",
+                        "settings_table": "moderation_settings"
+                    },
+                    {
                         "name": "panel",
                         "cog": "leonof.cogs.panel",
                         "settings_table": None

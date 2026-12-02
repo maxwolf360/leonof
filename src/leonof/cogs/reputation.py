@@ -54,7 +54,7 @@ class Reputation(commands.Cog):
         )
 
     @commands.Cog.listener()
-    async def on_message(self, message):
+    async def on_allowed_message(self, message):
         if (
             message.guild is None or message.webhook_id is not None
             or message.author.bot or message.author.system or message.is_system()
@@ -119,6 +119,9 @@ class Reputation(commands.Cog):
                 message is None or message.guild is None or message.author.bot or message.author.system
                 or message.author.id == payload.user_id
             ):
+                return
+            moderation = self.bot.get_cog("Moderation")
+            if moderation is not None and (payload.guild_id, payload.message_id) in moderation.rejected:
                 return
 
             if reputation and (removed or self.reputation_message_eligible(settings, message)):

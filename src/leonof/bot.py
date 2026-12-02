@@ -58,6 +58,13 @@ class LeonofBot(commands.Bot):
         await available_guild.async_init()
         await self.load_guild_settings(guild)
 
+    async def on_message(self, message):
+        moderation = self.get_cog("Moderation")
+        if moderation is not None and await moderation.moderate(message):
+            return
+        self.dispatch("allowed_message", message)
+        await super().on_message(message)
+
     async def on_command_error(self, ctx, error):
         if isinstance(error, commands.CommandNotFound):
             return

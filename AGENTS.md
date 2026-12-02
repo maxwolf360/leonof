@@ -4,7 +4,7 @@ See the [README](README.md) for feature behavior and deployment.
 
 ## Structure and scope
 
-- Keep code simple and readable. Reuse existing code and add abstractions or dependencies only for a concrete need.
+- Keep code simple and readable. Reuse existing code and prefer Python’s standard library over third-party packages. Add abstractions or dependencies only for a concrete need.
 - Keep commands and listeners in the relevant discord.py cog. Follow `bot.py`’s guild lifecycle and scope settings, queries, permissions, and scheduled work to the guild.
 - Ask before significant changes to architecture, guild or event handling, database structure or ownership, or behavior beyond the request.
 

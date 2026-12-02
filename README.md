@@ -50,6 +50,14 @@ Enable reaction roles in **Feature switches**. Under **Reaction roles → Manage
 
 Under **Manage groups → Create group**, pick the channel and message, then choose whether members can keep one or multiple roles in the group and whether removing a reaction removes its role. Open the group to manage emoji-to-role mappings. Each emoji can belong to one group per post. Leonof needs Manage Roles and a role above the roles it assigns, plus access to the post and permission to add or clear reactions.
 
+### Moderation
+
+Use **Server settings → Moderation** to configure the rules, then enable **Moderation** in **Feature switches**. Leonof deletes a message that triggers a rule and times out its author for the configured duration (60 seconds by default). Moderation runs before activity awards and Showcase. Administrators, bots, and webhooks are exempt. Leonof needs **Manage Messages** in the channels it moderates and **Moderate Members** with a role above the members it can time out.
+
+- **Message limit** allows up to the configured number of messages per member across the server in a rolling window. With 5 messages per 10 seconds, the sixth triggers the rule.
+- **Channel spam threshold** triggers when a member posts in the configured number of distinct channels within a rolling window. With 5 channels in 5 seconds, posting in the fifth triggers the rule. Set either spam limit to zero to turn that rule off.
+- **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invite links, including links added in an edit. In **Allowlist**, each link must match a rule. In **Blocklist**, any matching link triggers the rule. Enter domains or Python regular expressions, one per line. Domain rules match both the domain and its subdomains. Regular expressions match against the extracted URL.
+
 ### Scheduled messages
 
 Open **Server settings → Scheduled messages** to create, edit, pause, or delete a message. Pick a text or announcement channel and a one-time, daily, or weekly schedule. Enter a date and 24-hour time such as `2027-01-15 18:30 America/New_York`. Omit the time zone for UTC. Daily and weekly schedules keep the chosen local time across daylight-saving changes.

@@ -21,6 +21,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from leonof.cogs.currency import CurrencyGift, Exchange, Gift, Purchase, amount_label, payday_window
+from leonof.cogs.moderation import MAX_LIMIT, MAX_TIMEOUT_SECONDS, MAX_WINDOW_SECONDS, parse_link_rules
 from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
 from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
@@ -69,6 +70,7 @@ PAGES = {
     "scheduled_messages": "Scheduled messages",
     "scheduled_message": "Scheduled message",
     "showcase": "Showcase",
+    "moderation": "Moderation",
 }
 SETTINGS_PARENTS = {
     "settings": "home",
@@ -93,6 +95,7 @@ SETTINGS_PARENTS = {
     "scheduled_messages": "settings",
     "scheduled_message": "scheduled_messages",
     "showcase": "settings",
+    "moderation": "settings",
 }
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"status"}
 FEATURES = {
@@ -100,6 +103,7 @@ FEATURES = {
     "reputation": ("Points", "points_settings", "Set up reputation and activity awards, levels, and announcements."),
     "reaction_roles": ("Reaction roles", "reaction_roles", "Publish posts and let members pick roles by reacting."),
     "currency": ("Currency", "currency_settings", "Configure payday and point exchanges, and manage collectible items."),
+    "moderation": ("Moderation", "moderation", "Set message, channel, and link rules."),
 }
 TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
 MESSAGE_CHANNELS = [
@@ -258,7 +262,7 @@ class Panel(commands.Cog):
         self.showcase.dispatch.cancel()
 
     @commands.Cog.listener()
-    async def on_message(self, message):
+    async def on_allowed_message(self, message):
         await self.showcase.seed(message)
 
     @app_commands.command(name="leonof", description="Open Leonof's points and server settings panel")
@@ -810,6 +814,52 @@ class PanelView(ui.LayoutView):
             ):
                 state = toggle_status(reputation.settings[key])
                 self.section(f"**{label}**\n{state}", self.toggle("reputation", key, label))
+
+    async def show_moderation(self, interaction):
+        settings = self.extension("moderation").settings
+        modes = {"off": "Off", "allowlist": "Allowlist", "blocklist": "Blocklist"}
+        message_limit = settings["message_limit"]
+        channel_limit = settings["channel_limit"]
+        message_status = f"{message_limit} per {settings['message_window_seconds']} seconds" if message_limit else "Off"
+        channel_status = f"{channel_limit} channels in {settings['channel_window_seconds']} seconds" if channel_limit else "Off"
+
+        async def spam(event, messages, message_seconds, channels, channel_seconds):
+            return await self.save("moderation", {
+                "message_limit": integer(messages, "Message limit", maximum=MAX_LIMIT),
+                "message_window_seconds": integer(message_seconds, "Message window", minimum=1, maximum=MAX_WINDOW_SECONDS),
+                "channel_limit": integer(channels, "Channel threshold", maximum=MAX_LIMIT),
+                "channel_window_seconds": integer(channel_seconds, "Channel window", minimum=1, maximum=MAX_WINDOW_SECONDS),
+            })
+
+        async def links(event, selection, domains, patterns):
+            if len(selection) != 1 or selection[0] not in modes:
+                raise ValueError("Choose a link policy.")
+            domains, patterns = parse_link_rules(domains, patterns)
+            return await self.save("moderation", {"link_mode": selection[0], "link_domains": domains, "link_patterns": patterns})
+
+        async def timeout(event, value):
+            seconds = integer(value, "Timeout seconds", minimum=1, maximum=MAX_TIMEOUT_SECONDS)
+            return await self.save("moderation", {"timeout_seconds": seconds})
+
+        self.text(f"**Status:** {toggle_status(settings['enabled'])}")
+        self.section(f"**Message limit:** {message_status}\n**Channel spam threshold:** {channel_status}", self.form("Edit spam limits", [
+            ("Maximum messages per member (0 = off)", text_input(message_limit)),
+            ("Message window in seconds", text_input(settings["message_window_seconds"])),
+            ("Distinct channels to trigger (0 = off)", text_input(channel_limit)),
+            ("Channel window in seconds", text_input(settings["channel_window_seconds"])),
+        ], spam))
+        self.section(f"**Link policy:** {modes[settings['link_mode']]}\n"
+                     f"{len(settings['link_domains'])} domain rules · {len(settings['link_patterns'])} regular expressions",
+                     self.form("Edit link policy", [
+                         ("Policy", ui.Select(options=choices(modes, settings["link_mode"]))),
+                         ("Domains, one per line", text_input("\n".join(settings["link_domains"]), limit=2000,
+                                                              paragraph=True, required=False)),
+                         ("Regular expressions, one per line", text_input("\n".join(settings["link_patterns"]), limit=2000,
+                                                                          paragraph=True, required=False)),
+                     ], links))
+        self.section(f"**Timeout:** {settings['timeout_seconds']:,} seconds", self.form("Edit timeout", [
+            ("Timeout duration in seconds", text_input(settings["timeout_seconds"])),
+        ], timeout))
 
     async def show_showcase(self, interaction):
         showcase = self.cog.showcase

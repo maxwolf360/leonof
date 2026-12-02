@@ -200,6 +200,7 @@ class Showcase:
         minimum = settings["minimum_votes"]
         per_channel = settings["winner_per_channel"]
         vote_key = voting_emoji_key(settings)
+        moderation = self.bot.get_cog("Moderation")
         winners = {}
         for channel_id in settings["source_channels"]:
             if guild.get_channel(channel_id) is None:
@@ -207,6 +208,8 @@ class Showcase:
             channel = showcase_channel(guild, channel_id, source=True)
             key = channel_id if per_channel else None
             async for message in channel.history(limit=None, after=settings["starts_at"], before=settings["ends_at"]):
+                if moderation is not None and (guild.id, message.id) in moderation.rejected:
+                    continue
                 reactions = [reaction for reaction in message.reactions if reaction_key(reaction.emoji) == vote_key]
                 if sum(reaction.count for reaction in reactions) < minimum or not is_entry(message):
                     continue
