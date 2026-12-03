@@ -1,7 +1,6 @@
 import asyncio
 import bisect
 import io
-import json
 import re
 
 from calendar import day_name
@@ -37,6 +36,14 @@ from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.messages import message_from_link, message_view
 from leonof.scheduled_messages import (
     FREQUENCIES, ScheduledMessages, delivery_channel, next_send, parse_schedule_time, scheduled_post_text,
+)
+from leonof.settings_transfer import (
+    FEATURES as TRANSFER_FEATURES,
+    MAX_SETTINGS_BYTES,
+    apply_settings,
+    export_settings,
+    preview_settings,
+    read_settings,
 )
 from leonof.showcase import Showcase, reaction_key, voting_emoji_key
 from leonof.util import logger
@@ -527,22 +534,117 @@ class PanelView(ui.LayoutView):
         style = discord.ButtonStyle.success if field == "enabled" and not enabled else discord.ButtonStyle.secondary
         return self.button(f"{'Disable' if enabled else 'Enable'} {label.lower()}", update, style=style)
 
-    def export(self, extension):
+    async def settings_snapshot(self):
+        snapshots = {}
+        for feature in TRANSFER_FEATURES:
+            if feature == "showcase":
+                snapshots[feature] = await self.cog.showcase.settings(self.guild.id)
+            elif extension := self.extension("panel" if feature == "activity_log" else feature):
+                snapshots[feature] = extension.settings
+        return snapshots
+
+    def export_button(self):
         async def send(interaction):
             if not await self.allowed(interaction, admin=True):
                 return
-            settings = dict(self.extension(extension).settings)
-            del settings["guild_id"]
-            filename = f"{extension}_settings.json"
-            data = io.BytesIO(json.dumps(settings, indent=4, ensure_ascii=False).encode())
-            await interaction.response.send_message(
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            filename = "leonof-settings.json"
+            data = io.BytesIO(export_settings(await self.settings_snapshot()))
+            await interaction.edit_original_response(
                 view=message_view("## Settings export", filename=filename),
-                file=discord.File(data, filename=filename),
-                ephemeral=True,
+                attachments=[discord.File(data, filename=filename)],
                 allowed_mentions=NO_MENTIONS,
             )
 
         return self.button("Export settings", send)
+
+    def import_button(self):
+        async def open_form(interaction):
+            if not await self.allowed(interaction, admin=True):
+                return
+            picker = ui.Select(options=choices(TRANSFER_FEATURES), min_values=0, max_values=len(TRANSFER_FEATURES))
+            modal = PanelForm("Import settings", [("Settings JSON", ui.FileUpload()), ("Features to import", picker)],
+                              self.review_import, self.interaction_check,
+                              summary="Leave the feature selection empty to import every section in the file.")
+            await interaction.response.send_modal(modal)
+
+        return self.button("Import settings", open_form)
+
+    async def review_import(self, interaction, files, features):
+        if not await self.allowed(interaction, admin=True):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            if not files or files[0].size > MAX_SETTINGS_BYTES:
+                raise ValueError("Upload one settings JSON file of at most 1 MiB.")
+            document = read_settings(await files[0].read())
+            selected = features or list(document)
+            preview, _ = await self.prepare_settings_import(document, selected)
+        except ValueError as error:
+            await interaction.edit_original_response(view=message_view(f"## Unable to import\n{error}"),
+                                                     allowed_mentions=NO_MENTIONS)
+            return
+        except (discord.HTTPException, ClientError, TimeoutError):
+            await interaction.edit_original_response(
+                view=message_view("Could not read the settings upload. Try again."), allowed_mentions=NO_MENTIONS,
+            )
+            return
+        if not preview.changes:
+            await interaction.edit_original_response(view=message_view("These settings already match this server."),
+                                                     allowed_mentions=NO_MENTIONS)
+            return
+        await self.show_import_preview(interaction, document, selected, preview)
+
+    async def prepare_settings_import(self, document, selected):
+        if set(selected) - TRANSFER_FEATURES.keys():
+            raise ValueError("Choose features from the list.")
+        snapshots = await self.settings_snapshot()
+        preview = await preview_settings(self.bot.db, self.guild, snapshots, document, selected)
+        changes = preview.changes.copy()
+        if "showcase" in changes:
+            changes["showcase"] = await self.cog.showcase.resolve_settings_changes(
+                self.guild, snapshots["showcase"], changes["showcase"],
+            )
+        return preview, changes
+
+    async def show_import_preview(self, interaction, document, selected, preview):
+        view = ui.LayoutView(timeout=PANEL_TIMEOUT)
+        details = preview.details()
+        files = []
+        if len(details.encode("utf-16-le")) > 7_500:
+            filename = "settings-preview.md"
+            files.append(discord.File(io.BytesIO(details.encode()), filename=filename))
+            details = preview.summary()
+        container = ui.Container(ui.TextDisplay(f"## Preview settings import\n{details}"))
+        if files:
+            container.add_item(ui.File(f"attachment://{filename}"))
+
+        async def confirm(event):
+            if not await self.allowed(event, admin=True):
+                return
+            await event.response.defer()
+            try:
+                async with self.cog.guild_locks[self.guild.id]:
+                    current, changes = await self.prepare_settings_import(document, selected)
+                    if current != preview:
+                        raise ValueError("Settings changed since the preview. Upload the file again to review.")
+                    await apply_settings(self.bot.db, self.guild.id, changes)
+                    for feature, fields in preview.changes.items():
+                        if feature != "showcase":
+                            extension = self.extension("panel" if feature == "activity_log" else feature)
+                            extension.settings = extension.settings | fields
+                status = "Settings imported. Reopen Server settings to see the changes."
+            except ValueError as error:
+                status = f"## Unable to import\n{error}"
+            except Error:
+                logger.exception(f"Could not import settings in guild {self.guild.id}")
+                status = "Could not save the settings. No settings were imported."
+            view.stop()
+            await event.edit_original_response(view=message_view(status), attachments=[], allowed_mentions=NO_MENTIONS)
+
+        container.add_item(ui.ActionRow(self.button("Apply settings", confirm, style=discord.ButtonStyle.primary)))
+        view.add_item(container)
+        await interaction.edit_original_response(view=view, attachments=files, allowed_mentions=NO_MENTIONS)
 
     def list_page(self, lines, **state):
         final = max(0, (len(lines) - 1) // PAGE_SIZE)
@@ -687,7 +789,7 @@ class PanelView(ui.LayoutView):
             self.link("features", style=discord.ButtonStyle.primary),
         )
         self.section("**Dashboard post**\nGive members a button that opens their personal dashboard.", publish)
-        self.container.add_item(ui.Separator())
+        self.row(self.export_button(), self.import_button())
         self.text("### Configure features")
         for extension, (label, page, description) in FEATURES.items():
             if self.extension(extension):
@@ -1093,7 +1195,6 @@ class PanelView(ui.LayoutView):
         self.section("**Reputation announcements**\nChoose where Leonof posts reputation updates and related level and role changes.",
                      self.link("announcements"))
         self.section("**Member adjustments**\nSet a member’s reputation or activity points.", self.link("point_tools", "Adjust points"))
-        self.row(self.export("reputation"))
 
     async def show_currency_settings(self, interaction):
         self.section("**Currency**\nSet the name, symbol, payday allowance, and exchange rate.", self.link("currency"))
@@ -1132,7 +1233,6 @@ class PanelView(ui.LayoutView):
     async def show_reaction_roles(self, interaction):
         self.section("**Groups**\nAttach groups to Discord messages and assign roles to emoji.", self.link("reaction_groups", "Manage groups"))
         self.section("**Posts**\nPublish or edit messages for reaction role groups.", self.link("reaction_posts", "Manage posts"))
-        self.row(self.export("reaction_roles"))
 
     def disabled(self, interaction, message, *, accessory=None):
         if accessory is None:
@@ -2034,7 +2134,6 @@ class PanelView(ui.LayoutView):
         self.row(
             edit_message,
             self.toggle("welcome", "prune", "Welcome message cleanup"),
-            self.export("welcome"),
         )
 
     async def show_reputation(self, interaction):

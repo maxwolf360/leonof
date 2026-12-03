@@ -1,0 +1,351 @@
+import asyncio
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import time
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import discord
+import emoji
+from psycopg import sql
+from psycopg.types.json import Jsonb
+
+from leonof.activity_log import LOG_FEATURES, log_channel
+from leonof.cogs.moderation import (
+    ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS, parse_link_rules,
+)
+from leonof.cogs.welcome import WELCOME_MESSAGE_LIMIT
+from leonof.collectibles import supports_badge_emoji
+from leonof.currency_db import DbCurrency
+from leonof.showcase import voting_emoji_key
+
+
+MAX_SETTINGS_BYTES = 1024 * 1024
+SETTINGS_VERSION = 1
+FEATURES = {
+    "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
+    "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
+    "activity_log": "Leonof activity log",
+}
+
+
+def number(minimum=0, maximum=2**31 - 1):
+    def validate(value):
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f"Use a whole number from {minimum:,} to {maximum:,}.")
+        return value
+
+    return validate
+
+
+def one_of(*choices):
+    def validate(value):
+        if value not in choices:
+            raise ValueError(f"Choose one of {', '.join(choices)}.")
+        return value
+
+    return validate
+
+
+def boolean(value):
+    if type(value) is not bool:
+        raise ValueError("Use true or false.")
+    return value
+
+
+def text(maximum, *, multiline=False, minimum=1):
+    def validate(value):
+        if not isinstance(value, str) or not minimum <= len(value) <= maximum or "\0" in value:
+            raise ValueError(f"Use text from {minimum} to {maximum} characters long.")
+        value.encode("utf-8")
+        if not multiline and ("\n" in value or "\r" in value):
+            raise ValueError("Use a single line of text.")
+        return value
+
+    return validate
+
+
+def nullable(validate):
+    return lambda value: None if value is None else validate(value)
+
+
+def array(validate, *, maximum=None):
+    def validate_array(value):
+        if not isinstance(value, list) or (maximum is not None and len(value) > maximum):
+            limit = f" with up to {maximum} entries" if maximum is not None else ""
+            raise ValueError(f"Use a JSON array{limit}.")
+        return [validate(item) for item in value]
+
+    return validate_array
+
+
+def snowflake(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value):
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError("Use a Discord ID as a string or whole number.")
+    return value
+
+
+def time_zone(value):
+    value = text(100)(value)
+    try:
+        return ZoneInfo(value).key
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError("Use a time zone like America/New_York or UTC.") from None
+
+
+def close_time(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{2}:[0-9]{2}(?::[0-9]{2})?", value):
+        try:
+            return time.fromisoformat(value)
+        except ValueError:
+            pass
+    raise ValueError("Use a 24-hour time such as 00:00.")
+
+
+def unicode_emoji(value):
+    if not isinstance(value, str) or not (emoji.is_emoji(value) or emoji.is_emoji(value.replace("\ufe0f", ""))):
+        raise ValueError("Use a Unicode emoji.")
+    return value
+
+
+def badge_emoji(value):
+    return "" if value == "" else unicode_emoji(value)
+
+
+def level_roles(value):
+    if not isinstance(value, dict):
+        raise ValueError("Use an object with role IDs as keys and levels as values.")
+    return {str(snowflake(key)): number()(level) for key, level in value.items()}
+
+
+def reaction_awards(value):
+    if not isinstance(value, dict):
+        raise ValueError("Use an object with emoji or emoji IDs as keys and points as values.")
+    return {
+        (str(snowflake(key)) if key.isascii() and key.isdecimal() else unicode_emoji(key)):
+        number(-(2**31) + 1)(points) for key, points in value.items()
+    }
+
+
+def link_rules(value, *, patterns=False):
+    lines = "\n".join(array(text(2000), maximum=25)(value))
+    domains, regexes = parse_link_rules("" if patterns else lines, lines if patterns else "")
+    return regexes if patterns else domains
+
+
+CHANNEL_IDS = {"channel_id", "announcements_channel_id", "verbose_messages_channel_id", "media_channel_id",
+               "payday_announcements_channel_id", "shop_announcements_channel_id", "destination_id"}
+CHANNEL_LISTS = {"reaction_channels", "activity_channels", "source_channels"}
+JSON_FIELDS = {"roles", "levels", "reactions", "reaction_channels", "activity_channels"}
+SINGLE_IDS = CHANNEL_IDS | {"emoji_id"}
+LEVEL_FIELDS = {"level_points", "curve_type", "levels", "roles", "stack"}
+channel = nullable(snowflake)
+
+RULES = {
+    "moderation": {
+        "enabled": boolean, "link_mode": one_of("off", "allowlist", "blocklist"),
+        "link_domains": link_rules, "link_patterns": lambda value: link_rules(value, patterns=True),
+        "content_terms": array(text(2000)),
+        "message_window_seconds": number(1, MAX_WINDOW_SECONDS),
+        "channel_window_seconds": number(1, MAX_WINDOW_SECONDS),
+        "reaction_window_minutes": number(1, MAX_REACTION_WINDOW_MINUTES),
+        **{f"{rule}_limit": number(0, MAX_LIMIT) for rule in ("message", "channel", "reaction")},
+        **{f"{rule}_action": one_of(*ACTIONS) for rule in ("message", "channel", "reaction", "content")},
+        **{f"{rule}_timeout_minutes": number(1, MAX_TIMEOUT_MINUTES) for rule in
+           ("message", "channel", "reaction", "content")},
+    },
+    "welcome": {"enabled": boolean, "channel_id": channel, "prune": boolean,
+                "message_template": nullable(text(WELCOME_MESSAGE_LIMIT, multiline=True))},
+    "reputation": {
+        "enabled": boolean, "announcements": boolean, "verbose_messages": boolean, "stack": boolean,
+        "announcements_channel_id": channel, "verbose_messages_channel_id": channel,
+        "max_message_age_minutes": number(0, 10080), "reputation_per_message_cap": number(),
+        "curve_type": one_of("manual", "arcane", "disgaea", "linear", "mee6"),
+        "levels": lambda value: sorted(array(number())(value)), "roles": level_roles, "reactions": reaction_awards,
+        "level_points": one_of("both", "reputation", "activity"), "reaction_channels": array(snowflake),
+        "activity_channels": array(snowflake), "activity_message_cooldown_seconds": number(1),
+        "activity_reaction_points": number(), "activity_reaction_cap": number(),
+        "activity_message_points": number(), "activity_media_points": number(),
+    },
+    "reaction_roles": {"enabled": boolean},
+    "currency": {
+        "enabled": boolean, "name": text(50), "symbol": text(12), "points_per_currency": number(1),
+        "payday_amount": number(), "payday_reset_hour": number(0, 23), "payday_time_zone": time_zone,
+        "unique_badge_emoji": badge_emoji, "media_channel_id": channel,
+        "payday_announcements_channel_id": channel, "shop_announcements_channel_id": channel,
+    },
+    "showcase": {
+        "enabled": boolean, "source_channels": array(snowflake, maximum=25), "destination_id": channel,
+        "emoji_id": channel, "emoji_text": nullable(unicode_emoji), "minimum_votes": number(1), "award": number(),
+        "round_days": number(1, 3650), "round_weekday": nullable(number(0, 6)), "close_time": close_time,
+        "time_zone": time_zone, "winner_per_channel": boolean,
+    },
+    "activity_log": {"channel_id": channel, "features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES))},
+}
+
+
+def export_settings(snapshots):
+    features = {}
+    for feature, settings in snapshots.items():
+        section = {}
+        for key in RULES[feature]:
+            value = settings[key]
+            if key in SINGLE_IDS and value is not None:
+                value = str(value)
+            elif key in CHANNEL_LISTS:
+                value = [str(channel_id) for channel_id in value]
+            elif isinstance(value, time):
+                value = value.isoformat()
+            section[key] = value
+        features[feature] = section
+    document = {"version": SETTINGS_VERSION, "features": features}
+    return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def read_settings(data):
+    if len(data) > MAX_SETTINGS_BYTES:
+        raise ValueError("Upload a settings JSON file of at most 1 MiB.")
+    try:
+        document = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise ValueError("Upload a valid UTF-8 JSON settings file.") from None
+    if not isinstance(document, dict) or set(document) != {"version", "features"}:
+        raise ValueError("Use a settings file with a version and features object. Start with Export settings.")
+    if type(document["version"]) is not int or document["version"] != SETTINGS_VERSION:
+        raise ValueError("This settings file version is unsupported.")
+    features = document["features"]
+    if not isinstance(features, dict) or not features:
+        raise ValueError("Include at least one feature in the settings file.")
+    if unknown := features.keys() - RULES.keys():
+        raise ValueError(f"Unknown feature {ascii(min(unknown))[:100]}.")
+    return features
+
+
+def reference_names(guild, key, value):
+    if key in CHANNEL_IDS and value is not None:
+        ids = [value]
+    elif key in CHANNEL_LISTS:
+        ids = value
+    else:
+        return []
+    names = []
+    for channel_id in ids:
+        target = guild.get_channel_or_thread(channel_id)
+        if not isinstance(target, discord.TextChannel) and not (
+            key == "activity_channels" and isinstance(target, discord.Thread)
+        ):
+            raise ValueError(f"Channel {channel_id} is missing or has the wrong type in this server.")
+        names.append(f"#{target.name}")
+    return names
+
+
+@dataclass
+class ImportPreview:
+    changes: dict = field(default_factory=dict)
+    previous: dict = field(default_factory=dict)
+    references: dict = field(default_factory=dict)
+    notes: list = field(default_factory=list)
+
+    def summary(self):
+        lines = [f"**{FEATURES[feature]}** · {len(changes)} changed" for feature, changes in self.changes.items()]
+        return "\n".join([*lines, *self.notes])
+
+    def details(self):
+        def display(value):
+            if isinstance(value, time):
+                value = value.isoformat()
+            text_value = json.dumps(value, ensure_ascii=False)
+            if len(text_value) > 90:
+                text_value = text_value[:90] + "…"
+            return discord.utils.escape_markdown(text_value)
+
+        lines = []
+        for feature in dict.fromkeys([*self.changes, *self.references]):
+            lines.append(f"**{FEATURES[feature]}**")
+            for key, value in self.changes.get(feature, {}).items():
+                lines.append(f"{key} · {display(self.previous[feature][key])} → {display(value)}")
+            for key, names in self.references.get(feature, {}).items():
+                lines.append(f"{key} · {discord.utils.escape_markdown(', '.join(names))}")
+        return "\n".join([*lines, *self.notes])
+
+
+async def preview_settings(db, guild, snapshots, document, selected):
+    preview = ImportPreview()
+    for feature in selected:
+        if feature not in document:
+            raise ValueError(f"The file does not contain {FEATURES[feature]} settings.")
+        if feature not in snapshots:
+            raise ValueError(f"{FEATURES[feature]} settings are unavailable in this server.")
+        section = document[feature]
+        old = snapshots[feature]
+        if not isinstance(section, dict) or not section:
+            raise ValueError(f"Include a settings object for {FEATURES[feature]}.")
+        changes, references = {}, {}
+        for key, value in section.items():
+            if key not in RULES[feature]:
+                raise ValueError(f"Unknown setting {ascii(key)[:100]} in {FEATURES[feature]}.")
+            try:
+                value = RULES[feature][key](value)
+                names = reference_names(guild, key, value)
+                if key == "roles":
+                    for role_id in value:
+                        role = guild.get_role(int(role_id))
+                        if role is None or not role.is_assignable():
+                            raise ValueError(f"Role {role_id} is missing or Leonof cannot assign it.")
+                        if await DbCurrency(db, guild.id).role_reserved(role.id):
+                            raise ValueError(f"Role {role_id} ({role.name}) is reserved for collectibles.")
+                        names.append(f"@{role.name}")
+                if names:
+                    references[key] = names
+                if value != old[key]:
+                    changes[key] = value
+            except ValueError as error:
+                raise ValueError(f"{FEATURES[feature]} / {key} · {error}") from None
+
+        try:
+            updated = old | changes
+            if feature == "activity_log" and updated["channel_id"] is not None:
+                log_channel(guild, updated["channel_id"])
+            if feature == "currency" and (badge := changes.get("unique_badge_emoji")):
+                if not await asyncio.to_thread(supports_badge_emoji, badge):
+                    raise ValueError("unique_badge_emoji · Choose an emoji supported by the card font.")
+            if feature == "showcase":
+                if updated["emoji_id"] is not None and updated["emoji_text"] is not None:
+                    raise ValueError("Set either emoji_id or emoji_text and clear the other one.")
+                if updated["emoji_id"] and not guild.get_emoji(updated["emoji_id"]):
+                    raise ValueError(f"Voting emoji {updated['emoji_id']} is missing from this server.")
+                if old["starts_at"] and (
+                    not updated["enabled"] or voting_emoji_key(updated) != voting_emoji_key(old)
+                    or not (updated["source_channels"] and updated["destination_id"])
+                ):
+                    preview.notes.append("These Showcase settings reset or end the current round.")
+            if feature == "reputation" and changes.keys() & LEVEL_FIELDS:
+                if changes.get("curve_type") not in (None, "manual") and "levels" not in section:
+                    raise ValueError("Include levels when changing to a preset level curve.")
+                preview.notes.append("Use Recalculate roles in Levels and roles to update existing members.")
+        except ValueError as error:
+            raise ValueError(f"{FEATURES[feature]} · {error}") from None
+
+        if changes:
+            preview.changes[feature] = changes
+            preview.previous[feature] = {key: old[key] for key in changes}
+        if references:
+            preview.references[feature] = references
+    return preview
+
+
+async def apply_settings(db, guild_id, changes):
+    statements, params = [], []
+    for index, (feature, section) in enumerate(changes.items()):
+        columns = [sql.Identifier(key) for key in section]
+        statements.append(sql.SQL("{} AS (INSERT INTO {} (guild_id, {}) VALUES ({}) "
+                                  "ON CONFLICT (guild_id) DO UPDATE SET {})").format(
+            sql.Identifier(f"applied_{index}"), sql.Identifier(f"{feature}_settings"), sql.SQL(", ").join(columns),
+            sql.SQL(", ").join(sql.Placeholder() for _ in range(len(columns) + 1)),
+            sql.SQL(", ").join(sql.SQL("{} = EXCLUDED.{}").format(column, column) for column in columns),
+        ))
+        params.extend([guild_id, *(Jsonb(value) if key in JSON_FIELDS else value for key, value in section.items())])
+    if statements:
+        await db.execute(sql.SQL("WITH {} SELECT 1").format(sql.SQL(", ").join(statements)), params)

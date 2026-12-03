@@ -26,6 +26,10 @@ After installing or updating Leonof, the bot owner can run `$globalsync` to regi
 
 Run `/leonof` in a server to open the private panel. The home screen has buttons for points, the leaderboard, point rules, the wallet, the shop, and your collection. Administrators also see **Server settings**. Open **Feature switches** there to turn features and reputation announcements on or off, or open a feature’s settings to configure it. Changes are saved when you submit a form or select an option. Reopen `/leonof` when a panel expires.
 
+Use **Export settings** in **Server settings** to download an editable JSON backup of the server’s feature settings. The file contains no member balances, collectibles, scheduled messages, reaction role groups, or Showcase round history. To copy settings to another server, edit the channel, role, and Showcase emoji IDs for the destination server first.
+
+Use **Import settings** to upload the JSON file. Choose individual features or leave the selection empty to import every section in the file. Omitted settings keep their current values. Review the changes and resolved channel and role names before choosing **Apply settings**.
+
 Use **Server settings → Publish dashboard** to post an **Open dashboard** button in a text or announcement channel. You can add introductory text. When payday is enabled, the post also has a **Claim payday** button that replies privately. The buttons keep working after Leonof restarts.
 
 ### Welcome

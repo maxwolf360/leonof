@@ -98,6 +98,18 @@ class Showcase:
 
     async def save(self, guild, changes, *, start_now=False):
         old = await self.settings(guild.id)
+        changes = await self.resolve_settings_changes(guild, old, changes, start_now=start_now)
+        await self.db.execute(
+            "INSERT INTO showcase_settings (guild_id) VALUES (%s) ON CONFLICT DO NOTHING", (guild.id,),
+        )
+        columns = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(key)) for key in changes)
+        await self.db.execute(
+            sql.SQL("UPDATE showcase_settings SET {} WHERE guild_id = %s").format(columns),
+            (*changes.values(), guild.id),
+        )
+
+    async def resolve_settings_changes(self, guild, old, changes, *, start_now=False):
+        changes = changes.copy()
         new = old | changes
         vote_key = voting_emoji_key(new)
         if new["enabled"]:
@@ -136,12 +148,7 @@ class Showcase:
         else:
             changes |= {"starts_at": None, "ends_at": None}
 
-        await self.db.execute("INSERT INTO showcase_settings (guild_id) VALUES (%s) ON CONFLICT DO NOTHING", (guild.id,))
-        columns = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(key)) for key in changes)
-        await self.db.execute(
-            sql.SQL("UPDATE showcase_settings SET {} WHERE guild_id = %s").format(columns),
-            (*changes.values(), guild.id),
-        )
+        return changes
 
     async def seed(self, message):
         if message.guild is None or not is_entry(message):
