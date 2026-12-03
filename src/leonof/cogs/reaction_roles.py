@@ -1,4 +1,5 @@
 from discord.ext import commands
+from leonof.activity_log import log_activity
 from leonof.db import DbReactionRolesGroups
 from leonof.util import logger
 
@@ -35,7 +36,10 @@ class ReactionRoles(commands.Cog):
                     f"Adding role {role_to_add.id} to user {member.id} in "
                     f"guild {guild.id}"
                 )
+                had_role = role_to_add in member.roles
                 await member.add_roles(role_to_add)
+                if not had_role:
+                    await log_activity(self.bot, guild, "reaction_roles", f"Granted {role_to_add.mention} to {member.mention}.")
                 # Check for roles to remove
                 if group["group_type"] == "single":
                     # Get roles managed by this group
@@ -51,6 +55,7 @@ class ReactionRoles(commands.Cog):
                     ])
                     for role in member_roles_to_remove:
                         await member.remove_roles(role)
+                        await log_activity(self.bot, guild, "reaction_roles", f"Removed {role.mention} from {member.mention}.")
                     # Remove the reaction for the role too
                     reactions_to_remove = [
                         emoji for emoji, role_id
@@ -94,7 +99,10 @@ class ReactionRoles(commands.Cog):
                     f"Removing role {role_to_remove.id} from user {member.id} "
                     f"in guild {guild.id}"
                 )
+                had_role = role_to_remove in member.roles
                 await member.remove_roles(role_to_remove)
+                if had_role:
+                    await log_activity(self.bot, guild, "reaction_roles", f"Removed {role_to_remove.mention} from {member.mention}.")
 
 
 async def setup(bot):

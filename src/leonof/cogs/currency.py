@@ -12,6 +12,7 @@ from discord.ext import commands, tasks
 from psycopg import Error
 from psycopg.errors import UniqueViolation
 
+from leonof.activity_log import log_activity
 from leonof.cogs.reputation import earned_role_ids, level_points
 from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI
@@ -151,7 +152,7 @@ class Currency(commands.Cog):
         except Exception:
             logger.exception(f"Could not post a currency announcement to channel {channel_id} in guild {guild.id}")
 
-    async def adjust_balance(self, guild, member_id, amount, adjustment_id):
+    async def adjust_balance(self, guild, member_id, amount, adjustment_id, *, actor):
         settings = self.settings(guild.id)
         if not settings.get("enabled"):
             raise ValueError("Enable currency to adjust member wallets.")
@@ -180,6 +181,9 @@ class Currency(commands.Cog):
         change = f"Added **{value}** to {member.mention}’s wallet." if amount > 0 else (
             f"Removed **{value}** from {member.mention}’s wallet."
         )
+        await log_activity(self.bot, guild, "currency",
+                           f"{actor.mention} adjusted {member.mention}’s balance by {amount:+,} "
+                           f"{discord.utils.escape_markdown(settings['symbol'])} · Balance {amount_label(balance, settings)}.")
         return f"{change}\n**New balance:** {amount_label(balance, settings)}"
 
     async def claim_payday(self, member):
@@ -192,6 +196,8 @@ class Currency(commands.Cog):
         starts_at, ends_at = payday_window(hour, zone, discord.utils.utcnow())
         amount = await db.payday(member.id, hour, zone, starts_at, ends_at)
         if amount is not None:
+            await log_activity(self.bot, member.guild, "currency",
+                               f"{member.mention} claimed payday of {amount_label(amount, settings)}.")
             await self.announce_activity(member, amount)
             return f"💰 Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
         wallet = await db.wallet(member.id)
@@ -259,6 +265,8 @@ class Currency(commands.Cog):
             await self.ensure_wallet(member, db)
             if not await db.exchange(member.id, quote.source, quote.points, quote.units, quote.rate, quote.exchange_id):
                 raise ValueError("Your exchange has changed. Review a new preview before confirming.")
+            await log_activity(self.bot, member.guild, "currency",
+                               f"{member.mention} exchanged {quote.points:,} {quote.source} points for {quote.currency}.")
             await user.refresh_progress(announce=quote.source == "reputation")
         return f"Exchanged {quote.points:,} {quote.source} points for **{quote.currency}**."
 
@@ -290,8 +298,10 @@ class Currency(commands.Cog):
             bought = False
         if not bought:
             raise ValueError("Your wallet or the listing changed. Review a new purchase preview before confirming.")
-        await self.announce_activity(member, quote.price, purchase=quote)
         title = discord.utils.escape_markdown(quote.title)
+        value = amount_label(quote.price, self.settings(guild_id))
+        await log_activity(self.bot, member.guild, "collectibles", f"{member.mention} bought {title} for {value}.")
+        await self.announce_activity(member, quote.price, purchase=quote)
         if quote.role_id is not None and not await self.deliver_role(member, quote.item_id):
             return f"Added **{title}** to your collection. You can retry the role grant from your collection."
         return f"Added **{title}** to your collection."
@@ -313,10 +323,15 @@ class Currency(commands.Cog):
         try:
             if role:
                 member = member or guild.get_member(member_id) or await guild.fetch_member(member_id)
+                had_role = role in member.roles
                 if await db.owns_role(member_id, role_id):
                     await member.add_roles(role)
+                    if not had_role:
+                        await log_activity(self.bot, guild, "collectibles", f"Granted {role.mention} to {member.mention}.")
                 else:
                     await member.remove_roles(role)
+                    if had_role:
+                        await log_activity(self.bot, guild, "collectibles", f"Removed {role.mention} from {member.mention}.")
         except discord.NotFound:
             pass  # A member or role that left the server has no role to reconcile.
         except (discord.HTTPException, ClientError, TimeoutError):
@@ -360,6 +375,8 @@ class Currency(commands.Cog):
             return "This gift was already sent."
         if not sent:
             raise ValueError("The gift could not be sent. Check the wallet and review a new preview before confirming.")
+        await log_activity(self.bot, member.guild, "currency",
+                           f"{member.mention} gave {amount_label(quote.amount, settings)} to {recipient.mention}.")
         return f"Gifted **{amount_label(quote.amount, settings)}** to {recipient.mention}."
 
     async def gift_quote(self, member, item_id, recipient_id):
@@ -378,9 +395,10 @@ class Currency(commands.Cog):
         if moved is None:
             raise ValueError("This collectible changed. Open your collection and review the gift again.")
         (role_id,) = moved
+        title = discord.utils.escape_markdown(quote.title)
+        await log_activity(self.bot, member.guild, "collectibles", f"{member.mention} gave {title} to {recipient.mention}.")
         sender_done = await self.reconcile_role(member.guild, member.id, role_id, member=member)
         recipient_done = await self.reconcile_role(member.guild, recipient.id, role_id, member=recipient)
-        title = discord.utils.escape_markdown(quote.title)
         status = f"Gifted **{title}** to {recipient.mention}."
         if not (sender_done and recipient_done):
             status += " Leonof will retry the Discord role changes."

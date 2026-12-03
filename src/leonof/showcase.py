@@ -8,6 +8,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from leonof.activity_log import log_activity
 from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.util import logger
 
@@ -159,6 +160,8 @@ class Showcase:
         vote_key = voting_emoji_key(settings)
         if emoji and not any(reaction.me and reaction_key(reaction.emoji) == vote_key for reaction in message.reactions):
             await message.add_reaction(emoji)
+            await log_activity(self.bot, message.guild, "showcase",
+                               f"Opened voting in {message.channel.mention} · [Message]({message.jump_url})")
 
     async def seed_embed(self, message):
         if message.guild is None or not any(embed_media_urls(message)):
@@ -342,7 +345,10 @@ class Showcase:
             discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls[:10]
         )))
         nonce = sha256(f"showcase/{guild.id}/{winner['message_id']}".encode()).hexdigest()[:25]
-        await destination.send(view=view, allowed_mentions=discord.AllowedMentions.none(), nonce=nonce)
+        post = await destination.send(view=view, allowed_mentions=discord.AllowedMentions.none(), nonce=nonce)
+        await log_activity(self.bot, guild, "showcase",
+                           f"Published {author}’s win from {source_mention} in {destination.mention} "
+                           f"· {winner['votes']:,} votes · [Announcement]({post.jump_url})")
         await self.finish(guild, winner, award=winner["award"])
 
     async def finish(self, guild, winner, *, award):
@@ -355,6 +361,8 @@ class Showcase:
             async with user.lock:
                 await user.async_init()
                 if await self.finish_once(*key, award):
+                    await log_activity(self.bot, guild, "showcase",
+                                       f"Awarded {award:,} reputation points to {member.mention} for winning the showcase.")
                     await user.refresh_progress()
         else:
             await self.finish_once(*key, award)

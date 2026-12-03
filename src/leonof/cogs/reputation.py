@@ -1,10 +1,10 @@
 import asyncio
 import bisect
 import discord
-import psycopg
 
 from datetime import datetime, timedelta, timezone
 from discord.ext import commands
+from leonof.activity_log import log_activity
 from leonof.db import DbActivityHistory, DbReputationPoints, DbReputationReactionHistory
 from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.util import LeonofGuildMember, logger
@@ -26,7 +26,7 @@ class Reputation(commands.Cog):
         key = (member.guild.id, member.id)
         # Serialize each member's awards, limits, and level role updates.
         lock = self.member_locks.setdefault(key, asyncio.Lock())
-        return ReputationUser(self.bot.db, settings, member, lock)
+        return ReputationUser(self.bot, settings, member, lock)
 
     async def fetch_reacted_message(self, payload):
         try:
@@ -187,15 +187,16 @@ def earned_role_ids(settings, level):
 
 
 class ReputationUser:
-    def __init__(self, db: psycopg.AsyncConnection, settings: dict, member: discord.Member, lock: asyncio.Lock):
-        self.db = db
+    def __init__(self, bot, settings: dict, member: discord.Member, lock: asyncio.Lock):
+        self.bot = bot
+        self.db = bot.db
         self.settings = settings
         self.member = member
         self.guild = member.guild
         self.lock = lock
-        self.db_points = DbReputationPoints(db, self.guild.id)
-        self.db_reaction_history = DbReputationReactionHistory(db)
-        self.db_activity_history = DbActivityHistory(db, self.guild.id, member.id)
+        self.db_points = DbReputationPoints(self.db, self.guild.id)
+        self.db_reaction_history = DbReputationReactionHistory(self.db)
+        self.db_activity_history = DbActivityHistory(self.db, self.guild.id, member.id)
 
     async def async_init(self):
         await LeonofGuildMember(self.db, self.member, self.guild).async_init()
@@ -223,6 +224,9 @@ class ReputationUser:
     async def refresh_progress(self, *, announce=True):
         old_level = self.level
         await self.read_points()
+        if old_level != self.level:
+            await log_activity(self.bot, self.guild, "leveling",
+                               f"{self.member.mention} changed from level {old_level} to {self.level}.")
         try:
             await self.recalculate_roles(announce=announce)
         except discord.HTTPException:
@@ -279,6 +283,8 @@ class ReputationUser:
             if role is None:
                 continue
             await self.member.add_roles(role)
+            await log_activity(self.bot, self.guild, "leveling",
+                               f"Granted {role.mention} to {self.member.mention} at level {self.level}.")
             if announce:
                 await self.send_notice(
                     "announcements_channel_id",
@@ -290,6 +296,8 @@ class ReputationUser:
             if role_id not in configured or role_id in earned:
                 continue
             await self.member.remove_roles(role)
+            await log_activity(self.bot, self.guild, "leveling",
+                               f"Removed {role.mention} from {self.member.mention} at level {self.level}.")
             if announce and stacking:
                 await self.send_notice(
                     "announcements_channel_id",
@@ -297,11 +305,14 @@ class ReputationUser:
                     thumbnail=True,
                 )
 
-    async def set_points(self, points: int, *, activity: bool = False):
+    async def set_points(self, points: int, *, activity: bool = False, actor: discord.Member):
         async with self.lock:
             await self.async_init()
             column = "activity_points" if activity else "points_received"
             await self.db_points.set(self.member.id, column, points)
+            kind, previous = ("activity", self.activity_points) if activity else ("reputation", self.points_received)
+            await log_activity(self.bot, self.guild, "points", f"{actor.mention} set {self.member.mention}’s {kind} points "
+                               f"from {previous:,} to {points:,}.")
             await self.refresh_progress(announce=not activity)
             if not activity and self.settings["verbose_messages"]:
                 await self.send_notice(
@@ -315,6 +326,7 @@ class ReputationUser:
             if delayed:
                 await self.async_init()
                 if await self.db_activity_history.award_late_media(message.id, media_points):
+                    await self.log_award(message, "activity", media_points, "Media")
                     await self.refresh_progress(announce=False)
                     return
             cooldown = timedelta(seconds=self.settings["activity_message_cooldown_seconds"])
@@ -325,6 +337,10 @@ class ReputationUser:
             if not delayed:
                 await self.async_init()
             if await self.db_activity_history.award(message.id, "", points, message.created_at, media_awarded=bool(media_points)):
+                source = "Message"
+                if media_points:
+                    source = "Media" if points == media_points else "Message and media"
+                await self.log_award(message, "activity", points, source)
                 await self.refresh_progress(announce=False)
 
     async def award_reaction_activity(self, message: discord.Message, reaction: str):
@@ -337,6 +353,7 @@ class ReputationUser:
 
             await self.async_init()
             if await self.db_activity_history.award(message.id, reaction, points, datetime.now(timezone.utc)):
+                await self.log_award(message, "activity", points, "Added a reaction")
                 await self.refresh_progress(announce=False)
 
     async def receive_reaction(self, message: discord.Message, reaction_key: str, reacter_id: int, *, label: str):
@@ -349,6 +366,7 @@ class ReputationUser:
                 cap=self.settings["reputation_per_message_cap"],
             )
             if awarded is not None:
+                await self.log_award(message, "reputation", awarded, f"Reaction by <@{reacter_id}>")
                 await self.refresh_progress()
                 await self.announce_reaction(message, label, reacter_id, awarded, removed=False)
 
@@ -359,8 +377,13 @@ class ReputationUser:
                 self.member.id, reacter_id, message.id, self.guild.id, reaction_key
             )
             if points is not None:
+                await self.log_award(message, "reputation", -points, f"Reaction removed by <@{reacter_id}>")
                 await self.refresh_progress()
                 await self.announce_reaction(message, label, reacter_id, points, removed=True)
+
+    async def log_award(self, message, feature, points, source):
+        await log_activity(self.bot, self.guild, feature,
+                           f"{self.member.mention} {points:+,} {feature} points · {source} · [Message]({message.jump_url})")
 
     async def announce_reaction(self, message, emoji, reacter_id, points, *, removed):
         if not self.settings["verbose_messages"]:

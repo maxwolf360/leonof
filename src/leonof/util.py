@@ -100,7 +100,7 @@ class ConfigHandler:
                     {
                         "name": "panel",
                         "cog": "leonof.cogs.panel",
-                        "settings_table": None
+                        "settings_table": "activity_log_settings"
                     }
                 ]
             },

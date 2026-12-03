@@ -20,6 +20,7 @@ from psycopg import Error
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
+from leonof.activity_log import LOG_FEATURES, log_activity, log_channel
 from leonof.cogs.currency import CurrencyGift, Exchange, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS, parse_link_rules,
@@ -73,6 +74,7 @@ PAGES = {
     "scheduled_message": "Scheduled message",
     "showcase": "Showcase",
     "moderation": "Moderation",
+    "activity_log": "Leonof activity log",
 }
 SETTINGS_PARENTS = {
     "settings": "home",
@@ -98,6 +100,7 @@ SETTINGS_PARENTS = {
     "scheduled_message": "scheduled_messages",
     "showcase": "settings",
     "moderation": "settings",
+    "activity_log": "settings",
 }
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"status"}
 FEATURES = {
@@ -671,6 +674,8 @@ class PanelView(ui.LayoutView):
             # The registered view handles clicks from every dashboard post.
             view.stop()
             post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
+            await log_activity(self.bot, self.guild, "dashboard",
+                               f"{event.user.mention} published the dashboard in {channel.mention} · [Message]({post.jump_url})")
             return f"Published [the dashboard post]({post.jump_url})."
 
         publish = self.form("Publish dashboard", [
@@ -689,6 +694,46 @@ class PanelView(ui.LayoutView):
                 self.section(f"**{label}**\n{description}", self.link(page))
         self.section("**Scheduled messages**\nSend one-time or recurring reminders.", self.link("scheduled_messages"))
         self.section("**Showcase**\nFeature the image or video post with the most votes.", self.link("showcase"))
+        self.section("**Leonof activity log**\nRecord selected bot actions in an administrator-only channel.",
+                     self.link("activity_log"))
+
+    async def show_activity_log(self, interaction):
+        extension = self.extension("panel")
+        if extension is None:
+            self.text("Activity log settings are still loading. Reopen the dashboard shortly.")
+            return
+        settings = extension.settings
+        channel_id = settings["channel_id"]
+        channel = self.guild.get_channel(channel_id) if channel_id else None
+        self.text(f"**Log channel:** {channel_name(channel_id)}\n"
+                  "Choose which actions to record. Clear the channel or the feature selection to pause logging.")
+        if channel_id:
+            try:
+                log_channel(self.guild, channel_id)
+            except ValueError as error:
+                self.text(str(error))
+
+        async def set_channel(event, channels):
+            async def action():
+                selected = log_channel(self.guild, channels[0].id) if channels else None
+                return await self.save("panel", {"channel_id": selected.id if selected else None}, "Log channel saved.")
+
+            await self.change(event, action)
+
+        async def set_features(event, features):
+            async def action():
+                if set(features) - LOG_FEATURES.keys():
+                    raise ValueError("Choose features from the list.")
+                return await self.save("panel", {"features": features}, "Log features saved.")
+
+            await self.change(event, action)
+
+        self.select(ui.ChannelSelect(placeholder="Choose a log channel", channel_types=TEXT_CHANNELS, min_values=0,
+                                     default_values=[channel] if isinstance(channel, discord.TextChannel) else []), set_channel)
+        self.select(ui.Select(placeholder="Choose features to log", min_values=0, max_values=len(LOG_FEATURES), options=[
+            discord.SelectOption(label=label, value=feature, default=feature in settings["features"])
+            for feature, label in LOG_FEATURES.items()
+        ]), set_features)
 
     async def show_scheduled_messages(self, interaction):
         messages = await self.cog.scheduled.list(self.guild.id)
@@ -734,6 +779,9 @@ class PanelView(ui.LayoutView):
             async def action():
                 paused = not message["paused"]
                 await scheduled.set_paused(self.guild.id, self.schedule_id, paused)
+                verb = "paused" if paused else "resumed"
+                await log_activity(self.bot, self.guild, "scheduled_messages",
+                                   f"{event.user.mention} {verb} schedule {self.schedule_id}.")
                 return "Scheduled message paused." if paused else "Scheduled message resumed."
 
             await self.change(event, action)
@@ -742,6 +790,8 @@ class PanelView(ui.LayoutView):
             if confirmation.strip() != "DELETE":
                 raise ValueError("Type DELETE to confirm.")
             await scheduled.delete(self.guild.id, self.schedule_id)
+            await log_activity(self.bot, self.guild, "scheduled_messages",
+                               f"{event.user.mention} deleted schedule {self.schedule_id}.")
             return "Scheduled message deleted."
 
         controls = [self.scheduled_message_form(message)]
@@ -774,6 +824,9 @@ class PanelView(ui.LayoutView):
                 self.guild.id, values.get("schedule_id"), channels[0].id, body, role_ids,
                 starts_at, time_zone, frequency[0], next_at,
             )
+            action = f"edited schedule {message['schedule_id']}" if message else "created a schedule"
+            await log_activity(self.bot, self.guild, "scheduled_messages",
+                               f"{event.user.mention} {action} in <#{channels[0].id}>.")
             return "Scheduled message saved."
 
         return self.form("Edit message" if message else "Schedule a message", [
@@ -903,8 +956,6 @@ class PanelView(ui.LayoutView):
             ("Discord user ID to ban", text_input(limit=20)),
             ("Reason (optional)", text_input(limit=400, required=False)),
         ], pre_ban))
-        self.text(f"**Moderation log:** {channel_name(settings['log_channel_id'])}")
-        self.channel_setting("moderation", "log_channel_id", "Moderation log channel")
 
     async def show_showcase(self, interaction):
         showcase = self.cog.showcase
@@ -1069,7 +1120,7 @@ class PanelView(ui.LayoutView):
                 amount = integer(value, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
                 if actions[0] == "remove":
                     amount = -amount
-                return await currency.adjust_balance(self.guild, member.id, amount, event.id)
+                return await currency.adjust_balance(self.guild, member.id, amount, event.id, actor=event.user)
 
             await self.form("Adjust currency", [
                 ("Action", ui.Select(options=choices({"add": "Add currency", "remove": "Remove currency"}))),
@@ -1411,6 +1462,9 @@ class PanelView(ui.LayoutView):
                             amount = await db.refund_purchase(member_id, purchase["item_id"], purchase["transaction_id"])
                             if amount is None:
                                 raise ValueError("This purchase changed. Review the collection before confirming again.")
+                            await log_activity(self.bot, self.guild, "collectibles",
+                                               f"{event.user.mention} removed {title(purchase['title'])} from <@{member_id}> "
+                                               f"and refunded {amount_label(amount, settings)} to <@{purchase['buyer_id']}>.")
                             done = await currency.reconcile_role(self.guild, member_id, purchase["role_id"])
                             status = (f"Removed **{title(purchase['title'])}** from <@{member_id}>’s collection "
                                       f"and refunded **{amount_label(amount, settings)}** to <@{purchase['buyer_id']}>.")
@@ -1565,6 +1619,10 @@ class PanelView(ui.LayoutView):
                         count = await db.publish_drafts(item["item_id"], item["collection_key"], item["series_number"])
                         if not count:
                             raise ValueError("The draft changed. Review it before publishing.")
+                        name = (f"{title(item['collection_name'])}, series {item['series_number']}"
+                                if series else title(item["title"]))
+                        await log_activity(self.bot, self.guild, "collectibles",
+                                           f"{event.user.mention} published {name} · {count:,} listed.")
                         return "Series published." if series else "Item published."
 
                     await self.change(event, action)
@@ -1574,6 +1632,9 @@ class PanelView(ui.LayoutView):
                 async def toggle_item(event):
                     async def action():
                         await db.set_listed(item["item_id"], not item["listed"])
+                        verb = "unlisted" if item["listed"] else "listed"
+                        await log_activity(self.bot, self.guild, "collectibles",
+                                           f"{event.user.mention} {verb} {title(item['title'])}.")
                         return "Listing updated."
 
                     await self.change(event, action)
@@ -1666,6 +1727,8 @@ class PanelView(ui.LayoutView):
             text = f"{event.user.mention} shared an item from their collection.\n\n{details}"
             post = await channel.send(view=message_view(text, image=image), file=image,
                                       allowed_mentions=NO_MENTIONS, nonce=event.id)
+            await log_activity(self.bot, self.guild, "collectibles",
+                               f"{event.user.mention} shared {title(item['title'])} in <#{channel.id}> · [Message]({post.jump_url})")
             status = f"Shared **{title(item['title'])}**.\n{post.jump_url}"
         except ValueError as error:
             status = str(error)
@@ -1750,9 +1813,14 @@ class PanelView(ui.LayoutView):
                     if isinstance(error, ValueError):
                         status += f" {error}"
                     if index:
+                        await log_activity(self.bot, self.guild, "collectibles",
+                                           f"{event.user.mention} imported {index:,} of {len(cards):,} drafts into "
+                                           f"{title(name)}, series {series}.")
                         status += f" Remove the first {index} card rows from the CSV before retrying."
                     return status
             summary = "1 draft" if len(cards) == 1 else f"{len(cards)} drafts"
+            await log_activity(self.bot, self.guild, "collectibles",
+                               f"{event.user.mention} imported {summary} into {title(name)}, series {series}.")
             return f"Imported {summary} into **{title(name)}**, series {series}."
 
         button = self.form("Import series", [
@@ -1788,6 +1856,8 @@ class PanelView(ui.LayoutView):
             await db.save_item(
                 values.get("item_id"), heading, description, image, price, selected.id if selected else None,
             )
+            action = "edited" if item else "created a draft for"
+            await log_activity(self.bot, self.guild, "collectibles", f"{event.user.mention} {action} {title(heading)}.")
             return "Item saved." if item else "Draft item saved."
 
         fields = [
@@ -1831,6 +1901,8 @@ class PanelView(ui.LayoutView):
                 raise ValueError("A collectible already uses that ID in this server.") from None
             if not saved:
                 raise ValueError("This item's collection changed. Open Edit series again to see the latest values.")
+            await log_activity(self.bot, self.guild, "collectibles",
+                               f"{event.user.mention} updated the series for {title(item['title'])}.")
             return "Series saved."
 
         label = "Collection name (renames all items)" if old_name else "Collection name"
@@ -2058,7 +2130,9 @@ class PanelView(ui.LayoutView):
                 member = await self.reputation_cog().fetch_member(self.guild, selected.id)
                 if member is None:
                     raise ValueError("That member is no longer in this server.")
-                await self.reputation_cog().points_user(current, member).set_points(points, activity=point_type == "activity")
+                await self.reputation_cog().points_user(current, member).set_points(
+                    points, activity=point_type == "activity", actor=event.user,
+                )
                 return f"Set {member.mention}’s {point_types[point_type].lower()} to {points:,}."
 
             await self.form("Adjust member points", [
@@ -2321,6 +2395,9 @@ class PanelView(ui.LayoutView):
                 target = channels[0]
                 channel = self.guild.get_channel(target.id) or await self.guild.fetch_channel(target.id)
                 sent = await channel.send(view=self.post_view(heading, body, icon), allowed_mentions=NO_MENTIONS)
+                await log_activity(self.bot, self.guild, "reaction_roles",
+                                   f"{event.user.mention} published a reaction role post in {channel.mention} "
+                                   f"· [Message]({sent.jump_url})")
                 return f"Published [the reaction role post]({sent.jump_url})."
 
             return self.form("Publish post", [("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)), *fields], publish)
@@ -2328,6 +2405,8 @@ class PanelView(ui.LayoutView):
         async def edit(event, heading, body, icon):
             await post.edit(content=None, embed=None, attachments=[], view=self.post_view(heading, body, icon),
                             allowed_mentions=NO_MENTIONS)
+            await log_activity(self.bot, self.guild, "reaction_roles",
+                               f"{event.user.mention} edited a reaction role post · [Message]({post.jump_url})")
             return f"Updated [the reaction role post]({post.jump_url})."
 
         return self.form("Edit post", fields, edit)

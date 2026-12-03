@@ -62,7 +62,13 @@ Use **Server settings → Moderation** to configure the rules, then enable **Mod
 - **Content blocklist** matches case-insensitive terms or phrases anywhere in a message, including edits. Enter one term per line and choose one action for the list.
 - **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invite links, including links added in an edit. In **Allowlist**, each link must match a rule. In **Blocklist**, any matching link triggers the rule. Enter domains or Python regular expressions, one per line. Domain rules match both the domain and its subdomains. Regular expressions match against the extracted URL. Link violations use **Block**.
 
-Select a **Moderation log channel** where Leonof can send messages to record actions. Use **Ban by Discord ID** to ban a user even if they haven't joined. Leonof needs **Manage Messages** to remove messages and reactions, **Kick Members** or **Moderate Members** for the corresponding actions, and **Ban Members** to pre-ban. Its role must be above the roles of the members it acts on.
+Select **Moderation** in the **Leonof activity log** to record moderation actions. Use **Ban by Discord ID** to ban a user even if they haven't joined. Leonof needs **Manage Messages** to remove messages and reactions, **Kick Members** or **Moderate Members** for the corresponding actions, and **Ban Members** to pre-ban. Its role must be above the roles of the members it acts on.
+
+### Leonof activity log
+
+In **Server settings → Leonof activity log**, choose one text or announcement channel that only administrators and Leonof can view, then select the features to record. Entries are brief, start with the feature name, and never ping members or roles. Member point adjustments, reputation reactions, and activity awards are separate choices. Clearing the channel or the feature selection pauses logging. Member-facing announcements have their own settings.
+
+An existing moderation log channel carries over with **Moderation** selected. If the channel is visible to other members, change its permissions or select a different channel to resume logging.
 
 ### Scheduled messages
 

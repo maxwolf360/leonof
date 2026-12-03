@@ -4,6 +4,7 @@ import re
 
 from datetime import datetime, timezone
 from discord.ext import commands
+from leonof.activity_log import log_activity
 from leonof.messages import message_view
 from leonof.util import LeonofGuildMember, logger
 from psycopg import sql
@@ -59,6 +60,7 @@ class Welcome(commands.Cog):
                         guild_id=guild_id,
                         channel_id=channel.id
                     )
+                await log_activity(self.bot, member.guild, "welcome", f"Welcomed {member.mention} in {channel.mention}.")
             else:
                 logger.warning(f"Couldn't find welcome channel ID for guild {guild_id}")
 
@@ -92,6 +94,8 @@ class Welcome(commands.Cog):
                 message = await channel.fetch_message(message_record["welcome_message_id"])
                 if message:
                     await message.delete()
+                    await log_activity(self.bot, guild, "welcome", f"Removed the welcome message for {payload.user.mention} "
+                                       f"from {channel.mention}.")
                 else:
                     logger.error(f"Couldn't find Discord message {message_record['welcome_message_id']} to delete")
             else:

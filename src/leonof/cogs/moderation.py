@@ -8,7 +8,8 @@ from urllib.parse import unquote, urlsplit
 import discord
 from discord.ext import commands, tasks
 
-from leonof.messages import hyperlinks, message_view
+from leonof.activity_log import log_activity
+from leonof.messages import hyperlinks
 from leonof.util import logger
 
 
@@ -134,17 +135,6 @@ class Moderation(commands.Cog):
         action = settings[f"{prefix}_action"]
         return action, settings[f"{prefix}_timeout_minutes"] if action == "timeout" else 0, reason
 
-    async def log_action(self, guild, lines):
-        channel_id = self.settings(guild.id).get("log_channel_id")
-        if channel_id is None:
-            return
-        try:
-            channel = guild.get_channel(channel_id) or await guild.fetch_channel(channel_id)
-            await channel.send(view=message_view("## Moderation\n" + "\n".join(lines)),
-                               allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException as error:
-            logger.warning(f"Could not send moderation log to channel {channel_id} in guild {guild.id}. {error}")
-
     async def enforce(self, member, channel_id, action, minutes, rule, remove, *, item):
         guild = member.guild
         status = []
@@ -177,8 +167,8 @@ class Moderation(commands.Cog):
                 logger.warning(f"Could not {action} member {member.id} in guild {guild.id}. {error}")
             finally:
                 self.enforcing.discard(key)
-        await self.log_action(guild, [f"**Rule:** {rule}", f"**Member:** {member.mention}", f"**Channel:** <#{channel_id}>",
-                                      f"**Action:** {ACTIONS[action]}", " ".join(status)])
+        await log_activity(self.bot, guild, "moderation",
+                           f"{member.mention} in <#{channel_id}> · {rule} · {' '.join(status)}")
         return removed
 
     async def pre_ban(self, guild, moderator, user_id, reason):
@@ -197,8 +187,9 @@ class Moderation(commands.Cog):
             await guild.ban(discord.Object(id=user_id), delete_message_seconds=0, reason=audit_reason)
         except discord.NotFound:
             raise ValueError("Discord could not find that user ID.") from None
-        await self.log_action(guild, ["**Action:** Ban by ID", f"**User ID:** {user_id}", f"**Admin:** {moderator.mention}",
-                                      f"**Reason:** {discord.utils.escape_markdown(reason)}" if reason else "Banned user."])
+        detail = f" · {discord.utils.escape_markdown(reason)}" if reason else ""
+        await log_activity(self.bot, guild, "moderation",
+                           f"{moderator.mention} banned user `{user_id}` by ID{detail}")
 
     def message_settings(self, message):
         member = message.author
