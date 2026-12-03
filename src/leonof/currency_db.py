@@ -154,6 +154,7 @@ class DbCurrency:
                 """SELECT item.*, purchase.item_id IS NOT NULL AS owned, purchase.role_pending,
                           lower(replace(item.collection_name, ' ', '')) AS collection_key,
                           purchase.role_id AS purchased_role_id, series.guild_id IS NOT NULL AS unique_series,
+                          crop.guild_id IS NOT NULL AS crop_artwork,
                           series.guild_id IS NOT NULL AND EXISTS (
                               SELECT 1 FROM shop_purchases AS owner WHERE (owner.guild_id, owner.item_id) = (item.guild_id, item.item_id)
                           ) AS sold
@@ -161,6 +162,8 @@ class DbCurrency:
                      ON (item.guild_id, item.item_id) = (purchase.guild_id, purchase.item_id)
                     AND purchase.member_id = %s
                    LEFT JOIN shop_unique_series AS series ON (series.guild_id, series.collection_key, series.series_number)
+                     = (item.guild_id, lower(replace(item.collection_name, ' ', '')), item.series_number)
+                   LEFT JOIN shop_cropped_series AS crop ON (crop.guild_id, crop.collection_key, crop.series_number)
                      = (item.guild_id, lower(replace(item.collection_name, ' ', '')), item.series_number)
                    WHERE item.guild_id = %s
                      AND (%s OR item.listed OR purchase.item_id IS NOT NULL)
@@ -171,12 +174,13 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
-    async def save_item(self, item_id, title, description, image, price, role_id):
+    async def save_item(self, item_id, title, description, image, price, role_id, *, alignment=("center", "center")):
         if item_id is None:
             await self.db.execute(
-                """INSERT INTO shop_items (title, description, image, price, role_id, guild_id)
-                   VALUES (%s, %s, %s, %s, %s, %s)""",
-                (title, description, image, price, role_id, self.guild_id),
+                """INSERT INTO shop_items (title, description, image, price, role_id, guild_id,
+                                           horizontal_alignment, vertical_alignment)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                (title, description, image, price, role_id, self.guild_id, *alignment),
             )
         else:
             await self.db.execute(
@@ -185,10 +189,19 @@ class DbCurrency:
                 (title, description, image, price, role_id, self.guild_id, item_id),
             )
 
-    async def save_item_series(self, item_id, old_name, name, series_number, collectible_number, unique=None):
+    async def save_item_artwork(self, item_id, image, horizontal, vertical):
+        await self.db.execute(
+            """UPDATE shop_items SET image = COALESCE(%s, image), horizontal_alignment = %s, vertical_alignment = %s
+               WHERE guild_id = %s AND item_id = %s""",
+            (image, horizontal, vertical, self.guild_id, item_id),
+        )
+
+    async def save_item_series(
+        self, item_id, old_name, name, series_number, collectible_number, unique=None, crop=None,
+    ):
         cur = await self.db.execute(
-            "SELECT shop_save_series(%s, %s, %s, %s, %s, %s, %s)",
-            (self.guild_id, item_id, old_name, name, series_number, collectible_number, unique),
+            "SELECT shop_save_series(%s, %s, %s, %s, %s, %s, %s, %s)",
+            (self.guild_id, item_id, old_name, name, series_number, collectible_number, unique, crop),
         )
         return (await cur.fetchone())[0]
 
@@ -205,8 +218,9 @@ class DbCurrency:
 
     async def import_draft(self, name, series_number, unique, card, image):
         cur = await self.db.execute(
-            "SELECT shop_import_draft(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (self.guild_id, name, series_number, card.number, unique, card.title, card.description, image, card.price),
+            "SELECT shop_import_draft(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (self.guild_id, name, series_number, card.number, unique, card.title, card.description, image, card.price,
+             card.horizontal_alignment, card.vertical_alignment),
         )
         return (await cur.fetchone())[0]
 

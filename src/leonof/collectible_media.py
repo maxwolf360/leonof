@@ -57,6 +57,8 @@ async def load_collectible_image(bot, guild, item, owner=None, *, unique=False, 
         image = await bot.http.get_from_cdn(media.url)
         card = await asyncio.to_thread(
             render_collectible_card, image, collectible_id(item), owner, unique=unique, unique_emoji=unique_emoji,
+            crop=item.get("crop_artwork", False),
+            alignment=(item.get("horizontal_alignment", "center"), item.get("vertical_alignment", "center")),
         )
         if card is not None:
             image = card

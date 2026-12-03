@@ -30,7 +30,9 @@ from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
 from leonof.collectible_media import (
     COLLECTIBLE_UPLOAD_BUDGET, collectible_image_filename, collectible_owner, load_collectible_image, stored_collectible_media,
 )
-from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, supports_badge_emoji
+from leonof.collectibles import (
+    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, VERTICAL_ALIGNMENT, collectible_id, supports_badge_emoji,
+)
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.messages import message_from_link, message_view
@@ -488,9 +490,10 @@ class PanelView(ui.LayoutView):
         await getattr(self, f"show_{self.page}")(interaction)
         if self.page != root:
             navigation = [self.link(parent, f"Back to {PAGES[parent].lower()}") if admin else self.link(root, "Home")]
-            if parent != root:
-                navigation.append(self.link(root))
-            self.container.add_item(ui.Separator())
+            if self.page != "manage_shop":
+                if parent != root:
+                    navigation.append(self.link(root))
+                self.container.add_item(ui.Separator())
             self.row(*navigation)
         attachments, self.image_files = self.image_files, []
         async with self._session.lock:
@@ -822,11 +825,13 @@ class PanelView(ui.LayoutView):
         self.text("### Configure features")
         for extension, (label, page, description) in FEATURES.items():
             if self.extension(extension):
-                self.section(f"**{label}**\n{description}", self.link(page))
-        self.section("**Scheduled messages**\nSend one-time or recurring reminders.", self.link("scheduled_messages"))
-        self.section("**Showcase**\nFeature the image or video post with the most votes.", self.link("showcase"))
+                self.section(f"**{label}**\n{description}", self.link(page, "Settings"))
+        self.section("**Scheduled messages**\nSend one-time or recurring reminders.",
+                     self.link("scheduled_messages", "Settings"))
+        self.section("**Showcase**\nFeature the image or video post with the most votes.",
+                     self.link("showcase", "Settings"))
         self.section("**Leonof activity log**\nRecord selected bot actions in an administrator-only channel.",
-                     self.link("activity_log"))
+                     self.link("activity_log", "Settings"))
         self.row(self.link("status"))
 
     async def show_activity_log(self, interaction):
@@ -1653,11 +1658,12 @@ class PanelView(ui.LayoutView):
             items = self.filter_shop_items(items)
         if admin:
             media_channel_id = settings["media_channel_id"]
-            self.text(f"**Media storage channel:** {channel_name(media_channel_id)}")
-            self.channel_setting("currency", "media_channel_id", "Media storage channel")
+            storage = f"**Media storage channel:** {channel_name(media_channel_id)}"
             if not media_channel_id:
-                self.text("Choose a media storage channel to upload collectible images.")
-            self.text("New items start as drafts. Use **Edit series** to group them, then **Publish series** to list them together.")
+                storage += "\nChoose a media storage channel to upload collectible images."
+            self.text(storage + "\nNew items start as drafts. Use **Edit series** to group them, "
+                      "then **Publish series** to list them together.")
+            self.channel_setting("currency", "media_channel_id", "Media storage channel")
             self.row(self.item_form(db), self.import_series_form(db))
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
@@ -1684,7 +1690,8 @@ class PanelView(ui.LayoutView):
             await self.show_item(item, details, currency, db, wallet_balance)
 
         if final:
-            self.container.add_item(ui.Separator())
+            if not admin:
+                self.container.add_item(ui.Separator())
             self.text(f"Page {self.index + 1} of {final + 1}")
             state = {"shop_filters": self.shop_filters} if shop else {}
             back = self.link(self.page, "Previous", index=self.index - 1, **state)
@@ -1770,7 +1777,9 @@ class PanelView(ui.LayoutView):
                     await self.change(event, action)
 
                 listing = self.button("Unlist item" if item["listed"] else "List item", toggle_item)
-            self.row(self.item_form(db, item), self.item_series_form(db, item), listing)
+            self.row(
+                self.item_form(db, item), self.item_artwork_form(db, item), self.item_series_form(db, item), listing,
+            )
         elif shop and not item["owned"]:
             async def buy(event):
                 await self.change(event, lambda: currency.purchase_quote(event.user, item["item_id"]))
@@ -1954,7 +1963,7 @@ class PanelView(ui.LayoutView):
             return f"Imported {summary} into **{title(name)}**, series {series}."
 
         button = self.form("Import series", [
-            ("ZIP with collectibles.csv and artwork", ui.FileUpload()),
+            ("ZIP with one CSV and artwork", ui.FileUpload()),
             ("Collection name", text_input(limit=50)),
             ("Series number", text_input(limit=10)),
             ("Series ownership", ui.Select(options=choices({
@@ -1970,7 +1979,7 @@ class PanelView(ui.LayoutView):
         role = self.guild.get_role(role_id) if role_id else None
         can_upload = bool(self.extension("currency").settings["media_channel_id"])
 
-        async def save(event, heading, description, price, roles, images=()):
+        async def save(event, heading, description, price, roles=(), *, images=(), alignment=("center", "center")):
             heading, description = heading.strip(), description.strip()
             if not heading or not description:
                 raise ValueError("Enter an item title and description.")
@@ -1985,31 +1994,65 @@ class PanelView(ui.LayoutView):
             image = await self.upload_collectible_image(images[0], heading) if images else None
             await db.save_item(
                 values.get("item_id"), heading, description, image, price, selected.id if selected else None,
+                alignment=alignment,
             )
             action = "edited" if item else "created a draft for"
             await log_activity(self.bot, self.guild, "collectibles", f"{event.user.mention} {action} {title(heading)}.")
-            return "Item saved." if item else "Draft item saved."
+            return "Item saved." if item else "Draft item saved. Use Edit item to attach an optional role."
 
         fields = [
             ("Title", text_input(values.get("title"))),
             ("Description", text_input(values.get("description"), limit=1000, paragraph=True)),
             ("Price in currency units", text_input(values.get("price"))),
-            ("Included role (optional)", ui.RoleSelect(
-                min_values=0, default_values=[discord.Object(id=role_id)] if role else [],
-            )),
         ]
-        if can_upload:
-            fields.append(("Replacement image" if item else "Image", ui.FileUpload(
-                required=item is None, min_values=0 if item else 1, max_values=1,
+        if item:
+            fields.append(("Included role (optional)", ui.RoleSelect(
+                min_values=0, default_values=[role] if role else [],
             )))
-        button = self.form("Edit item" if item else "Add item", fields, save)
-        button.disabled = item is None and not can_upload
+            return self.form("Edit item", fields, save)
+
+        async def add(event, heading, description, price, images, alignment):
+            horizontal, vertical = alignment[0].split(":")
+            return await save(event, heading, description, price, images=images, alignment=(horizontal, vertical))
+
+        alignments = {f"{horizontal}:{vertical}": f"{vertical.title()} · {horizontal.title()}"
+                      for vertical in VERTICAL_ALIGNMENT for horizontal in HORIZONTAL_ALIGNMENT}
+        fields.extend([
+            ("Image", ui.FileUpload()),
+            ("Crop alignment (vertical · horizontal)", ui.Select(options=choices(alignments, "center:center"))),
+        ])
+        button = self.form("Add item", fields, add)
+        button.disabled = not can_upload
         return button
+
+    def item_artwork_form(self, db, item):
+        async def save(event, horizontal, vertical, images=()):
+            image = await self.upload_collectible_image(images[0], item["title"]) if images else None
+            await db.save_item_artwork(item["item_id"], image, horizontal[0], vertical[0])
+            await log_activity(self.bot, self.guild, "collectibles",
+                               f"{event.user.mention} updated artwork for {title(item['title'])}.")
+            return "Artwork saved."
+
+        fields = [
+            ("Horizontal alignment", ui.Select(options=choices(
+                {value: value.title() for value in HORIZONTAL_ALIGNMENT}, item.get("horizontal_alignment", "center"),
+            ))),
+            ("Vertical alignment", ui.Select(options=choices(
+                {value: value.title() for value in VERTICAL_ALIGNMENT}, item.get("vertical_alignment", "center"),
+            ))),
+        ]
+        if self.extension("currency").settings["media_channel_id"]:
+            fields.append(("Replacement image (optional)", ui.FileUpload(required=False, min_values=0)))
+
+        async def summary():
+            return "Alignment applies when the series uses the 5:7 portrait crop."
+
+        return self.form("Edit artwork", fields, save, summary=summary)
 
     def item_series_form(self, db, item):
         old_name = item.get("collection_name")
 
-        async def save(event, name, series, number, ownership):
+        async def save(event, name, series, number, ownership, artwork_format):
             name = name.strip()
             series, number = series.strip(), number.strip()
             if name or series or number:
@@ -2017,11 +2060,14 @@ class PanelView(ui.LayoutView):
                 series = integer(series, "Series number", minimum=1)
                 number = integer(number, "Collectible number", minimum=1)
             unique = {"keep": None, "unique": True, "standard": False}[ownership[0]]
+            crop = {"keep": None, "portrait": True, "original": False}[artwork_format[0]]
             if unique is not None and not name:
                 raise ValueError("Set the collection and numbers before changing series ownership.")
+            if crop is not None and not name:
+                raise ValueError("Set the collection and numbers before changing the series artwork format.")
             try:
                 saved = await db.save_item_series(
-                    item["item_id"], old_name, name or None, series or None, number or None, unique,
+                    item["item_id"], old_name, name or None, series or None, number or None, unique, crop,
                 )
             except UniqueViolation as error:
                 if error.diag.constraint_name == "shop_purchases_unique_copy":
@@ -2042,6 +2088,10 @@ class PanelView(ui.LayoutView):
             ("Collectible number", text_input(item.get("collectible_number"), limit=10, required=False)),
             ("Ownership for the entire series", ui.Select(options=choices({
                 "keep": "Keep current series setting", "unique": "Unique in this server", "standard": "One copy per member",
+            }, "keep"))),
+            ("Artwork format for the entire series", ui.Select(options=choices({
+                "keep": "Keep current series setting", "original": "Original proportions",
+                "portrait": "5:7 portrait crop",
             }, "keep"))),
         ], save)
 

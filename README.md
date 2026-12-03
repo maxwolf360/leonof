@@ -102,7 +102,7 @@ Admins can use **Server settings → Currency and shop → Adjust currency** whe
 
 Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
 
-In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit item** to replace an image or re-upload older artwork.
+In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the original upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit artwork** to replace an image or change its crop alignment. Use **Edit item** after saving a draft to assign an optional role.
 
 Each item has a title, description, image, price, and optional Discord role. Use the Shop dropdowns to filter by series name and optionally by series number. Any member who can afford a listed item can buy one copy. The purchase confirmation shows the wallet balance before and after payment. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
 
@@ -112,15 +112,19 @@ Cards in **My collection** show your display name, account username, and Discord
 
 In **Manage shop**, use **Edit series** to give a collectible a collection name, series number, and collectible number. For example, collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Changing the name updates the IDs across that collection in the server. Clear all three fields to make an item standalone.
 
+Under **Edit series**, choose **5:7 portrait crop** to give the whole series a consistent artwork size. Original proportions are the default. Each card can use left, center, or right alignment horizontally and top, center, or bottom vertically. Set both when adding the card or change them later in **Edit artwork**. Leonof applies the crop from the stored original, and cropped animated artwork renders as a still image.
+
 New items start as drafts. They stay out of the Shop while you edit them or assign them to a series. Use **Publish series** on a draft card to list all drafts with the same collection name and series number, or **Publish item** for a standalone draft. Cards previously unlisted stay unlisted.
 
-To add a batch, use **Manage shop → Import series**. Upload a ZIP with `collectibles.csv` at its root and include the artwork named in the `image` column. Choose the collection name, series number, and ownership in the form. If the series already exists, choose its current ownership setting and use unused card numbers.
+To add a batch, use **Manage shop → Import series**. Upload a ZIP with exactly one CSV file, with any filename or folder. Include the artwork and give its path from the root of the ZIP in the `image` column. Choose the collection name, series number, and ownership in the form. If the series already exists, choose its current ownership setting and use unused card numbers.
 
 ```csv
-number,title,description,price,image
-1,First Card,A short description,10,01.webp
-2,Second Card,Another description,10,artwork/02.png
+number,title,description,price,image,horizontal_alignment,vertical_alignment
+1,First Card,A short description,10,01.webp,left,top
+2,Second Card,Another description,10,artwork/02.png,center,bottom
 ```
+
+The two alignment columns are optional. Blank or omitted values use `center`.
 
 The importer validates the CSV and images, then posts each original image to the media storage channel and saves its card as a draft. Use JPEG, PNG, WebP, or GIF. Each import supports up to 50 cards and 32 MiB of artwork, subject to Discord’s upload limits. If an import stops partway through, remove the rows Leonof reports as imported and retry the rest. Review the completed series before publishing it.
 

@@ -6,12 +6,13 @@ from dataclasses import dataclass
 
 from PIL import Image
 
-from leonof.collectibles import MAX_ARTWORK_PIXELS
+from leonof.collectibles import HORIZONTAL_ALIGNMENT, MAX_ARTWORK_PIXELS, VERTICAL_ALIGNMENT
 
 
 MAX_IMPORT_BYTES = 32 * 1024 * 1024
 MAX_IMPORT_CARDS = 50
 CSV_FIELDS = {"number", "title", "description", "price", "image"}
+OPTIONAL_FIELDS = {"horizontal_alignment", "vertical_alignment"}
 IMAGE_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
 
 
@@ -23,6 +24,8 @@ class ImportCard:
     price: int
     extension: str
     artwork: bytes
+    horizontal_alignment: str = "center"
+    vertical_alignment: str = "center"
 
 
 def read_collectible_zip(data, image_limit):
@@ -34,7 +37,7 @@ def read_collectible_zip(data, image_limit):
     except (zipfile.BadZipFile, EOFError, OSError, RuntimeError, zlib.error):
         raise ValueError("Upload a readable ZIP file without a password.") from None
     except (UnicodeDecodeError, csv.Error):
-        raise ValueError("Save collectibles.csv as a UTF-8 CSV file with correctly quoted cells.") from None
+        raise ValueError("Save the CSV as a UTF-8 file with correctly quoted cells.") from None
 
 
 def read_cards(archive, image_limit):
@@ -45,13 +48,18 @@ def read_cards(archive, image_limit):
         if entry.filename in files:
             raise ValueError("The ZIP contains duplicate filenames.")
         files[entry.filename] = entry
-    manifest = files.get("collectibles.csv")
-    if manifest is None or manifest.file_size > 256 * 1024:
-        raise ValueError("Include collectibles.csv at the root of the ZIP, up to 256 KiB.")
+    manifests = [entry for name, entry in files.items() if name.lower().endswith(".csv")]
+    if not manifests:
+        raise ValueError("Include a CSV file in the ZIP.")
+    if len(manifests) > 1:
+        raise ValueError("The ZIP contains multiple CSV files. Include exactly one CSV file.")
+    manifest = manifests[0]
+    if manifest.file_size > 256 * 1024:
+        raise ValueError("The CSV must be at most 256 KiB.")
     reader = csv.DictReader(io.StringIO(archive.read(manifest).decode("utf-8-sig"), newline=""), strict=True)
     columns = reader.fieldnames or []
-    if len(columns) != len(CSV_FIELDS) or set(columns) != CSV_FIELDS:
-        raise ValueError("Use the CSV columns number, title, description, price, and image.")
+    if len(columns) != len(set(columns)) or not CSV_FIELDS <= set(columns) <= CSV_FIELDS | OPTIONAL_FIELDS:
+        raise ValueError("Use number, title, description, price, image, and optional alignment columns.")
 
     cards, numbers = [], set()
     total = 0
@@ -60,7 +68,7 @@ def read_cards(archive, image_limit):
         if len(cards) == MAX_IMPORT_CARDS:
             raise ValueError(f"Import up to {MAX_IMPORT_CARDS} cards per ZIP.")
         if None in row or any(value is None or "\x00" in value for value in row.values()):
-            raise ValueError(f"{label} must contain five valid cells.")
+            raise ValueError(f"{label} needs one valid cell per column.")
         try:
             number, price = int(row["number"]), int(row["price"])
         except ValueError:
@@ -72,6 +80,13 @@ def read_cards(archive, image_limit):
         title, description = row["title"].strip(), row["description"].strip()
         if not 0 < len(title) <= 100 or not 0 < len(description) <= 1000:
             raise ValueError(f"{label} needs a title of 1–100 characters and a description of 1–1,000 characters.")
+
+        horizontal = row.get("horizontal_alignment", "").strip().lower() or "center"
+        vertical = row.get("vertical_alignment", "").strip().lower() or "center"
+        if horizontal not in HORIZONTAL_ALIGNMENT:
+            raise ValueError(f"{label} needs horizontal_alignment set to left, center, or right.")
+        if vertical not in VERTICAL_ALIGNMENT:
+            raise ValueError(f"{label} needs vertical_alignment set to top, center, or bottom.")
 
         entry = files.get(row["image"].strip())
         if entry is None:
@@ -88,8 +103,8 @@ def read_cards(archive, image_limit):
                 image.load()
         except (OSError, SyntaxError, Image.DecompressionBombError):
             raise ValueError(f"{label} has unreadable artwork.") from None
-        cards.append(ImportCard(number, title, description, price, extension, artwork))
+        cards.append(ImportCard(number, title, description, price, extension, artwork, horizontal, vertical))
         numbers.add(number)
     if not cards:
-        raise ValueError("Add at least one card to collectibles.csv.")
+        raise ValueError("Add at least one card to the CSV.")
     return cards

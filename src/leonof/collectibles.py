@@ -12,6 +12,9 @@ EMOJI_FONT = files("leonof").joinpath("fonts", "Noto_Color_Emoji", "NotoColorEmo
 DEFAULT_UNIQUE_BADGE_EMOJI = "✨"
 CARD_FORMAT = "WEBP" if features.check("webp") else "PNG"
 THUMBNAIL_SIZE = (1024, 1024)
+PORTRAIT_SIZE = (700, 980)
+HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
+VERTICAL_ALIGNMENT = {"top": 0.0, "center": 0.5, "bottom": 1.0}
 MAX_ARTWORK_PIXELS = 32_000_000
 
 
@@ -95,15 +98,23 @@ def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, are
     return font_size
 
 
-def render_collectible_card(artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI):
+def render_collectible_card(artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
+                            crop=False, alignment=("center", "center")):
     try:
         with Image.open(BytesIO(artwork)) as source:
             if source.width * source.height > MAX_ARTWORK_PIXELS:
                 return None
-            if not (owner or unique) and getattr(source, "is_animated", False):
+            if not (owner or unique or crop) and getattr(source, "is_animated", False):
                 return None
-            source.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
-            card = ImageOps.exif_transpose(source).convert("RGBA")
+            if crop:
+                horizontal, vertical = alignment
+                card = ImageOps.fit(
+                    ImageOps.exif_transpose(source).convert("RGBA"), PORTRAIT_SIZE, Image.Resampling.LANCZOS,
+                    centering=(HORIZONTAL_ALIGNMENT[horizontal], VERTICAL_ALIGNMENT[vertical]),
+                )
+            else:
+                source.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
+                card = ImageOps.exif_transpose(source).convert("RGBA")
     except (OSError, Image.DecompressionBombError):
         return None
 
