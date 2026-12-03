@@ -22,15 +22,15 @@ Updates commit the SQL and version together. Leonof uses PostgreSQL advisory loc
 
 ## Discord panel
 
-After installing or updating Leonof, the bot owner can run `$globalsync` to register `/leonof` and `/payday` and remove the retired global commands. If you previously registered commands in a specific server, run `$localsync` there to remove those registrations too.
+After installing or updating Leonof, the bot owner can run `$globalsync` to register `/dashboard`, `/leonof`, and `/payday` and remove retired global commands. If you previously registered commands in a specific server, run `$localsync` there to update those registrations too.
 
-Run `/leonof` in a server to open the private panel. The home screen has buttons for points, the leaderboard, point rules, the wallet, the shop, and your collection. Administrators also see **Server settings**. Open **Feature switches** there to turn features and reputation announcements on or off, or open a feature’s settings to configure it. Changes are saved when you submit a form or select an option. Reopen `/leonof` when a panel expires.
+Run `/dashboard` to view your points, the leaderboard, point rules, your wallet, the shop, and your collection. Administrators can run `/leonof` to open **Server settings**. Use **Feature switches** there to turn features and reputation announcements on or off. Both panels open privately.
 
 Use **Export settings** in **Server settings** to download an editable JSON backup of the server’s feature settings. The file contains no member balances, collectibles, scheduled messages, reaction role groups, or Showcase round history. To copy settings to another server, edit the channel, role, and Showcase emoji IDs for the destination server first.
 
 Use **Import settings** to upload the JSON file. Choose individual features or leave the selection empty to import every section in the file. Omitted settings keep their current values. Review the changes and resolved channel and role names before choosing **Apply settings**.
 
-Use **Server settings → Publish dashboard** to post an **Open dashboard** button in a text or announcement channel. You can add introductory text. When payday is enabled, the post also has a **Claim payday** button that replies privately. The buttons keep working after Leonof restarts.
+Use **Server settings → Publish dashboard** to post an **Open dashboard** button in a text or announcement channel. When payday is enabled, that post also has a **Claim payday** button. Use **Publish server settings** to post an **Open server settings** button that checks for administrator permission when clicked. Both posts support introductory text, and their buttons keep working after Leonof restarts.
 
 ### Welcome
 

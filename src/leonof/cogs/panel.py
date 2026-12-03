@@ -84,7 +84,7 @@ PAGES = {
     "activity_log": "Leonof activity log",
 }
 SETTINGS_PARENTS = {
-    "settings": "home",
+    "status": "settings",
     "features": "settings",
     "welcome": "settings",
     "points_settings": "settings",
@@ -109,7 +109,7 @@ SETTINGS_PARENTS = {
     "moderation": "settings",
     "activity_log": "settings",
 }
-ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"status"}
+ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"settings"}
 FEATURES = {
     "moderation": ("Moderation", "moderation", "Set spam limits, filter links and content, and manage moderation actions."),
     "welcome": ("Welcome messages", "welcome", "Greet new members and remove their welcome messages when they leave."),
@@ -238,12 +238,15 @@ async def ephemeral(interaction, text):
 
 
 class DashboardPost(ui.LayoutView):
-    def __init__(self, panel, text="## Dashboard", *, thumbnail=None, show_payday=False):
+    def __init__(self, panel, text="## Dashboard", *, thumbnail=None, show_payday=False, admin=False):
         super().__init__(timeout=None)
-        button = ui.Button(label="Open dashboard", style=discord.ButtonStyle.primary, custom_id="leonof:open-dashboard")
-        button.callback = panel.open_dashboard
+        button = ui.Button(
+            label="Open server settings" if admin else "Open dashboard", style=discord.ButtonStyle.primary,
+            custom_id="leonof:open-settings" if admin else "leonof:open-dashboard",
+        )
+        button.callback = panel.open_settings if admin else panel.open_dashboard
         actions = ui.ActionRow(button)
-        if show_payday:
+        if show_payday and not admin:
             payday = ui.Button(label="Claim payday", custom_id="leonof:claim-payday")
             payday.callback = panel.claim_payday
             actions.add_item(payday)
@@ -264,12 +267,15 @@ class Panel(commands.Cog):
 
     async def cog_load(self):
         self.dashboard_post = DashboardPost(self, show_payday=True)
+        self.settings_post = DashboardPost(self, "## Server settings", admin=True)
         self.bot.add_view(self.dashboard_post)
+        self.bot.add_view(self.settings_post)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
 
     async def cog_unload(self):
         self.dashboard_post.stop()
+        self.settings_post.stop()
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
 
@@ -281,17 +287,32 @@ class Panel(commands.Cog):
     async def on_raw_message_edit(self, payload):
         await self.showcase.seed_embed(payload.message)
 
-    @app_commands.command(name="leonof", description="Open Leonof's points and server settings panel")
+    @app_commands.command(name="dashboard", description="Open your personal dashboard")
     @app_commands.guild_only()
-    async def leonof(self, interaction: discord.Interaction):
+    async def dashboard(self, interaction: discord.Interaction):
         await self.open_dashboard(interaction)
 
+    @app_commands.command(name="leonof", description="Open Leonof's server settings")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    async def leonof(self, interaction: discord.Interaction):
+        await self.open_settings(interaction)
+
+    async def open_settings(self, interaction: discord.Interaction):
+        if not interaction.permissions.administrator:
+            await ephemeral(interaction, "Server administrator permission is required.")
+            return
+        await self.open_panel(interaction, "settings")
+
     async def open_dashboard(self, interaction: discord.Interaction):
-        if interaction.guild_id not in self.bot.guild_settings:
+        await self.open_panel(interaction, "home")
+
+    async def open_panel(self, interaction: discord.Interaction, page):
+        if interaction.guild is None or interaction.guild_id not in self.bot.guild_settings:
             await ephemeral(interaction, "Leonof is still loading settings for this server. Try again shortly.")
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await PanelView(self, interaction, "home").render(interaction)
+        await PanelView(self, interaction, page).render(interaction)
 
     async def claim_payday(self, interaction: discord.Interaction):
         currency = self.bot.get_cog("Currency")
@@ -348,6 +369,7 @@ class PanelView(ui.LayoutView):
         self.guild = interaction.guild
         self.owner = interaction.user.id
         self.page = page
+        self.open_command = "/leonof" if page in ADMIN_PAGES else "/dashboard"
         self.index = index
         self.member_id = member_id or (self.owner if page == "points" else None)
         self.group = group
@@ -410,7 +432,7 @@ class PanelView(ui.LayoutView):
 
     async def allowed(self, interaction, *, admin=False):
         if interaction.guild_id != self.guild.id or interaction.user.id != self.owner:
-            await ephemeral(interaction, "Open your own panel with /leonof.")
+            await ephemeral(interaction, f"Open your own panel with {self.open_command}.")
             return False
         if admin and not interaction.permissions.administrator:
             await ephemeral(interaction, "Server administrator permission is required.")
@@ -433,15 +455,17 @@ class PanelView(ui.LayoutView):
             if self._session.view_id != self.id or self._interaction.is_expired():
                 return
             try:
+                text = f"This dashboard has expired. Run **{self.open_command}** or use the button to open it again."
                 await self._interaction.edit_original_response(
-                    view=message_view("This dashboard has expired. Run **/leonof** or use the button to open it again."),
-                    attachments=[], allowed_mentions=NO_MENTIONS,
+                    view=message_view(text), attachments=[], allowed_mentions=NO_MENTIONS,
                 )
             except discord.HTTPException as error:
                 logger.debug(f"Could not mark the dashboard expired in guild {self.guild.id}: {error}")
 
     async def render(self, interaction, status=None):
-        parent = SETTINGS_PARENTS.get(self.page, "home")
+        admin = self.page in ADMIN_PAGES
+        root = "settings" if admin else "home"
+        parent = SETTINGS_PARENTS.get(self.page, root)
         heading = PAGES[self.page]
         if self.page == "home":
             heading = f"{interaction.user.mention}'s {heading}"
@@ -451,21 +475,21 @@ class PanelView(ui.LayoutView):
             parent = "reaction_groups"
             heading = title(self.group[:100])
 
-        if parent != "home":
+        if admin and self.page != root:
             path = [PAGES[parent]]
-            ancestor = SETTINGS_PARENTS[parent]
-            while ancestor != "home":
-                path.insert(0, PAGES[ancestor])
+            ancestor = parent
+            while ancestor != root:
                 ancestor = SETTINGS_PARENTS[ancestor]
+                path.insert(0, PAGES[ancestor])
             self.text("-# " + " › ".join(path))
         self.text(f"## {heading}")
         if status:
             self.text(status)
         await getattr(self, f"show_{self.page}")(interaction)
-        if self.page != "home":
-            navigation = [self.link("home", "Home")]
-            if parent != "home":
-                navigation.insert(0, self.link(parent, f"Back to {PAGES[parent].lower()}"))
+        if self.page != root:
+            navigation = [self.link(parent, f"Back to {PAGES[parent].lower()}") if admin else self.link(root, "Home")]
+            if parent != root:
+                navigation.append(self.link(root))
             self.container.add_item(ui.Separator())
             self.row(*navigation)
         attachments, self.image_files = self.image_files, []
@@ -746,21 +770,22 @@ class PanelView(ui.LayoutView):
         if currency:
             self.text("### Collectibles")
             self.row(self.link("wallet"), self.link("collection"), self.link("shop"))
-        if interaction.permissions.administrator:
-            self.container.add_item(ui.Separator(spacing=discord.SeparatorSpacing.small))
-            self.row(
-                self.link("settings", style=discord.ButtonStyle.primary),
-                self.link("status"),
-            )
 
-    async def show_settings(self, interaction):
+    def dashboard_post_form(self, *, admin=False):
+        post_type = "server settings" if admin else "dashboard"
+
         async def publish_dashboard(event, channels, body):
             channel = delivery_channel(self.guild, channels[0].id, ())
             name = title(self.guild.name)
             currency = self.extension("currency")
             currency_enabled = currency is not None and currency.settings["enabled"]
             body = body.strip()
-            if not body:
+            if admin:
+                heading = f"{name} Server Settings"
+                body = body or "Open Leonof’s server settings. Administrator permission is required."
+            else:
+                heading = f"{name} Dashboard"
+            if not admin and not body:
                 body = f"Your personal dashboard for {name}."
                 reputation = self.extension("reputation")
                 if reputation and reputation.settings["enabled"]:
@@ -770,25 +795,29 @@ class PanelView(ui.LayoutView):
                         body += "\n\nUse it to view your points, level, ranking, and more!"
             icon = self.guild.icon
             view = DashboardPost(
-                self.cog, f"## {name} Dashboard\n{body}", thumbnail=icon.url if icon else None,
-                show_payday=currency_enabled and currency.settings["payday_amount"] > 0,
+                self.cog, f"## {heading}\n{body}", thumbnail=icon.url if icon else None, admin=admin,
+                show_payday=not admin and currency_enabled and currency.settings["payday_amount"] > 0,
             )
             # The registered view handles clicks from every dashboard post.
             view.stop()
             post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
             await log_activity(self.bot, self.guild, "dashboard",
-                               f"{event.user.mention} published the dashboard in {channel.mention} · [Message]({post.jump_url})")
-            return f"Published [the dashboard post]({post.jump_url})."
+                               f"{event.user.mention} published {post_type} in {channel.mention} "
+                               f"· [Message]({post.jump_url})")
+            return f"Published [the {post_type} post]({post.jump_url})."
 
-        publish = self.form("Publish dashboard", [
+        return self.form(f"Publish {post_type}", [
             ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
             ("Introductory text (optional)", text_input(limit=3600, paragraph=True, required=False)),
         ], publish_dashboard)
+
+    async def show_settings(self, interaction):
         self.section(
             "### Feature switches\nChoose which features are enabled in this server.",
             self.link("features", style=discord.ButtonStyle.primary),
         )
-        self.section("**Dashboard post**\nGive members a button that opens their personal dashboard.", publish)
+        self.text("**Dashboard posts**")
+        self.row(self.dashboard_post_form(), self.dashboard_post_form(admin=True))
         self.row(self.export_button(), self.import_button())
         self.text("### Configure features")
         for extension, (label, page, description) in FEATURES.items():
@@ -798,6 +827,7 @@ class PanelView(ui.LayoutView):
         self.section("**Showcase**\nFeature the image or video post with the most votes.", self.link("showcase"))
         self.section("**Leonof activity log**\nRecord selected bot actions in an administrator-only channel.",
                      self.link("activity_log"))
+        self.row(self.link("status"))
 
     async def show_activity_log(self, interaction):
         extension = self.extension("panel")
