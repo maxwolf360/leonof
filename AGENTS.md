@@ -22,4 +22,5 @@ See the [README](README.md) for feature behavior and deployment.
 
 ## Verification
 
+- Before handing off Python changes, run `ruff check` on the edited files and fix any findings introduced by the change.
 - Add tests only for important contracts between components that existing tests miss. Run `python -m unittest discover -s tests -v` for code changes. Prefer temporary PostgreSQL for transaction and migration checks.

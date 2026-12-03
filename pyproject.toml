@@ -23,6 +23,15 @@ dependencies = [
 [project.scripts]
 leonof = "leonof.cli:run"
 
+[dependency-groups]
+dev = ["ruff>=0.15,<1"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "E501"]
+
 [tool.setuptools.package-data]
 leonof = [
     "schema.sql", "migrations/*.sql", "fonts/Inter-VariableFont_opsz,wght.ttf", "fonts/OFL.txt",

@@ -171,6 +171,14 @@ To reinstall the bot with the latest code and run it:
 pip install --force-reinstall . && leonof -v
 ```
 
+For development, install Ruff with pip 25.1 or newer and run it on the files you edit. Ruff uses a 120-character line length.
+
+```sh
+python -m pip install --group dev
+ruff check path/to/file.py
+ruff format path/to/file.py
+```
+
 ## Production installation
 
 These steps will set up the bot to run as a systemd service and connect to a PostgreSQL database hosted on the same server. This is just one possible way to run the bot, and not necessarily the only or best way to do so. The commands below should work on modern Debian and Ubuntu versions, but can likely be adapted easily to RHEL and derivates as well.
