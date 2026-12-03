@@ -43,11 +43,13 @@ def read_collectible_zip(data, image_limit):
 def read_cards(archive, image_limit):
     files = {}
     for entry in archive.infolist():
-        if entry.is_dir():
+        name = entry.filename
+        # Finder stores file metadata as ._ sidecars under __MACOSX.
+        if entry.is_dir() or (name.startswith("__MACOSX/") and name.rsplit("/", 1)[-1].startswith("._")):
             continue
-        if entry.filename in files:
+        if name in files:
             raise ValueError("The ZIP contains duplicate filenames.")
-        files[entry.filename] = entry
+        files[name] = entry
     manifests = [entry for name, entry in files.items() if name.lower().endswith(".csv")]
     if not manifests:
         raise ValueError("Include a CSV file in the ZIP.")
