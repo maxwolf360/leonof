@@ -124,7 +124,7 @@ number,title,description,price,image,horizontal_alignment,vertical_alignment
 2,Second Card,Another description,10,artwork/02.png,center,bottom
 ```
 
-The two alignment columns are optional. Blank or omitted values use `center`.
+CSV headers are case-insensitive and accept spaces in place of underscores. The two alignment columns are optional. Blank or omitted values use `center`.
 
 The importer validates the CSV and images, then posts each original image to the media storage channel and saves its card as a draft. Use JPEG, PNG, WebP, or GIF. Each import supports up to 50 cards and 32 MiB of artwork, subject to Discord’s upload limits. If an import stops partway through, remove the rows Leonof reports as imported and retry the rest. Review the completed series before publishing it.
 

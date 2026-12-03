@@ -59,9 +59,18 @@ def read_cards(archive, image_limit):
     if manifest.file_size > 256 * 1024:
         raise ValueError("The CSV must be at most 256 KiB.")
     reader = csv.DictReader(io.StringIO(archive.read(manifest).decode("utf-8-sig"), newline=""), strict=True)
-    columns = reader.fieldnames or []
-    if len(columns) != len(set(columns)) or not CSV_FIELDS <= set(columns) <= CSV_FIELDS | OPTIONAL_FIELDS:
-        raise ValueError("Use number, title, description, price, image, and optional alignment columns.")
+    columns = ["_".join(column.casefold().split()) for column in reader.fieldnames or []]
+    names = set(columns)
+    if len(columns) != len(names):
+        raise ValueError("The CSV has duplicate column names after normalizing capitalization and spaces.")
+    errors = []
+    if missing := CSV_FIELDS - names:
+        errors.append(f"Missing CSV columns {', '.join(sorted(missing))}.")
+    if extra := names - CSV_FIELDS - OPTIONAL_FIELDS:
+        errors.append(f"Unrecognized CSV column {ascii(min(extra)[:60])}.")
+    if errors:
+        raise ValueError(" ".join(errors))
+    reader.fieldnames = columns
 
     cards, numbers = [], set()
     total = 0
