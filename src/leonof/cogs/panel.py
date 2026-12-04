@@ -28,10 +28,12 @@ from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
 from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
 from leonof.collectible_media import (
-    COLLECTIBLE_UPLOAD_BUDGET, collectible_image_filename, collectible_owner, load_collectible_image, stored_collectible_media,
+    COLLECTIBLE_UPLOAD_BUDGET, collectible_image_filename, collectible_owner, load_collectible_image,
+    load_series_preview, stored_collectible_media,
 )
 from leonof.collectibles import (
-    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, VERTICAL_ALIGNMENT, collectible_id, supports_badge_emoji,
+    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, collectible_id,
+    supports_badge_emoji,
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
@@ -1646,6 +1648,7 @@ class PanelView(ui.LayoutView):
         db = currency.db(self.guild.id)
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
+        storage_note = None
         if shop and not settings["enabled"]:
             self.disabled(interaction, "The shop is disabled in this server.")
             return
@@ -1661,10 +1664,13 @@ class PanelView(ui.LayoutView):
             storage = f"**Media storage channel:** {channel_name(media_channel_id)}"
             if not media_channel_id:
                 storage += "\nChoose a media storage channel to upload collectible images."
-            self.text(storage + "\nNew items start as drafts. Use **Edit series** to group them, "
-                      "then **Publish series** to list them together.")
+            storage_note = ui.TextDisplay(storage + "\nNew items start as drafts. Use **Edit series** to group them, "
+                                          "then **Publish series** to list them together.")
+            self.container.add_item(storage_note)
             self.channel_setting("currency", "media_channel_id", "Media storage channel")
-            self.row(self.item_form(db), self.import_series_form(db))
+            share = self.series_preview_button(db)
+            share.disabled = not any(item.get("series_number") is not None for item in items)
+            self.row(self.item_form(db), self.import_series_form(db), share)
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
             return
@@ -1690,9 +1696,12 @@ class PanelView(ui.LayoutView):
             await self.show_item(item, details, currency, db, wallet_balance)
 
         if final:
-            if not admin:
+            page_label = f"Page {self.index + 1} of {final + 1}"
+            if storage_note is not None:
+                storage_note.content += f"\n-# {page_label}"
+            else:
                 self.container.add_item(ui.Separator())
-            self.text(f"Page {self.index + 1} of {final + 1}")
+                self.text(page_label)
             state = {"shop_filters": self.shop_filters} if shop else {}
             back = self.link(self.page, "Previous", index=self.index - 1, **state)
             forward = self.link(self.page, "Next", index=self.index + 1, **state)
@@ -1882,6 +1891,73 @@ class PanelView(ui.LayoutView):
             self.bot, self.guild, item, owner, unique=unique,
             unique_emoji=self.unique_badge_emoji() if unique else "", budget=budget,
         )
+
+    def series_preview_button(self, db):
+        async def open_form(event):
+            if not await self.allowed(event, admin=True):
+                return
+
+            async def submit(submission, channels, name, series, body):
+                await self.share_series_preview(submission, db, channels[0].id, name, series, body)
+
+            await event.response.send_modal(PanelForm(
+                "Share series preview", [
+                    ("Share to channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
+                    ("Collection name", text_input(limit=50)),
+                    ("Series number", text_input(limit=10)),
+                    ("Message (optional)", text_input(limit=3600, paragraph=True, required=False)),
+                ], submit, self.interaction_check,
+                summary="Drafts and unlisted cards can appear in the preview. Use `<@&ROLE_ID>` to ping a role.",
+            ))
+
+        return self.button("Share series preview", open_form)
+
+    async def share_series_preview(self, event, db, channel_id, name, series, body):
+        if not await self.allowed(event, admin=True):
+            return
+        await event.response.defer(ephemeral=True, thinking=True)
+        try:
+            collection = collectible_collection_name(name).replace(" ", "").lower()
+            series = integer(series, "Series number", minimum=1)
+            role_ids = list(dict.fromkeys(int(role_id) for role_id in re.findall(r"<@&([0-9]{1,20})>", body)))
+            if len(role_ids) > 100:
+                raise ValueError("Mention up to 100 roles in the preview message.")
+            channel = delivery_channel(self.guild, channel_id, role_ids)
+            if not channel.permissions_for(self.guild.me).attach_files:
+                raise ValueError("Leonof needs permission to attach files in the selected channel.")
+            items = [item for item in await db.items(admin=True)
+                     if item["collection_key"] == collection and item["series_number"] == series]
+            if not items:
+                raise ValueError("No collectibles match that collection and series number.")
+            items.sort(key=lambda item: item["collectible_number"])
+            name = title(items[0]["collection_name"])
+            text = f"## {name} · Series {series}"
+            if body.strip():
+                text += f"\n{body.strip()}"
+            if len(items) > SERIES_PREVIEW_LIMIT:
+                text += f"\n-# Showing the first {SERIES_PREVIEW_LIMIT} of {len(items):,} cards."
+            image = await load_series_preview(
+                self.bot, self.guild, items[:SERIES_PREVIEW_LIMIT], unique_emoji=self.unique_badge_emoji(),
+                budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
+            )
+            try:
+                mentions = discord.AllowedMentions(
+                    roles=[discord.Object(id=role_id) for role_id in role_ids],
+                    users=False, everyone=False, replied_user=False,
+                )
+                post = await channel.send(view=message_view(text, image=image), file=image,
+                                          allowed_mentions=mentions, nonce=event.id)
+            finally:
+                image.close()
+            await log_activity(self.bot, self.guild, "collectibles",
+                               f"{event.user.mention} shared {name}, series {series} in <#{channel.id}>.")
+            status = f"Shared the series preview.\n{post.jump_url}"
+        except ValueError as error:
+            status = str(error)
+        except Exception:
+            logger.exception(f"Could not share a series preview in guild {self.guild.id}")
+            status = "Leonof could not share the series preview."
+        await event.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
 
     async def collectible_storage_channel(self):
         channel_id = self.extension("currency").settings["media_channel_id"]

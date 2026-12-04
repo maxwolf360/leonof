@@ -5,8 +5,12 @@ from urllib.parse import urlsplit
 
 import discord
 from aiohttp import ClientError
+from PIL import Image
 
-from leonof.collectibles import CARD_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_card
+from leonof.collectibles import (
+    CARD_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_card, render_series_preview,
+    series_preview_thumbnail,
+)
 from leonof.messages import message_from_link
 from leonof.util import logger
 
@@ -69,3 +73,21 @@ async def load_collectible_image(bot, guild, item, owner=None, *, unique=False, 
     except (ValueError, discord.DiscordException, ClientError, TimeoutError) as error:
         logger.warning(f"Could not load collectible image at {link}: {error}")
         return None
+
+
+async def load_series_preview(bot, guild, items, *, unique_emoji, budget):
+    cards = []
+    for item in items:
+        image = await load_collectible_image(bot, guild, item, unique=item["unique_series"], unique_emoji=unique_emoji)
+        if not isinstance(image, discord.File):
+            raise ValueError(f"Could not load artwork for {collectible_id(item)}.")
+        try:
+            cards.append(await asyncio.to_thread(series_preview_thumbnail, image.fp.read()))
+        except (OSError, ValueError, Image.DecompressionBombError):
+            raise ValueError(f"Could not render artwork for {collectible_id(item)}.") from None
+        finally:
+            image.close()
+    grid = await asyncio.to_thread(render_series_preview, cards)
+    if grid.getbuffer().nbytes > budget:
+        raise ValueError("The series preview exceeds this server’s upload limit.")
+    return discord.File(grid, filename=f"series-preview.{CARD_FORMAT.lower()}")

@@ -16,6 +16,8 @@ PORTRAIT_SIZE = (700, 980)
 HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
 VERTICAL_ALIGNMENT = {"top": 0.0, "center": 0.5, "bottom": 1.0}
 MAX_ARTWORK_PIXELS = 32_000_000
+SERIES_PREVIEW_LIMIT = 20
+SERIES_PREVIEW_CELL = (256, 340)
 
 
 def collectible_id(item):
@@ -166,3 +168,30 @@ def render_collectible_card(artwork, label=None, owner=None, *, unique=False, un
     else:
         result.save(output, format="PNG")
     return output.getvalue()
+
+
+def series_preview_thumbnail(artwork):
+    with Image.open(BytesIO(artwork)) as source:
+        if source.width * source.height > MAX_ARTWORK_PIXELS:
+            raise ValueError("Artwork is too large to preview.")
+        card = ImageOps.exif_transpose(source).convert("RGBA")
+    width, height = SERIES_PREVIEW_CELL
+    card.thumbnail((width - 16, height - 16), Image.Resampling.LANCZOS)
+    return card
+
+
+def render_series_preview(cards):
+    columns = min(4, len(cards))
+    rows = (len(cards) + columns - 1) // columns
+    width, height = SERIES_PREVIEW_CELL
+    grid = Image.new("RGBA", (columns * width, rows * height))
+    for index, card in enumerate(cards):
+        row, column = divmod(index, columns)
+        row_count = min(columns, len(cards) - row * columns)
+        offset = (columns - row_count) * width // 2
+        grid.alpha_composite(card, (offset + column * width + (width - card.width) // 2,
+                                    row * height + (height - card.height) // 2))
+    output = BytesIO()
+    grid.save(output, format=CARD_FORMAT, **({"quality": 85} if CARD_FORMAT == "WEBP" else {}))
+    output.seek(0)
+    return output

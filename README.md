@@ -112,6 +112,8 @@ Cards in **My collection** show your display name, account username, and Discord
 
 In **Manage shop**, use **Edit series** to give a collectible a collection name, series number, and collectible number. For example, collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Changing the name updates the IDs across that collection in the server. Clear all three fields to make an item standalone.
 
+Use **Share series preview** in **Manage shop** to post a grid of up to the first 20 cards in a series, ordered by card number. Drafts and unlisted cards are eligible for the preview. Choose a text or announcement channel and optionally add a message. Use `<@&ROLE_ID>` where you want to ping a role in the message.
+
 Under **Edit series**, choose **5:7 portrait crop** to give the whole series a consistent artwork size. Original proportions are the default. Each card can use left, center, or right alignment horizontally and top, center, or bottom vertically. Set both when adding the card or change them later in **Edit artwork**. Leonof applies the crop from the stored original, and cropped animated artwork renders as a still image.
 
 New items start as drafts. They stay out of the Shop while you edit them or assign them to a series. Use **Publish series** on a draft card to list all drafts with the same collection name and series number, or **Publish item** for a standalone draft. Cards previously unlisted stay unlisted.
