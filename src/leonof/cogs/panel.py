@@ -1668,9 +1668,7 @@ class PanelView(ui.LayoutView):
                                           "then **Publish series** to list them together.")
             self.container.add_item(storage_note)
             self.channel_setting("currency", "media_channel_id", "Media storage channel")
-            share = self.series_preview_button(db)
-            share.disabled = not any(item.get("series_number") is not None for item in items)
-            self.row(self.item_form(db), self.import_series_form(db), share)
+            self.row(self.item_form(db), self.import_series_form(db), self.series_preview_button(db, items))
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
             return
@@ -1892,33 +1890,81 @@ class PanelView(ui.LayoutView):
             unique_emoji=self.unique_badge_emoji() if unique else "", budget=budget,
         )
 
-    def series_preview_button(self, db):
-        async def open_form(event):
-            if not await self.allowed(event, admin=True):
-                return
+    def series_preview_button(self, db, items):
+        page_size = 25
+        series_names = {(item["collection_key"], item["series_number"]): item["collection_name"]
+                        for item in items if item["series_number"] is not None}
+        series = sorted(series_names)
+        labels = {str(index): f"{series_names[key]} · Series {key[1]}" for index, key in enumerate(series)}
 
-            async def submit(submission, channels, name, series, body):
-                await self.share_series_preview(submission, db, channels[0].id, name, series, body)
+        async def show_form(event, selected=None):
+            async def submit(submission, channels, selection, body, roles):
+                collection, number = series[int(selection[0])]
+                await self.share_series_preview(submission, db, channels[0].id, collection, number, body,
+                                                role_id=roles[0].id if roles else None)
 
+            options = {selected: labels[selected]} if selected is not None else labels
             await event.response.send_modal(PanelForm(
                 "Share series preview", [
                     ("Share to channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
-                    ("Collection name", text_input(limit=50)),
-                    ("Series number", text_input(limit=10)),
+                    ("Collection and series", ui.Select(options=choices(options, selected))),
                     ("Message (optional)", text_input(limit=3600, paragraph=True, required=False)),
+                    ("Role to ping (optional)", ui.RoleSelect(min_values=0)),
                 ], submit, self.interaction_check,
-                summary="Drafts and unlisted cards can appear in the preview. Use `<@&ROLE_ID>` to ping a role.",
+                summary="Drafts and unlisted cards can appear in the preview.",
             ))
 
-        return self.button("Share series preview", open_form)
+        async def open_form(event):
+            if not await self.allowed(event, admin=True):
+                return
+            if len(labels) <= page_size:
+                await show_form(event)
+            else:
+                await show_page(event, 0, first=True)
 
-    async def share_series_preview(self, event, db, channel_id, name, series, body):
+        async def show_page(event, page, *, first=False):
+            if not await self.allowed(event, admin=True):
+                return
+            start = page * page_size
+            last = (len(labels) - 1) // page_size
+            page_labels = dict(list(labels.items())[start:start + page_size])
+            picker = ui.Select(placeholder="Choose a series", options=choices(page_labels))
+
+            async def select_series(selection):
+                if await self.allowed(selection, admin=True):
+                    await show_form(selection, picker.values[0])
+
+            async def previous(selection):
+                await show_page(selection, page - 1)
+
+            async def following(selection):
+                await show_page(selection, page + 1)
+
+            picker.callback = select_series
+            back, forward = self.button("Previous", previous), self.button("Next", following)
+            back.disabled, forward.disabled = page == 0, page == last
+            view = ui.LayoutView(timeout=PANEL_TIMEOUT)
+            view.add_item(ui.Container(
+                ui.TextDisplay(f"## Choose a series\n-# Page {page + 1} of {last + 1}"),
+                ui.ActionRow(picker), ui.ActionRow(back, forward),
+            ))
+            if first:
+                await event.response.send_message(view=view, ephemeral=True, allowed_mentions=NO_MENTIONS)
+            else:
+                await event.response.edit_message(view=view, allowed_mentions=NO_MENTIONS)
+
+        button = self.button("Share series preview", open_form)
+        button.disabled = not labels
+        return button
+
+    async def share_series_preview(self, event, db, channel_id, collection, series, body, *, role_id=None):
         if not await self.allowed(event, admin=True):
             return
         await event.response.defer(ephemeral=True, thinking=True)
         try:
-            collection = collectible_collection_name(name).replace(" ", "").lower()
-            series = integer(series, "Series number", minimum=1)
+            body = body.strip()
+            if role_id is not None:
+                body = scheduled_post_text(body, [role_id]).strip()
             role_ids = list(dict.fromkeys(int(role_id) for role_id in re.findall(r"<@&([0-9]{1,20})>", body)))
             if len(role_ids) > 100:
                 raise ValueError("Mention up to 100 roles in the preview message.")
@@ -1932,8 +1978,8 @@ class PanelView(ui.LayoutView):
             items.sort(key=lambda item: item["collectible_number"])
             name = title(items[0]["collection_name"])
             text = f"## {name} · Series {series}"
-            if body.strip():
-                text += f"\n{body.strip()}"
+            if body:
+                text += f"\n{body}"
             if len(items) > SERIES_PREVIEW_LIMIT:
                 text += f"\n-# Showing the first {SERIES_PREVIEW_LIMIT} of {len(items):,} cards."
             image = await load_series_preview(
