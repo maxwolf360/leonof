@@ -1984,15 +1984,14 @@ class PanelView(ui.LayoutView):
             name = title(items[0]["collection_name"])
             limit = SERIES_FAN_LIMIT if layout == "fan" else SERIES_PREVIEW_LIMIT
             text = (f"## {name}: Series {series}\n"
-                    f"-# {len(items):,} in this series / {len(collection_items):,} in the collection")
-            if len(items) > limit:
-                text += f" / Showing {limit}"
+                    f"**Items in this series:** {len(items):,}\n"
+                    f"**Items in this collection:** {len(collection_items):,}")
             if body:
                 text += f"\n{body}"
             image = await load_series_preview(
                 self.bot, self.guild, items[:limit], unique_emoji=self.unique_badge_emoji(),
                 budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET), layout=layout,
-                series_total=len(items), collection_total=len(collection_items),
+                series_total=len(items),
             )
             try:
                 mentions = discord.AllowedMentions(
