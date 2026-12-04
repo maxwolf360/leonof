@@ -75,7 +75,8 @@ async def load_collectible_image(bot, guild, item, owner=None, *, unique=False, 
         return None
 
 
-async def load_series_preview(bot, guild, items, *, unique_emoji, budget, layout="grid"):
+async def load_series_preview(bot, guild, items, *, unique_emoji, budget, layout="grid",
+                              series_total=None, collection_total=None):
     cards = []
     for item in items:
         image = await load_collectible_image(bot, guild, item, unique=item["unique_series"], unique_emoji=unique_emoji)
@@ -87,7 +88,10 @@ async def load_series_preview(bot, guild, items, *, unique_emoji, budget, layout
             raise ValueError(f"Could not render artwork for {collectible_id(item)}.") from None
         finally:
             image.close()
-    preview = await asyncio.to_thread(render_series_preview, cards, layout=layout, budget=budget)
+    preview = await asyncio.to_thread(
+        render_series_preview, cards, layout=layout, series_total=series_total,
+        collection_total=collection_total, budget=budget,
+    )
     if preview.getbuffer().nbytes > budget:
         raise ValueError("The series preview exceeds this server’s upload limit.")
     return discord.File(preview, filename=f"series-preview.{CARD_FORMAT.lower()}")

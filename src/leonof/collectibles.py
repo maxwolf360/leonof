@@ -17,6 +17,7 @@ HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
 VERTICAL_ALIGNMENT = {"top": 0.0, "center": 0.5, "bottom": 1.0}
 MAX_ARTWORK_PIXELS = 32_000_000
 SERIES_PREVIEW_LIMIT = 20
+SERIES_FAN_LIMIT = 10
 SERIES_PREVIEW_CELL = (384, 510)
 
 
@@ -194,41 +195,66 @@ def series_grid(cards):
     return grid
 
 
-def series_fan(cards):
-    decks = []
-    for start in range(0, len(cards), 5):
-        row = cards[start:start + 5]
-        middle = (len(row) - 1) / 2
-        step = round(max(card.width for card in row) * 0.65)
-        layers = []
-        for index, card in enumerate(row):
-            offset = index - middle
-            rotated = card.rotate(-7 * offset, Image.Resampling.BICUBIC, expand=True)
-            left = index * step - rotated.width // 2
-            top = round(12 * offset**2) - rotated.height // 2
-            layers.append((rotated, left, top))
-        left = min(x for _, x, _ in layers)
-        top = min(y for _, _, y in layers)
-        right = max(x + card.width for card, x, _ in layers)
-        bottom = max(y + card.height for card, _, y in layers)
-        deck = Image.new("RGBA", (right - left, bottom - top))
-        for card, x, y in layers:
-            deck.alpha_composite(card, (x - left, y - top))
-        decks.append(deck)
+def series_fan(cards, remaining):
+    middle = (len(cards) - 1) / 2
+    step = round(max(card.width for card in cards) * (0.65 if len(cards) <= 5 else 0.46))
+    layers = []
+    for index, card in enumerate(cards):
+        offset = (index - middle) / max(2, middle)
+        angle = -16 * offset
+        rotated = card.rotate(angle, Image.Resampling.BICUBIC, expand=True)
+        left = index * step - rotated.width // 2
+        top = round(48 * offset**2) - rotated.height // 2
+        layers.append((rotated, left, top))
 
-    gap = 24
-    width = max(deck.width for deck in decks) + 2 * gap
-    height = sum(deck.height + gap for deck in decks) + gap
-    preview = Image.new("RGBA", (width, height))
-    top = gap
-    for deck in decks:
-        preview.alpha_composite(deck, ((width - deck.width) // 2, top))
-        top += deck.height + gap
+    if remaining:
+        back = Image.new("RGBA", cards[-1].size)
+        ImageDraw.Draw(back).rounded_rectangle(
+            (0, 0, back.width - 1, back.height - 1), radius=18, fill="#23324a", outline="#7186a3", width=4,
+        )
+        back = back.rotate(-16 * middle / max(2, middle), Image.Resampling.BICUBIC, expand=True)
+        _, x, y = layers[-1]
+        layers[:0] = [(back, x + 13 * depth, y + 5 * depth) for depth in range(min(remaining, 4), 0, -1)]
+
+    left = min(x for _, x, _ in layers)
+    top = min(y for _, _, y in layers)
+    right = max(x + card.width for card, x, _ in layers)
+    bottom = max(y + card.height for card, _, y in layers)
+    margin = 24
+    preview = Image.new("RGBA", (right - left + 2 * margin, bottom - top + 2 * margin))
+    for card, x, y in layers:
+        preview.alpha_composite(card, (x - left + margin, y - top + margin))
     return preview
 
 
-def render_series_preview(cards, *, layout="grid", budget=None):
-    preview = series_fan(cards) if layout == "fan" else series_grid(cards)
+def add_series_counts(preview, series_total, collection_total, remaining):
+    counts = f"{series_total:,} in this series  /  {collection_total:,} in the collection"
+    if remaining:
+        counts += f"  /  +{remaining:,} more"
+    font_size = max(28, preview.width // 50)
+    font = ImageFont.truetype(BytesIO(INTER_FONT.read_bytes()), size=font_size)
+    badge_width = round(font.getlength(counts)) + 48
+    badge_height = font_size + 26
+    width = max(preview.width, badge_width + 32)
+    result = Image.new("RGBA", (width, preview.height + badge_height + 24))
+    result.alpha_composite(preview, ((width - preview.width) // 2, 0))
+    center = width // 2
+    top = preview.height + 8
+    left = (width - badge_width) // 2
+    draw = ImageDraw.Draw(result)
+    draw.rounded_rectangle((left, top, left + badge_width, top + badge_height), radius=16, fill="#192438")
+    draw.text((center, top + badge_height // 2), counts, font=font, fill="white", anchor="mm")
+    return result
+
+
+def render_series_preview(cards, *, layout="grid", series_total=None, collection_total=None, budget=None):
+    if series_total is None:
+        series_total = len(cards)
+    if collection_total is None:
+        collection_total = series_total
+    remaining = series_total - len(cards)
+    artwork = series_fan(cards, remaining) if layout == "fan" else series_grid(cards)
+    preview = add_series_counts(artwork, series_total, collection_total, remaining)
     options = {"quality": 85} if CARD_FORMAT == "WEBP" else {}
     output = BytesIO()
     preview.save(output, format=CARD_FORMAT, **options)

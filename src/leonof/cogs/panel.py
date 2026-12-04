@@ -32,7 +32,8 @@ from leonof.collectible_media import (
     load_series_preview, stored_collectible_media,
 )
 from leonof.collectibles import (
-    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, collectible_id,
+    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT,
+    collectible_id,
     supports_badge_emoji,
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
@@ -1975,20 +1976,23 @@ class PanelView(ui.LayoutView):
             channel = delivery_channel(self.guild, channel_id, role_ids)
             if not channel.permissions_for(self.guild.me).attach_files:
                 raise ValueError("Leonof needs permission to attach files in the selected channel.")
-            items = [item for item in await db.items(admin=True)
-                     if item["collection_key"] == collection and item["series_number"] == series]
+            collection_items = [item for item in await db.items(admin=True) if item["collection_key"] == collection]
+            items = [item for item in collection_items if item["series_number"] == series]
             if not items:
                 raise ValueError("No collectibles match that collection and series number.")
             items.sort(key=lambda item: item["collectible_number"])
             name = title(items[0]["collection_name"])
-            text = f"## {name} · Series {series}"
+            limit = SERIES_FAN_LIMIT if layout == "fan" else SERIES_PREVIEW_LIMIT
+            text = (f"## {name}: Series {series}\n"
+                    f"-# {len(items):,} in this series / {len(collection_items):,} in the collection")
+            if len(items) > limit:
+                text += f" / Showing {limit}"
             if body:
                 text += f"\n{body}"
-            if len(items) > SERIES_PREVIEW_LIMIT:
-                text += f"\n-# Showing the first {SERIES_PREVIEW_LIMIT} of {len(items):,} cards."
             image = await load_series_preview(
-                self.bot, self.guild, items[:SERIES_PREVIEW_LIMIT], unique_emoji=self.unique_badge_emoji(),
+                self.bot, self.guild, items[:limit], unique_emoji=self.unique_badge_emoji(),
                 budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET), layout=layout,
+                series_total=len(items), collection_total=len(collection_items),
             )
             try:
                 mentions = discord.AllowedMentions(
