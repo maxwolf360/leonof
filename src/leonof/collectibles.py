@@ -197,7 +197,8 @@ def series_grid(cards):
 
 def series_fan(cards, remaining):
     middle = (len(cards) - 1) / 2
-    step = round(max(card.width for card in cards) * (0.65 if len(cards) <= 5 else 0.46))
+    tight_spread = len(cards) > 5
+    step = round(max(card.width for card in cards) * (0.46 if tight_spread else 0.65))
     layers = []
     for index, card in enumerate(cards):
         offset = (index - middle) / max(2, middle)
@@ -205,7 +206,9 @@ def series_fan(cards, remaining):
         rotated = card.rotate(angle, Image.Resampling.BICUBIC, expand=True)
         face = rotated.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0).getbbox()
         left = index * step - rotated.width // 2
-        top = round(42 * offset**2) - (face[1] if face else 0)
+        # Overlap exposes the raised inner corners on a tighter fan.
+        drop = 42 * offset**2 + (32 * offset**4 if tight_spread else 0)
+        top = round(drop) - (face[1] if face else 0)
         layers.append((rotated, left, top))
 
     if remaining:

@@ -1527,14 +1527,17 @@ class PanelView(ui.LayoutView):
     def shop_filter_select(self, field, values):
         page_field = f"{field}_page"
         selected = getattr(self.shop_filters, field)
-        label = "series" if field == "series" else "series number"
+        if self.page == "manage_shop":
+            label, all_label = ("collection", "All collections") if field == "series" else ("series", "All series")
+        elif field == "series":
+            label, all_label = "series", "All series"
+        else:
+            label, all_label = "series number", "All series numbers"
         page_size = 22 if len(values) > 24 else 24  # Leave room for All and two page controls.
         last = (len(values) - 1) // page_size
         page = min(getattr(self.shop_filters, page_field), last)
         start = page * page_size
-        options = [discord.SelectOption(
-            label="All series" if field == "series" else "All series numbers", value="*", default=selected is None,
-        )]
+        options = [discord.SelectOption(label=all_label, value="*", default=selected is None)]
         options.extend(choices(dict(list(values.items())[start:start + page_size]), selected))
         if page:
             options.append(discord.SelectOption(label=f"Previous {label} options", value="-"))
@@ -1545,12 +1548,12 @@ class PanelView(ui.LayoutView):
             value = selections[0]
             if value in ("-", "+"):
                 filters = replace(self.shop_filters, **{page_field: page + (1 if value == "+" else -1)})
-                await self.open_page(event, "shop", index=self.index, shop_filters=filters)
+                await self.open_page(event, self.page, index=self.index, shop_filters=filters)
                 return
             filters = replace(self.shop_filters, **{field: None if value == "*" else value})
             if field == "series":
                 filters = replace(filters, number=None, number_page=0)
-            await self.open_page(event, "shop", shop_filters=filters)
+            await self.open_page(event, self.page, shop_filters=filters)
 
         self.select(ui.Select(placeholder=values.get(selected, f"Filter by {label}"), options=options), select_filter)
 
@@ -1655,6 +1658,7 @@ class PanelView(ui.LayoutView):
             return
         items = await db.items(None if admin else self.owner, owned_only=self.page == "collection", admin=admin)
         wallet_balance = 0
+        items_per_page = COLLECTIBLES_PER_PAGE
         if shop:
             items = [item for item in items if item["listed"]]
             wallet_balance = (await db.wallet(self.owner))["balance"]
@@ -1670,6 +1674,9 @@ class PanelView(ui.LayoutView):
             self.container.add_item(storage_note)
             self.channel_setting("currency", "media_channel_id", "Media storage channel")
             self.row(self.item_form(db), self.import_series_form(db), self.series_preview_button(db, items))
+            if any(item["collection_key"] for item in items):
+                items_per_page = 2  # Leave room for two filters within the component limit.
+            items = self.filter_shop_items(items)
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
             return
@@ -1680,7 +1687,7 @@ class PanelView(ui.LayoutView):
             details = self.collectible_details(item, settings)
             length = len(details) + (len(COLLECTIBLE_ARTWORK_NOTICE) if admin else 0)
             if pages[-1] and (
-                len(pages[-1]) == COLLECTIBLES_PER_PAGE or page_length + length > COLLECTIBLE_PAGE_TEXT_BUDGET
+                len(pages[-1]) == items_per_page or page_length + length > COLLECTIBLE_PAGE_TEXT_BUDGET
             ):
                 pages.append([])
                 page_length = 0
@@ -1701,7 +1708,7 @@ class PanelView(ui.LayoutView):
             else:
                 self.container.add_item(ui.Separator())
                 self.text(page_label)
-            state = {"shop_filters": self.shop_filters} if shop else {}
+            state = {"shop_filters": self.shop_filters} if shop or admin else {}
             back = self.link(self.page, "Previous", index=self.index - 1, **state)
             forward = self.link(self.page, "Next", index=self.index + 1, **state)
             back.disabled = self.index == 0
