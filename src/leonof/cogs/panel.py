@@ -1898,20 +1898,22 @@ class PanelView(ui.LayoutView):
         labels = {str(index): f"{series_names[key]} · Series {key[1]}" for index, key in enumerate(series)}
 
         async def show_form(event, selected=None):
-            async def submit(submission, channels, selection, body, roles):
+            async def submit(submission, channels, selection, layout, body, roles):
                 collection, number = series[int(selection[0])]
                 await self.share_series_preview(submission, db, channels[0].id, collection, number, body,
-                                                role_id=roles[0].id if roles else None)
+                                                layout=layout[0], role_id=roles[0].id if roles else None)
 
             options = {selected: labels[selected]} if selected is not None else labels
             await event.response.send_modal(PanelForm(
                 "Share series preview", [
                     ("Share to channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
                     ("Collection and series", ui.Select(options=choices(options, selected))),
+                    ("Layout (includes drafts and unlisted cards)", ui.Select(options=choices({
+                        "grid": "Grid", "fan": "Fanned deck",
+                    }, "grid"))),
                     ("Message (optional)", text_input(limit=3600, paragraph=True, required=False)),
                     ("Role to ping (optional)", ui.RoleSelect(min_values=0)),
                 ], submit, self.interaction_check,
-                summary="Drafts and unlisted cards can appear in the preview.",
             ))
 
         async def open_form(event):
@@ -1957,7 +1959,9 @@ class PanelView(ui.LayoutView):
         button.disabled = not labels
         return button
 
-    async def share_series_preview(self, event, db, channel_id, collection, series, body, *, role_id=None):
+    async def share_series_preview(
+        self, event, db, channel_id, collection, series, body, *, layout="grid", role_id=None,
+    ):
         if not await self.allowed(event, admin=True):
             return
         await event.response.defer(ephemeral=True, thinking=True)
@@ -1984,7 +1988,7 @@ class PanelView(ui.LayoutView):
                 text += f"\n-# Showing the first {SERIES_PREVIEW_LIMIT} of {len(items):,} cards."
             image = await load_series_preview(
                 self.bot, self.guild, items[:SERIES_PREVIEW_LIMIT], unique_emoji=self.unique_badge_emoji(),
-                budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
+                budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET), layout=layout,
             )
             try:
                 mentions = discord.AllowedMentions(

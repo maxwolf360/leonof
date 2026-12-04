@@ -17,7 +17,7 @@ HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
 VERTICAL_ALIGNMENT = {"top": 0.0, "center": 0.5, "bottom": 1.0}
 MAX_ARTWORK_PIXELS = 32_000_000
 SERIES_PREVIEW_LIMIT = 20
-SERIES_PREVIEW_CELL = (256, 340)
+SERIES_PREVIEW_CELL = (384, 510)
 
 
 def collectible_id(item):
@@ -176,11 +176,11 @@ def series_preview_thumbnail(artwork):
             raise ValueError("Artwork is too large to preview.")
         card = ImageOps.exif_transpose(source).convert("RGBA")
     width, height = SERIES_PREVIEW_CELL
-    card.thumbnail((width - 16, height - 16), Image.Resampling.LANCZOS)
+    card.thumbnail((width - 24, height - 24), Image.Resampling.LANCZOS)
     return card
 
 
-def render_series_preview(cards):
+def series_grid(cards):
     columns = min(4, len(cards))
     rows = (len(cards) + columns - 1) // columns
     width, height = SERIES_PREVIEW_CELL
@@ -191,7 +191,52 @@ def render_series_preview(cards):
         offset = (columns - row_count) * width // 2
         grid.alpha_composite(card, (offset + column * width + (width - card.width) // 2,
                                     row * height + (height - card.height) // 2))
+    return grid
+
+
+def series_fan(cards):
+    decks = []
+    for start in range(0, len(cards), 5):
+        row = cards[start:start + 5]
+        middle = (len(row) - 1) / 2
+        step = round(max(card.width for card in row) * 0.65)
+        layers = []
+        for index, card in enumerate(row):
+            offset = index - middle
+            rotated = card.rotate(-7 * offset, Image.Resampling.BICUBIC, expand=True)
+            left = index * step - rotated.width // 2
+            top = round(12 * offset**2) - rotated.height // 2
+            layers.append((rotated, left, top))
+        left = min(x for _, x, _ in layers)
+        top = min(y for _, _, y in layers)
+        right = max(x + card.width for card, x, _ in layers)
+        bottom = max(y + card.height for card, _, y in layers)
+        deck = Image.new("RGBA", (right - left, bottom - top))
+        for card, x, y in layers:
+            deck.alpha_composite(card, (x - left, y - top))
+        decks.append(deck)
+
+    gap = 24
+    width = max(deck.width for deck in decks) + 2 * gap
+    height = sum(deck.height + gap for deck in decks) + gap
+    preview = Image.new("RGBA", (width, height))
+    top = gap
+    for deck in decks:
+        preview.alpha_composite(deck, ((width - deck.width) // 2, top))
+        top += deck.height + gap
+    return preview
+
+
+def render_series_preview(cards, *, layout="grid", budget=None):
+    preview = series_fan(cards) if layout == "fan" else series_grid(cards)
+    options = {"quality": 85} if CARD_FORMAT == "WEBP" else {}
     output = BytesIO()
-    grid.save(output, format=CARD_FORMAT, **({"quality": 85} if CARD_FORMAT == "WEBP" else {}))
+    preview.save(output, format=CARD_FORMAT, **options)
+    if budget is not None and output.tell() > budget:
+        width, height = preview.size
+        preview.thumbnail((width * 2 // 3, height * 2 // 3), Image.Resampling.LANCZOS)
+        output.seek(0)
+        output.truncate()
+        preview.save(output, format=CARD_FORMAT, **options)
     output.seek(0)
     return output
