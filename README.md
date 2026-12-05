@@ -80,6 +80,8 @@ Open **Server settings → Scheduled messages** to create, edit, pause, or delet
 
 Use **Roles to ping** to choose which roles receive a notification. Each role must be mentionable or Leonof must have **Mention Everyone** in the destination channel. Leonof delivers at most one overdue post per schedule after downtime. If delivery fails, Leonof pauses the schedule and shows the reason in its settings.
 
+Use **Preview message** on the Scheduled messages page to try a draft, or open an existing schedule and click **Preview message** to see its saved content. Previews are private and send no notifications.
+
 ### Showcase
 
 Enable Showcase in **Server settings → Feature switches** and pick the source channels, showcase channel, and a voting emoji in **Server settings → Showcase**. Use a Unicode emoji such as ⭐ or a custom emoji from the server. The first round opens once setup is complete and closes at the next scheduled changeover. By default, rounds roll over on Mondays at 00:00 UTC and require three votes. Use **Start round now** while waiting for a scheduled round, or **Include earlier posts** during a shortened round, to make posts eligible from the previous scheduled changeover. The cutoff stays at or after the end of the latest round with a recorded winner. Members can add the voting emoji to earlier posts themselves. Under **Edit schedule**, set the number of days between rounds, the changeover time and time zone, and the weekday for schedules that repeat in whole weeks. Schedule edits apply to the next round. You can also set the minimum votes and the winner’s reputation award.

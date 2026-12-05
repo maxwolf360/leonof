@@ -235,6 +235,15 @@ def scheduled_status(message):
     return discord.utils.format_dt(message["next_at"], "f")
 
 
+def validated_scheduled_post_text(body, role_ids):
+    if not body:
+        raise ValueError("Enter a message.")
+    text = scheduled_post_text(body, role_ids)
+    if len(text) > 4000:
+        raise ValueError("The message and role mentions must fit within 4,000 characters.")
+    return text
+
+
 async def ephemeral(interaction, text):
     params = {"view": message_view(text), "ephemeral": True, "allowed_mentions": NO_MENTIONS}
     if interaction.response.is_done():
@@ -926,7 +935,27 @@ class PanelView(ui.LayoutView):
                 for message in messages[start:start + PAGE_SIZE]
             ]
             self.select(ui.Select(placeholder="Manage a scheduled message", options=options), select_message)
-        self.row(self.scheduled_message_form())
+        self.row(self.scheduled_message_form(), self.button("Preview message", self.preview_scheduled_draft))
+
+    async def preview_scheduled_draft(self, interaction):
+        if not await self.interaction_check(interaction):
+            return
+
+        async def preview(event, body, roles):
+            if not await self.allowed(event, admin=True):
+                return
+            try:
+                text = validated_scheduled_post_text(body.strip(), [role.id for role in roles])
+            except ValueError as error:
+                text = str(error)
+            await ephemeral(event, text)
+
+        await interaction.response.send_modal(PanelForm(
+            "Preview scheduled message", [
+                ("Message", text_input(limit=4000, paragraph=True)),
+                ("Roles to ping (optional)", ui.RoleSelect(min_values=0, max_values=25)),
+            ], preview, self.interaction_check,
+        ))
 
     async def show_scheduled_message(self, interaction):
         scheduled = self.cog.scheduled
@@ -967,7 +996,16 @@ class PanelView(ui.LayoutView):
                                f"{event.user.mention} deleted schedule {self.schedule_id}.")
             return "Scheduled message deleted."
 
-        controls = [self.scheduled_message_form(message)]
+        async def preview(event):
+            if not await self.interaction_check(event):
+                return
+            await event.response.defer(ephemeral=True, thinking=True)
+            current = await scheduled.get(self.guild.id, self.schedule_id)
+            text = (scheduled_post_text(current["body"], current["role_ids"]) if current
+                    else "This scheduled message is no longer available.")
+            await event.edit_original_response(view=message_view(text), allowed_mentions=NO_MENTIONS)
+
+        controls = [self.scheduled_message_form(message), self.button("Preview message", preview)]
         if message["next_at"] is not None:
             controls.append(self.button("Resume" if message["paused"] else "Pause", set_paused))
         controls.append(self.form("Delete message", [
@@ -983,11 +1021,8 @@ class PanelView(ui.LayoutView):
 
         async def save(event, channels, body, picked_roles, frequency, when):
             body = body.strip()
-            if not body:
-                raise ValueError("Enter a message.")
             role_ids = [role.id for role in picked_roles]
-            if len(scheduled_post_text(body, role_ids)) > 4000:
-                raise ValueError("The message and role mentions must fit within 4,000 characters.")
+            validated_scheduled_post_text(body, role_ids)
             starts_at, time_zone = parse_schedule_time(when)
             next_at = next_send(starts_at, time_zone, frequency[0], discord.utils.utcnow())
             if next_at is None:
