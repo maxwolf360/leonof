@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from discord.ext import commands
 from leonof.activity_log import log_activity
 from leonof.db import DbActivityHistory, DbReputationPoints, DbReputationReactionHistory
+from leonof.emojis import matching_emoji
 from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.util import LeonofGuildMember, logger
 from weakref import WeakValueDictionary
@@ -105,9 +106,10 @@ class Reputation(commands.Cog):
             return
 
         reaction_key = str(payload.emoji.id or payload.emoji.name)
+        award_key = matching_emoji(reaction_key, settings["reactions"]) if not removed else None
         member = payload.member
         reputation = removed or (
-            payload.channel_id in settings["reaction_channels"] and reaction_key in settings["reactions"]
+            payload.channel_id in settings["reaction_channels"] and award_key is not None
         )
         activity = (
             not removed and member is not None and not member.bot and not member.system
@@ -136,8 +138,14 @@ class Reputation(commands.Cog):
                 author = await self.fetch_member(message.guild, message.author.id)
                 if author:
                     user = self.points_user(settings, author)
-                    update = user.lose_reaction if removed else user.receive_reaction
-                    await update(message, reaction_key, payload.user_id, label=str(payload.emoji))
+                    label = str(payload.emoji)
+                    if removed:
+                        await user.lose_reaction(message, reaction_key, payload.user_id, label=label)
+                    else:
+                        await user.receive_reaction(
+                            message, reaction_key, payload.user_id,
+                            points=settings["reactions"][award_key], label=label,
+                        )
 
             if activity:
                 user = self.points_user(settings, member)
@@ -356,10 +364,11 @@ class ReputationUser:
                 await self.log_award(message, "activity", points, "Added a reaction")
                 await self.refresh_progress(announce=False)
 
-    async def receive_reaction(self, message: discord.Message, reaction_key: str, reacter_id: int, *, label: str):
+    async def receive_reaction(
+        self, message: discord.Message, reaction_key: str, reacter_id: int, *, points: int, label: str,
+    ):
         async with self.lock:
             await self.async_init()
-            points = self.settings["reactions"][reaction_key]
             deadline = message.created_at + timedelta(minutes=self.settings["max_message_age_minutes"])
             awarded = await self.db_reaction_history.award(
                 self.member.id, reacter_id, message.id, self.guild.id, reaction_key, points, deadline,

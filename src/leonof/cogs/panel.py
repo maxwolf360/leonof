@@ -12,7 +12,6 @@ from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
-import emoji
 from aiohttp import ClientError
 from discord import app_commands, ui
 from discord.ext import commands
@@ -39,6 +38,7 @@ from leonof.collectibles import (
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
+from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import media_urls, message_from_link, message_view
 from leonof.scheduled_messages import (
     FREQUENCIES, ScheduledMessages, delivery_channel, next_send, parse_schedule_time, scheduled_post_text,
@@ -51,7 +51,7 @@ from leonof.settings_transfer import (
     preview_settings,
     read_settings,
 )
-from leonof.showcase import Showcase, reaction_key, voting_emoji_key, winner_view
+from leonof.showcase import Showcase, voting_emoji_key, winner_view
 from leonof.util import logger
 
 
@@ -158,8 +158,8 @@ def integer(value, label, *, minimum=0, maximum=2**31 - 1):
 
 
 def unicode_emoji(value):
-    reaction = value.strip()
-    if not emoji.is_emoji(reaction):
+    reaction = parse_unicode_emoji(value)
+    if reaction is None:
         raise ValueError("Enter one Unicode emoji.")
     return reaction
 
@@ -171,8 +171,8 @@ def reputation_emoji_key(value):
         return str(custom.id)
     if re.fullmatch(r"[0-9]{13,20}", value):
         return str(int(value))
-    if emoji.is_emoji(value):
-        return value
+    if reaction := parse_unicode_emoji(value):
+        return reaction
     raise ValueError("Enter a Unicode emoji, a custom emoji, or its Discord ID.")
 
 
@@ -1192,10 +1192,6 @@ class PanelView(ui.LayoutView):
             return "Showcase channels saved."
 
         async def update_voting(event, vote_emoji, minimum, award, confirmation=""):
-            vote_emoji = vote_emoji.strip()
-            unqualified = reaction_key(vote_emoji)
-            if emoji.is_emoji(unqualified) and not emoji.is_emoji(vote_emoji):
-                vote_emoji = unqualified
             key = reputation_emoji_key(vote_emoji)
             changes = {"emoji_id": None, "emoji_text": key}
             if key.isascii() and key.isdecimal():
@@ -2510,14 +2506,16 @@ class PanelView(ui.LayoutView):
         async def set_reaction(event, value, amount):
             reaction = reputation_emoji_key(value)
             points = integer(amount, "Reputation points", minimum=-(2**31) + 1)
-            reactions = {**self.extension("reputation").settings["reactions"], reaction: points}
+            reactions = dict(self.extension("reputation").settings["reactions"])
+            reaction = matching_emoji(reaction, reactions) or reaction
+            reactions[reaction] = points
             label = self.reputation_emoji_label(reaction)
             return await self.save("reputation", {"reactions": Jsonb(reactions)}, f"{label} is worth {points:,} reputation points.")
 
         async def remove_reaction(event, value):
-            reaction = reputation_emoji_key(value)
             reactions = dict(self.extension("reputation").settings["reactions"])
-            if reaction not in reactions:
+            reaction = matching_emoji(reputation_emoji_key(value), reactions)
+            if reaction is None:
                 raise ValueError("That reaction is not configured.")
             del reactions[reaction]
             label = self.reputation_emoji_label(reaction)
@@ -2890,8 +2888,10 @@ class PanelView(ui.LayoutView):
                 raise ValueError("This role is reserved for collectibles.")
             current = await get_group()
             existing = await db_groups.read_by_message_id(current["message_id"], reaction)
-            if existing and existing["group_id"] != current["group_id"]:
-                raise ValueError("This emoji belongs to another group on the same post.")
+            if existing:
+                existing_group, reaction = existing
+                if existing_group["group_id"] != current["group_id"]:
+                    raise ValueError("This emoji belongs to another group on the same post.")
             message = await message_from_link(self.guild, self.post_link(current))
             await message.add_reaction(reaction)
             reactions = {**current["reactions"], reaction: role.id}
@@ -2899,10 +2899,10 @@ class PanelView(ui.LayoutView):
             return f"Set {reaction} to give {role.mention}."
 
         async def remove_reaction(event, value):
-            reaction = unicode_emoji(value)
             current = await get_group()
             reactions = dict(current["reactions"])
-            if reaction not in reactions:
+            reaction = matching_emoji(unicode_emoji(value), reactions)
+            if reaction is None:
                 raise ValueError("That emoji is not configured in this group.")
             try:
                 message = await message_from_link(self.guild, self.post_link(current))

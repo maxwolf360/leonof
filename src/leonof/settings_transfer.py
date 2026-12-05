@@ -6,7 +6,6 @@ from datetime import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
-import emoji
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
@@ -17,6 +16,7 @@ from leonof.cogs.moderation import (
 from leonof.cogs.welcome import WELCOME_MESSAGE_LIMIT
 from leonof.collectibles import supports_badge_emoji
 from leonof.currency_db import DbCurrency
+from leonof.emojis import parse_unicode_emoji
 from leonof.showcase import voting_emoji_key
 
 
@@ -105,9 +105,10 @@ def close_time(value):
 
 
 def unicode_emoji(value):
-    if not isinstance(value, str) or not (emoji.is_emoji(value) or emoji.is_emoji(value.replace("\ufe0f", ""))):
+    reaction = parse_unicode_emoji(value)
+    if reaction is None:
         raise ValueError("Use a Unicode emoji.")
-    return value
+    return reaction
 
 
 def badge_emoji(value):

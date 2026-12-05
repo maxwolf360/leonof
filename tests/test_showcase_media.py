@@ -33,8 +33,9 @@ class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
             guild=guild, guild_id=guild.id, user=member, permissions=discord.Permissions(administrator=True),
             response=SimpleNamespace(defer=AsyncMock()), edit_original_response=AsyncMock(),
         )
+        settings = DEFAULT_SETTINGS | {"award": 25}
         cog = SimpleNamespace(
-            bot=SimpleNamespace(), showcase=SimpleNamespace(settings=AsyncMock(return_value=DEFAULT_SETTINGS)),
+            bot=SimpleNamespace(), showcase=SimpleNamespace(settings=AsyncMock(return_value=settings)),
         )
         panel = PanelView(cog, interaction, "showcase")
 
@@ -43,5 +44,11 @@ class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
 
         view = interaction.edit_original_response.await_args.kwargs["view"]
         text, gallery = view.to_components()[0]["components"]
-        self.assertIn(message.jump_url, text["content"])
+        self.assertEqual(
+            text["content"],
+            "## Showcase winner!\n"
+            "Congratulations, <@11>! Your message in <#20> won the showcase.\n\n"
+            "**Votes:** 8\n"
+            f"**Bonus reputation points:** 25\n\n{message.jump_url}",
+        )
         self.assertEqual(gallery["items"][0]["media"]["url"], proxy)

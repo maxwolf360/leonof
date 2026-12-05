@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from leonof.activity_log import log_activity
+from leonof.emojis import unicode_reaction_key
 from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.util import logger
 
@@ -21,7 +22,7 @@ DEFAULT_SETTINGS = {
 
 
 def reaction_key(emoji):
-    return getattr(emoji, "id", None) or str(emoji).replace("\ufe0f", "")
+    return getattr(emoji, "id", None) or unicode_reaction_key(str(emoji))
 
 
 def voting_emoji_key(settings):
@@ -43,12 +44,12 @@ def winner_view(message, settings, urls, *, votes, award, per_channel):
     heading = winner_heading(message.channel.id, per_channel)
     text = (
         f"## {prefix}{heading}!\n"
-        f"Congratulations, {message.author.mention}! Your message in <#{message.channel.id}> won the showcase.\n"
+        f"Congratulations, {message.author.mention}! Your message in <#{message.channel.id}> won the showcase.\n\n"
         f"**Votes:** {votes:,}"
     )
     if award:
         text += f"\n**Bonus reputation points:** {award:,}"
-    view = message_view(f"{text}\n{message.jump_url}")
+    view = message_view(f"{text}\n\n{message.jump_url}")
     spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
     view.children[0].add_item(discord.ui.MediaGallery(*(
         discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls[:10]

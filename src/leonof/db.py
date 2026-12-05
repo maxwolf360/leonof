@@ -1,6 +1,7 @@
 import psycopg
 
 from datetime import datetime
+from leonof.emojis import matching_emoji
 from leonof.util import logger
 from psycopg import sql
 from psycopg.rows import DictRow, dict_row
@@ -224,11 +225,17 @@ class DbReactionRolesGroups():
     async def read_by_message_id(self, message_id, emoji):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT * FROM reaction_roles_groups WHERE message_id = %s AND guild_id = %s
-                   AND reactions ? %s ORDER BY group_id LIMIT 1""",
-                (message_id, self.guild_id, emoji)
+                "SELECT * FROM reaction_roles_groups WHERE message_id = %s AND guild_id = %s ORDER BY group_id",
+                (message_id, self.guild_id),
             )
-            return await cur.fetchone()
+            groups = await cur.fetchall()
+        for group in groups:
+            if emoji in group["reactions"]:
+                return group, emoji
+        for group in groups:
+            if match := matching_emoji(emoji, group["reactions"]):
+                return group, match
+        return None
 
     # Update
 

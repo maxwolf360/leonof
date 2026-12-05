@@ -19,8 +19,9 @@ class ReactionRoles(commands.Cog):
         if payload.emoji.is_unicode_emoji():
             guild_id = payload.guild_id
             db_role_groups = DbReactionRolesGroups(db=self.bot.db, guild_id=guild_id)
-            group = await db_role_groups.read_by_message_id(payload.message_id, payload.emoji.name)
-            if group and payload.member:
+            match = await db_role_groups.read_by_message_id(payload.message_id, payload.emoji.name)
+            if match and payload.member:
+                group, reaction = match
                 # Get guild
                 guild = self.bot.get_guild(guild_id)
                 if not guild:
@@ -28,7 +29,7 @@ class ReactionRoles(commands.Cog):
                 # Member is included
                 member = payload.member
                 # Get role
-                role_id = group['reactions'][payload.emoji.name]
+                role_id = group['reactions'][reaction]
                 role_to_add = guild.get_role(role_id)
                 if not role_to_add:
                     role_to_add = await guild.fetch_role(role_id)
@@ -80,8 +81,9 @@ class ReactionRoles(commands.Cog):
         if payload.emoji.is_unicode_emoji():
             guild_id = payload.guild_id
             db_role_groups = DbReactionRolesGroups(db=self.bot.db, guild_id=guild_id)
-            group = await db_role_groups.read_by_message_id(payload.message_id, payload.emoji.name)
-            if group and group["remove_on_unreact"]:
+            match = await db_role_groups.read_by_message_id(payload.message_id, payload.emoji.name)
+            if match and match[0]["remove_on_unreact"]:
+                group, reaction = match
                 # Get guild
                 guild = self.bot.get_guild(guild_id)
                 if not guild:
@@ -91,7 +93,7 @@ class ReactionRoles(commands.Cog):
                 if not member:
                     member = await guild.fetch_member(payload.user_id)
                 # Get role
-                role_id = group['reactions'][payload.emoji.name]
+                role_id = group['reactions'][reaction]
                 role_to_remove = guild.get_role(role_id)
                 if not role_to_remove:
                     role_to_remove = await guild.fetch_role(role_id)

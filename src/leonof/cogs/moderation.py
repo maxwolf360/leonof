@@ -9,6 +9,7 @@ import discord
 from discord.ext import commands, tasks
 
 from leonof.activity_log import log_activity
+from leonof.emojis import unicode_reaction_key
 from leonof.messages import hyperlinks
 from leonof.util import logger
 
@@ -223,7 +224,7 @@ class Moderation(commands.Cog):
         return True
 
     def reaction_key(self, user_id, emoji, kind):
-        return user_id, getattr(emoji, "id", None) or str(emoji).replace("\ufe0f", ""), kind
+        return user_id, getattr(emoji, "id", None) or unicode_reaction_key(str(emoji)), kind
 
     def reaction_rejected(self, guild_id, message_id, user_id, emoji, kind):
         return self.reaction_key(user_id, emoji, kind) in self.rejected_reactions.get((guild_id, message_id), ())
