@@ -1,8 +1,6 @@
-from psycopg import sql
 from psycopg.rows import dict_row
 
 
-POINT_COLUMNS = {"reputation": "points_received", "activity": "activity_points"}
 MAX_CURRENCY_BALANCE = 2**63 - 1
 
 
@@ -108,45 +106,6 @@ class DbCurrency:
         )
         row = await cur.fetchone()
         return row[0] if row else None
-
-    async def pending_reputation(self, member_id):
-        cur = await self.db.execute(
-            """SELECT COALESCE(SUM(points), 0) FROM reputation_reaction_history
-               WHERE guild_id = %s AND author_id = %s AND points > 0 AND reversible_until > now()""",
-            (self.guild_id, member_id),
-        )
-        return (await cur.fetchone())[0]
-
-    async def exchange(self, member_id, source, points, units, rate, exchange_id):
-        column = sql.Identifier(POINT_COLUMNS[source])
-        cur = await self.db.execute(
-            sql.SQL("""WITH debited AS (
-                           UPDATE reputation_points
-                           SET {column} = {column} - %s
-                           WHERE guild_id = %s AND member_id = %s
-                             AND {column} >= %s + CASE WHEN %s = 'reputation' THEN (
-                                 SELECT COALESCE(SUM(points), 0) FROM reputation_reaction_history
-                                 WHERE guild_id = %s AND author_id = %s AND points > 0 AND reversible_until > now()
-                             ) ELSE 0 END
-                             AND EXISTS (
-                                 SELECT 1 FROM currency_settings AS settings
-                                 JOIN currency_balances AS wallet ON wallet.guild_id = settings.guild_id
-                                 WHERE settings.guild_id = %s AND enabled AND points_per_currency = %s
-                                   AND wallet.member_id = %s
-                             )
-                             AND NOT EXISTS (SELECT 1 FROM currency_transactions WHERE exchange_id = %s)
-                           RETURNING guild_id, member_id
-                       ), credited AS (
-                           UPDATE currency_balances AS wallet SET balance = wallet.balance + %s
-                           FROM debited WHERE (wallet.guild_id, wallet.member_id) = (debited.guild_id, debited.member_id)
-                           RETURNING wallet.guild_id, wallet.member_id
-                       )
-                       INSERT INTO currency_transactions (guild_id, member_id, amount, kind, points_spent, exchange_id)
-                       SELECT guild_id, member_id, %s, %s, %s, %s FROM credited""").format(column=column),
-            (points, self.guild_id, member_id, points, source, self.guild_id, member_id, self.guild_id,
-             rate, member_id, exchange_id, units, units, source, points, exchange_id),
-        )
-        return cur.rowcount == 1
 
     async def items(self, member_id=None, *, owned_only=False, admin=False, item_id=None):
         async with self.db.cursor(row_factory=dict_row) as cur:

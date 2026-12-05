@@ -172,7 +172,7 @@ RULES = {
     },
     "reaction_roles": {"enabled": boolean},
     "currency": {
-        "enabled": boolean, "name": text(50), "symbol": text(12), "points_per_currency": number(1),
+        "enabled": boolean, "name": text(50), "symbol": text(12),
         "payday_amount": number(), "payday_reset_hour": number(0, 23), "payday_time_zone": time_zone,
         "unique_badge_emoji": badge_emoji, "media_channel_id": channel,
         "payday_announcements_channel_id": channel, "shop_announcements_channel_id": channel,
@@ -285,6 +285,8 @@ async def preview_settings(db, guild, snapshots, document, selected):
             raise ValueError(f"Include a settings object for {FEATURES[feature]}.")
         changes, references = {}, {}
         for key, value in section.items():
+            if feature == "currency" and key == "points_per_currency":
+                continue  # Retired setting in older exports.
             if key not in RULES[feature]:
                 raise ValueError(f"Unknown setting {ascii(key)[:100]} in {FEATURES[feature]}.")
             try:

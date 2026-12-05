@@ -1,5 +1,3 @@
-import bisect
-
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from uuid import UUID, uuid4
@@ -13,11 +11,9 @@ from psycopg import Error
 from psycopg.errors import UniqueViolation
 
 from leonof.activity_log import log_activity
-from leonof.cogs.reputation import earned_role_ids, level_points
 from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI
-from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, POINT_COLUMNS
-from leonof.db import DbReputationPoints
+from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.messages import message_view
 from leonof.util import LeonofGuildMember, logger
 
@@ -33,19 +29,6 @@ def payday_window(reset_hour, time_zone, now):
     if now < reset:
         return (today - timedelta(days=1)).astimezone(UTC), reset
     return reset, (today + timedelta(days=1)).astimezone(UTC)
-
-
-@dataclass(frozen=True)
-class Exchange:
-    source: str
-    points: int
-    rate: int
-    units: int
-    currency: str
-    old_level: int
-    new_level: int
-    lost_roles: tuple[int, ...]
-    exchange_id: UUID = field(default_factory=uuid4, compare=False)
 
 
 @dataclass(frozen=True)
@@ -218,57 +201,6 @@ class Currency(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         result = await self.claim_payday(interaction.user)
         await interaction.edit_original_response(view=message_view(result), allowed_mentions=discord.AllowedMentions.none())
-
-    async def exchange_quote(self, member, source, points):
-        guild_id = member.guild.id
-        currency = self.settings(guild_id)
-        if not currency.get("enabled"):
-            raise ValueError("Currency is disabled in this server.")
-        reputation = self.bot.get_cog("Reputation")
-        settings = reputation.settings_for(guild_id) if reputation else {}
-        if not settings:
-            raise ValueError("Points are unavailable in this server.")
-        if source not in POINT_COLUMNS:
-            raise ValueError("Choose reputation or activity points.")
-        rate = currency["points_per_currency"]
-        units, remainder = divmod(points, rate)
-        if units <= 0 or remainder:
-            raise ValueError(f"Enter a positive multiple of {rate:,} points.")
-        row = await DbReputationPoints(self.bot.db, guild_id).read(member.id)
-        row = row or {"points_received": 0, "activity_points": 0}
-        column = POINT_COLUMNS[source]
-        available = row[column] or 0
-        if source == "reputation":
-            available -= await self.db(guild_id).pending_reputation(member.id)
-        if points > available:
-            raise ValueError(f"You have {max(0, available):,} {source} points available to exchange.")
-        new_points = {**row, column: row[column] - points}
-        thresholds = settings["levels"]
-        before = bisect.bisect(thresholds, level_points(settings, row))
-        after = bisect.bisect(thresholds, level_points(settings, new_points))
-        earned = earned_role_ids(settings, after)
-        lost = tuple(sorted(
-            role.id for role in member.roles if str(role.id) in settings["roles"] and str(role.id) not in earned
-        ))
-        return Exchange(source, points, rate, units, amount_label(units, currency), before, after, lost)
-
-    async def confirm_exchange(self, member, quote):
-        guild_id = member.guild.id
-        reputation = self.bot.get_cog("Reputation")
-        user = reputation.points_user(reputation.settings_for(guild_id), member)
-        async with user.lock:
-            current = await self.exchange_quote(member, quote.source, quote.points)
-            if current != quote:
-                raise ValueError("Your exchange has changed. Review a new preview before confirming.")
-            await user.read_points()
-            db = self.db(guild_id)
-            await self.ensure_wallet(member, db)
-            if not await db.exchange(member.id, quote.source, quote.points, quote.units, quote.rate, quote.exchange_id):
-                raise ValueError("Your exchange has changed. Review a new preview before confirming.")
-            await log_activity(self.bot, member.guild, "currency",
-                               f"{member.mention} exchanged {quote.points:,} {quote.source} points for {quote.currency}.")
-            await user.refresh_progress(announce=quote.source == "reputation")
-        return f"Exchanged {quote.points:,} {quote.source} points for **{quote.currency}**."
 
     async def purchase_quote(self, member, item_id):
         guild_id = member.guild.id

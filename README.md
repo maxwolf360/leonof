@@ -94,21 +94,21 @@ Use **Preview winner** in Showcase settings with a message link and sample vote 
 
 ### Currency and shop
 
-Each server has its own currency settings, member wallets, shop listings, and collections. The default currency is Double Dollars (`$$`). In **Currency and shop → Currency settings**, choose the currency name and symbol and the points required for one currency unit. Turn currency on in **Feature switches**.
+Each server has its own currency settings, member wallets, shop listings, and collections. The default currency is Double Dollars (`$$`). In **Currency and shop → Currency settings**, choose the currency name and symbol. Turn currency on in **Feature switches**.
 
 Use **Edit payday** in Currency settings to set the allowance, reset hour (0–23), and time zone, such as `America/New_York`. The default reset is midnight UTC. Members can claim from **My wallet** or use `/payday` once per reset window. Set the allowance to zero to disable claims.
 
 In **Currency settings**, choose a **Payday announcements** channel for successful claims and a **Shop announcements** channel for completed purchases. Clear either channel to turn off those posts. Shop announcements show the buyer’s personalized card as a thumbnail when Leonof can load the artwork and attach files in that channel.
 
-**My wallet** shows the balance, transaction history, and how many points are available to exchange. Use **Gift currency** to choose another member of the server, enter a whole amount, and confirm after reviewing your balance before and after the gift. The gift appears in both members’ transaction histories.
+**My wallet** shows the balance and transaction history. Use **Gift currency** to choose another member of the server, enter a whole amount, and confirm after reviewing your balance before and after the gift. The gift appears in both members’ transaction histories.
 
 Admins can use **Server settings → Currency and shop → Adjust currency** when currency is enabled. Choose a member to see their current wallet balance in the form and add or remove currency. Each change appears in the member’s transaction history.
-
-Activity points can be exchanged immediately. Reputation points awarded for reactions are available once the message's reaction window closes. Leonof uses the window in effect when the points were awarded. The exchange preview shows the resulting level and any level roles the member will lose before they confirm.
 
 In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the original upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit artwork** to replace an image or change its crop alignment. Use **Edit item** after saving a draft to assign an optional role.
 
 Each item has a title, image, and price, with an optional description and Discord role. Use the Shop dropdowns to filter by series name and optionally by series number. Any member who can afford a listed item can buy one copy. The purchase confirmation shows the wallet balance before and after payment. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
+
+Use **View in my collection** on a shop card you own to jump to its page in your collection.
 
 Admins can use **Server settings → Currency and shop → Manage collections** to remove a collectible and refund its original purchase price to the buyer. The refund appears in the buyer’s wallet history, including when the card has been gifted.
 

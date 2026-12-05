@@ -20,7 +20,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from leonof.activity_log import LOG_FEATURES, log_activity, log_channel
-from leonof.cogs.currency import CurrencyGift, Exchange, Gift, Purchase, amount_label, payday_window
+from leonof.cogs.currency import CurrencyGift, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS, parse_link_rules,
 )
@@ -121,7 +121,7 @@ FEATURES = {
     "welcome": ("Welcome messages", "welcome", "Greet new members and remove their welcome messages when they leave."),
     "reputation": ("Points", "points_settings", "Set up reputation and activity awards, levels, and announcements."),
     "reaction_roles": ("Reaction roles", "reaction_roles", "Publish posts and let members pick roles by reacting."),
-    "currency": ("Currency", "currency_settings", "Configure payday and point exchanges, and manage collectible items."),
+    "currency": ("Currency", "currency_settings", "Configure payday and manage member wallets and collectibles."),
 }
 TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
 MESSAGE_CHANNELS = [
@@ -405,8 +405,8 @@ class ShopFilters:
 
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
-                 exchange=None, purchase=None, gift=None, refund_id=None, before=None, schedule_id=None,
-                 shop_filters=None, channel_id=None, shop_link=None, session=None):
+                 purchase=None, gift=None, refund_id=None, before=None, schedule_id=None,
+                 shop_filters=None, channel_id=None, shop_link=None, collection_item_id=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -421,7 +421,6 @@ class PanelView(ui.LayoutView):
         self.group = group
         self.rule = rule
         self.limit = limit
-        self.exchange = exchange
         self.purchase = purchase
         self.gift = gift
         self.refund_id = refund_id
@@ -430,6 +429,7 @@ class PanelView(ui.LayoutView):
         self.channel_id = channel_id
         self.shop_filters = shop_filters or ShopFilters()
         self.shop_link = shop_link
+        self.collection_item_id = collection_item_id
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
@@ -567,14 +567,13 @@ class PanelView(ui.LayoutView):
         except Exception:
             logger.exception(f"Panel action failed in guild {self.guild.id}")
             status = "Leonof could not save that change."
-        exchange = status if isinstance(status, Exchange) else None
         purchase = status if isinstance(status, Purchase) else None
         gift = status if isinstance(status, (Gift, CurrencyGift)) else None
         await PanelView(
             self.cog, interaction, self.page, index=self.index, member_id=self.member_id,
-            group=self.group, exchange=exchange, purchase=purchase, gift=gift, before=self.before,
+            group=self.group, purchase=purchase, gift=gift, before=self.before,
             schedule_id=self.schedule_id, shop_filters=self.shop_filters, channel_id=self.channel_id, session=self._session,
-        ).render(interaction, None if exchange or purchase or gift else status)
+        ).render(interaction, None if purchase or gift else status)
 
     def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary, summary=None):
         async def open_form(interaction):
@@ -866,7 +865,6 @@ class PanelView(ui.LayoutView):
         )
         self.text("**Dashboard posts**")
         self.row(self.dashboard_post_form(), self.dashboard_post_form(admin=True))
-        self.row(self.export_button(), self.import_button())
         self.text("### Configure features")
         for extension, (label, page, description) in FEATURES.items():
             if self.extension(extension):
@@ -877,7 +875,7 @@ class PanelView(ui.LayoutView):
                      self.link("showcase", "Settings"))
         self.section("**Leonof activity log**\nRecord selected bot actions in an administrator-only channel.",
                      self.link("activity_log", "Settings"))
-        self.row(self.link("status"))
+        self.row(self.export_button(), self.import_button(), self.link("status"))
 
     async def show_activity_log(self, interaction):
         extension = self.extension("panel")
@@ -1335,7 +1333,7 @@ class PanelView(ui.LayoutView):
         self.section("**Member adjustments**\nSet a member’s reputation or activity points.", self.link("point_tools", "Adjust points"))
 
     async def show_currency_settings(self, interaction):
-        self.section("**Currency**\nSet the name, symbol, payday allowance, and exchange rate.", self.link("currency"))
+        self.section("**Currency**\nSet the name, symbol, and payday allowance.", self.link("currency"))
         self.section("**Member wallets**\nAdd or remove currency from a member’s wallet.", self.link("wallet_tools"))
         self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
         self.section("**Member collections**\nRemove a purchased collectible and refund its original price.",
@@ -1404,55 +1402,10 @@ class PanelView(ui.LayoutView):
 
         wallet = await db.wallet(self.owner)
         self.text(f"**{title(settings['name'])} balance:** {amount_label(wallet['balance'], settings)}")
-        if self.exchange:
-            quote = self.exchange
-            self.text(
-                f"Exchange **{quote.points:,} {quote.source} points** for **{quote.currency}**.\n"
-                f"**Level:** {quote.old_level} → {quote.new_level}"
-            )
-            if quote.lost_roles:
-                self.text("**Roles you’ll lose:** " + ", ".join(f"<@&{role_id}>" for role_id in quote.lost_roles))
-
-            async def confirm(event):
-                await self.change(event, lambda: currency.confirm_exchange(event.user, quote))
-
-            async def cancel(event):
-                await self.open_page(event, "wallet")
-
-            self.row(
-                self.button("Confirm exchange", confirm, style=discord.ButtonStyle.primary),
-                self.button("Cancel", cancel),
-            )
-            return
-
         if settings["enabled"]:
-            async def available_points():
-                balance = await DbReputationPoints(self.bot.db, self.guild.id).read(self.owner)
-                reputation = (balance["points_received"] or 0) if balance else 0
-                activity = balance["activity_points"] if balance else 0
-                pending = await db.pending_reputation(self.owner) if reputation else 0
-                return (
-                    f"**Reputation points available:** {max(0, reputation - pending):,}\n"
-                    f"**Activity points available:** {activity:,}"
-                )
-
             async def wallet_summary():
                 current = (await db.wallet(self.owner))["balance"]
                 return f"**Your wallet balance:** {amount_label(current, currency.settings(self.guild.id))}"
-
-            async def exchange_summary():
-                return f"{await available_points()}\n{await wallet_summary()}"
-
-            self.text(await available_points())
-            self.text(f"**Exchange rate:** {settings['points_per_currency']:,} points per {amount_label(1, settings)}")
-
-            async def quote(event, source, points):
-                return await currency.exchange_quote(event.user, source[0], integer(points, "Points", minimum=1))
-
-            exchange = self.form("Exchange points", [
-                ("Points to use", ui.Select(options=choices({"reputation": "Reputation", "activity": "Activity"}))),
-                ("Number of points", text_input()),
-            ], quote, summary=exchange_summary)
 
             async def gift_quote(event, members, amount):
                 amount = integer(amount, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
@@ -1463,7 +1416,7 @@ class PanelView(ui.LayoutView):
                 ("Amount", text_input(limit=19)),
             ], gift_quote, summary=wallet_summary)
             gift.disabled = wallet["balance"] == 0
-            controls = [exchange, gift]
+            controls = [gift]
             if settings["payday_amount"]:
                 async def payday(event):
                     await self.change(event, lambda: currency.claim_payday(event.user))
@@ -1519,22 +1472,16 @@ class PanelView(ui.LayoutView):
         badge_emoji = settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
         self.text(
             f"**Currency:** {title(settings['name'])} ({title(settings['symbol'])})\n"
-            f"**Exchange rate:** {settings['points_per_currency']:,} points per {amount_label(1, settings)}\n"
             f"**Payday allowance:** {amount_label(settings['payday_amount'], settings)}\n"
             f"**Payday reset:** {settings['payday_reset_hour']:02d}:00 {title(settings['payday_time_zone'])} daily\n"
             f"**Unique badge emoji:** {badge_emoji or 'None'}"
         )
 
-        async def edit(event, name, symbol, rate):
+        async def edit(event, name, symbol):
             name, symbol = name.strip(), symbol.strip()
             if not name or not symbol or "\n" in name or "\n" in symbol:
                 raise ValueError("Enter a currency name and symbol.")
-            changes = {
-                "name": name,
-                "symbol": symbol,
-                "points_per_currency": integer(rate, "Points per currency unit", minimum=1),
-            }
-            return await self.save("currency", changes)
+            return await self.save("currency", {"name": name, "symbol": symbol})
 
         async def edit_payday(event, amount, hour, time_zone):
             try:
@@ -1556,7 +1503,6 @@ class PanelView(ui.LayoutView):
         currency_form = self.form("Edit currency", [
             ("Currency name", text_input(settings["name"], limit=50)),
             ("Currency symbol", text_input(settings["symbol"], limit=12)),
-            ("Points per currency unit", text_input(settings["points_per_currency"])),
         ], edit)
         payday_form = self.form("Edit payday", [
             ("Payday allowance (0 disables it)", text_input(settings["payday_amount"])),
@@ -1794,6 +1740,10 @@ class PanelView(ui.LayoutView):
                 items_per_page = 2  # Leave room for two filters within the component limit.
             items = self.filter_shop_items(items)
         if self.page == "collection":
+            if self.collection_item_id is not None and not any(
+                item["item_id"] == self.collection_item_id for item in items
+            ):
+                self.text("This collectible is no longer in your collection.")
             unique_count = sum(item["unique_series"] for item in items)
             if unique_count:
                 label = "unique card" if unique_count == 1 else "unique cards"
@@ -1820,6 +1770,8 @@ class PanelView(ui.LayoutView):
             ):
                 pages.append([])
                 page_length = 0
+            if item["item_id"] == self.collection_item_id:
+                self.index = len(pages) - 1
             pages[-1].append((item, details))
             page_length += length
 
@@ -1934,6 +1886,8 @@ class PanelView(ui.LayoutView):
             self.row(purchase)
         else:
             controls = []
+            if shop:
+                controls.append(self.link("collection", "View in my collection", collection_item_id=item["item_id"]))
             if own_collection:
                 async def share(event):
                     if not await self.interaction_check(event):
