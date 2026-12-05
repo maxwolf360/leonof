@@ -104,7 +104,7 @@ Activity points can be exchanged immediately. Reputation points awarded for reac
 
 In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the original upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit artwork** to replace an image or change its crop alignment. Use **Edit item** after saving a draft to assign an optional role.
 
-Each item has a title, description, image, price, and optional Discord role. Use the Shop dropdowns to filter by series name and optionally by series number. Any member who can afford a listed item can buy one copy. The purchase confirmation shows the wallet balance before and after payment. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
+Each item has a title, image, and price, with an optional description and Discord role. Use the Shop dropdowns to filter by series name and optionally by series number. Any member who can afford a listed item can buy one copy. The purchase confirmation shows the wallet balance before and after payment. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
 
 Admins can use **Server settings → Currency and shop → Manage collections** to remove a collectible and refund its original purchase price to the buyer. The refund appears in the buyer’s wallet history, including when the card has been gifted.
 
@@ -114,7 +114,9 @@ In **Manage shop**, use **Edit series** to give a collectible a collection name,
 
 Use **Filter by collection** in **Manage shop**, then optionally choose a series from that collection. The filters include drafts and unlisted cards.
 
-Use **Share series preview** in **Manage shop** to show cards in card-number order. **Grid** shows up to 20 cards in full. **Fanned deck** spreads up to 10 cards in one row and represents the rest with a small stack. The Discord message shows the total items in the series and collection, including drafts and unlisted cards. Pick a collection and series, choose a text or announcement channel, and optionally add a message. The **Role to ping** picker appends the selected role to the message. You can also place `<@&ROLE_ID>` in the message text.
+Use **Share series preview** in **Manage shop** to show cards in card-number order. **Fanned deck** is the default. It spreads up to 10 cards in one row and represents the rest with a small stack. **Grid** shows up to 20 cards in rows of five. The Discord message shows the collection, series, item counts, and whether the series is unique. Counts include drafts and unlisted cards. Pick a collection and series, choose a text or announcement channel, and optionally add a message. The **Role to ping** picker appends the selected role to the message. You can also place `<@&ROLE_ID>` in the message text.
+
+The **View series in shop** button on a shared preview opens the member’s private Shop filtered to the series and its listed cards.
 
 Under **Edit series**, choose **5:7 portrait crop** to give the whole series a consistent artwork size. Original proportions are the default. Each card can use left, center, or right alignment horizontally and top, center, or bottom vertically. Set both when adding the card or change them later in **Edit artwork**. Leonof applies the crop from the stored original, and cropped animated artwork renders as a still image.
 
@@ -128,7 +130,7 @@ number,title,description,price,image,horizontal_alignment,vertical_alignment
 2,Second Card,Another description,10,artwork/02.png,center,bottom
 ```
 
-CSV headers are case-insensitive and accept spaces in place of underscores. The two alignment columns are optional. Blank or omitted values use `center`.
+CSV headers are case-insensitive and accept spaces in place of underscores. The `description` and alignment columns may be blank or omitted. Alignment defaults to `center`.
 
 The importer validates the CSV and images, then posts each original image to the media storage channel and saves its card as a draft. Use JPEG, PNG, WebP, or GIF. Each import supports up to 50 cards and 32 MiB of artwork, subject to Discord’s upload limits. If an import stops partway through, remove the rows Leonof reports as imported and retry the rest. Review the completed series before publishing it.
 

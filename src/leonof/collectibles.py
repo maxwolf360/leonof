@@ -182,7 +182,7 @@ def series_preview_thumbnail(artwork):
 
 
 def series_grid(cards):
-    columns = min(4, len(cards))
+    columns = min(5, len(cards))
     rows = (len(cards) + columns - 1) // columns
     width, height = SERIES_PREVIEW_CELL
     grid = Image.new("RGBA", (columns * width, rows * height))

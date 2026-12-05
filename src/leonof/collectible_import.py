@@ -11,8 +11,8 @@ from leonof.collectibles import HORIZONTAL_ALIGNMENT, MAX_ARTWORK_PIXELS, VERTIC
 
 MAX_IMPORT_BYTES = 32 * 1024 * 1024
 MAX_IMPORT_CARDS = 50
-CSV_FIELDS = {"number", "title", "description", "price", "image"}
-OPTIONAL_FIELDS = {"horizontal_alignment", "vertical_alignment"}
+CSV_FIELDS = {"number", "title", "price", "image"}
+OPTIONAL_FIELDS = {"description", "horizontal_alignment", "vertical_alignment"}
 IMAGE_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
 
 
@@ -88,9 +88,12 @@ def read_cards(archive, image_limit):
             raise ValueError(f"{label} needs a positive card number and price within the shop limits.")
         if number in numbers:
             raise ValueError(f"{label} repeats card number {number}.")
-        title, description = row["title"].strip(), row["description"].strip()
-        if not 0 < len(title) <= 100 or not 0 < len(description) <= 1000:
-            raise ValueError(f"{label} needs a title of 1–100 characters and a description of 1–1,000 characters.")
+        title = row["title"].strip()
+        description = row.get("description", "").strip()
+        if not 0 < len(title) <= 100:
+            raise ValueError(f"{label} needs a title of 1–100 characters.")
+        if len(description) > 1000:
+            raise ValueError(f"{label} needs a description of at most 1,000 characters.")
 
         horizontal = row.get("horizontal_alignment", "").strip().lower() or "center"
         vertical = row.get("vertical_alignment", "").strip().lower() or "center"

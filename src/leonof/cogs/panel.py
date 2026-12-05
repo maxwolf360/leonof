@@ -8,6 +8,7 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
+from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -263,6 +264,27 @@ class DashboardPost(ui.LayoutView):
         ))
 
 
+class SeriesShopButton(ui.DynamicItem[ui.Button], template=r"leonof:shop-series:(?P<key>[0-9a-f]{64})"):
+    def __init__(self, key):
+        self.key = key
+        super().__init__(ui.Button(label="View series in shop", custom_id=f"leonof:shop-series:{key}"))
+
+    @staticmethod
+    def series_key(guild_id, collection, series):
+        return sha256(f"{guild_id}/{collection}/{series}".encode()).hexdigest()
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(match["key"])
+
+    async def callback(self, interaction):
+        panel = interaction.client.get_cog("Panel")
+        if panel is None:
+            await ephemeral(interaction, "The shop is unavailable right now.")
+            return
+        await panel.open_panel(interaction, "shop", series_link=self.key)
+
+
 class Panel(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -275,12 +297,14 @@ class Panel(commands.Cog):
         self.settings_post = DashboardPost(self, "## Server settings", admin=True)
         self.bot.add_view(self.dashboard_post)
         self.bot.add_view(self.settings_post)
+        self.bot.add_dynamic_items(SeriesShopButton)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
 
     async def cog_unload(self):
         self.dashboard_post.stop()
         self.settings_post.stop()
+        self.bot.remove_dynamic_items(SeriesShopButton)
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
 
@@ -312,12 +336,12 @@ class Panel(commands.Cog):
     async def open_dashboard(self, interaction: discord.Interaction):
         await self.open_panel(interaction, "home")
 
-    async def open_panel(self, interaction: discord.Interaction, page):
+    async def open_panel(self, interaction: discord.Interaction, page, **state):
         if interaction.guild is None or interaction.guild_id not in self.bot.guild_settings:
             await ephemeral(interaction, "Leonof is still loading settings for this server. Try again shortly.")
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await PanelView(self, interaction, page).render(interaction)
+        await PanelView(self, interaction, page, **state).render(interaction)
 
     async def claim_payday(self, interaction: discord.Interaction):
         currency = self.bot.get_cog("Currency")
@@ -365,7 +389,7 @@ class ShopFilters:
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
                  exchange=None, purchase=None, gift=None, refund_id=None, before=None, schedule_id=None,
-                 shop_filters=None, channel_id=None, session=None):
+                 shop_filters=None, channel_id=None, series_link=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -388,6 +412,7 @@ class PanelView(ui.LayoutView):
         self.schedule_id = schedule_id
         self.channel_id = channel_id
         self.shop_filters = shop_filters or ShopFilters()
+        self.series_link = series_link
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
@@ -1648,6 +1673,9 @@ class PanelView(ui.LayoutView):
 
     async def show_items(self, interaction):
         currency = self.bot.get_cog("Currency")
+        if currency is None:
+            self.text("The shop is unavailable right now.")
+            return
         settings = currency.settings(self.guild.id)
         db = currency.db(self.guild.id)
         shop = self.page == "shop"
@@ -1661,6 +1689,17 @@ class PanelView(ui.LayoutView):
         items_per_page = COLLECTIBLES_PER_PAGE
         if shop:
             items = [item for item in items if item["listed"]]
+            if self.series_link:
+                selected = next((item for item in items if item["collection_key"] and SeriesShopButton.series_key(
+                    self.guild.id, item["collection_key"], item["series_number"],
+                ) == self.series_link), None)
+                if selected is None:
+                    self.text("This series has no cards available in the shop.")
+                    self.row(self.link("shop", "Browse shop"))
+                    return
+                self.shop_filters = ShopFilters(
+                    series=selected["collection_key"], number=str(selected["series_number"]),
+                )
             wallet_balance = (await db.wallet(self.owner))["balance"]
             self.text(f"**Wallet:** {amount_label(wallet_balance, settings)}")
             items = self.filter_shop_items(items)
@@ -1731,7 +1770,8 @@ class PanelView(ui.LayoutView):
         if item.get("unique_series"):
             badge_emoji = self.unique_badge_emoji()
             details.append(f"**{badge_emoji} Unique**" if badge_emoji else "**Unique**")
-        details.append(item["description"])
+        if description := item["description"].strip():
+            details.append(description)
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
             details.append(f"**Included role:** <@&{role_id}>")
@@ -1917,8 +1957,8 @@ class PanelView(ui.LayoutView):
                     ("Share to channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
                     ("Collection and series", ui.Select(options=choices(options, selected))),
                     ("Layout (includes drafts and unlisted cards)", ui.Select(options=choices({
-                        "grid": "Grid", "fan": "Fanned deck",
-                    }, "grid"))),
+                        "fan": "Fanned deck", "grid": "Grid",
+                    }, "fan"))),
                     ("Message (optional)", text_input(limit=3600, paragraph=True, required=False)),
                     ("Role to ping (optional)", ui.RoleSelect(min_values=0)),
                 ], submit, self.interaction_check,
@@ -1968,7 +2008,7 @@ class PanelView(ui.LayoutView):
         return button
 
     async def share_series_preview(
-        self, event, db, channel_id, collection, series, body, *, layout="grid", role_id=None,
+        self, event, db, channel_id, collection, series, body, *, layout="fan", role_id=None,
     ):
         if not await self.allowed(event, admin=True):
             return
@@ -1990,13 +2030,19 @@ class PanelView(ui.LayoutView):
             items.sort(key=lambda item: item["collectible_number"])
             name = title(items[0]["collection_name"])
             limit = SERIES_FAN_LIMIT if layout == "fan" else SERIES_PREVIEW_LIMIT
+            collection_count, series_count = [
+                f"{count:,} item{'s' if count != 1 else ''}" for count in (len(collection_items), len(items))
+            ]
+            badge = self.unique_badge_emoji()
+            unique = f"{badge} Yes".lstrip() if items[0]["unique_series"] else "No"
             text = (f"## {name}: Series {series}\n"
-                    f"**Items in this series:** {len(items):,}\n"
-                    f"**Items in this collection:** {len(collection_items):,}")
+                    f"**Collection:** {name} ({collection_count})\n"
+                    f"**Series:** {series} ({series_count})\n"
+                    f"**Unique:** {unique}")
             if body:
                 text += f"\n{body}"
             image = await load_series_preview(
-                self.bot, self.guild, items[:limit], unique_emoji=self.unique_badge_emoji(),
+                self.bot, self.guild, items[:limit], unique_emoji=badge,
                 budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET), layout=layout,
                 series_total=len(items),
             )
@@ -2005,8 +2051,10 @@ class PanelView(ui.LayoutView):
                     roles=[discord.Object(id=role_id) for role_id in role_ids],
                     users=False, everyone=False, replied_user=False,
                 )
-                post = await channel.send(view=message_view(text, image=image), file=image,
-                                          allowed_mentions=mentions, nonce=event.id)
+                view = message_view(text, image=image)
+                key = SeriesShopButton.series_key(self.guild.id, collection, series)
+                view.children[0].add_item(ui.ActionRow(SeriesShopButton(key)))
+                post = await channel.send(view=view, file=image, allowed_mentions=mentions, nonce=event.id)
             finally:
                 image.close()
             await log_activity(self.bot, self.guild, "collectibles",
@@ -2116,9 +2164,9 @@ class PanelView(ui.LayoutView):
         can_upload = bool(self.extension("currency").settings["media_channel_id"])
 
         async def save(event, heading, description, price, roles=(), *, images=(), alignment=("center", "center")):
-            heading, description = heading.strip(), description.strip()
-            if not heading or not description:
-                raise ValueError("Enter an item title and description.")
+            heading, description = heading.strip(), (description or "").strip()
+            if not heading:
+                raise ValueError("Enter an item title.")
             if not item and not images:
                 raise ValueError("Upload an image for this item.")
             price = integer(price, "Price", minimum=1)
@@ -2138,7 +2186,9 @@ class PanelView(ui.LayoutView):
 
         fields = [
             ("Title", text_input(values.get("title"))),
-            ("Description", text_input(values.get("description"), limit=1000, paragraph=True)),
+            ("Description (optional)", text_input(
+                values.get("description"), limit=1000, paragraph=True, required=False,
+            )),
             ("Price in currency units", text_input(values.get("price"))),
         ]
         if item:
