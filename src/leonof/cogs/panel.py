@@ -36,7 +36,7 @@ from leonof.collectibles import (
     collectible_id,
     supports_badge_emoji,
 )
-from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
+from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import media_urls, message_from_link, message_view
@@ -1429,6 +1429,9 @@ class PanelView(ui.LayoutView):
                     f"**Payday:** {amount_label(settings['payday_amount'], settings)} daily\n"
                     f"**Next reset:** {discord.utils.format_dt(reset, 'f')}"
                 )
+                if threshold := settings["payday_activity_threshold"]:
+                    self.text(f"**Activity bonus:** Up to {amount_label(PAYDAY_ACTIVITY_BONUS, settings)} "
+                              f"for {threshold:,} activity points earned in the previous payday window.")
             self.row(*controls)
         else:
             self.disabled(interaction, "Currency is disabled in this server.")
@@ -1470,9 +1473,14 @@ class PanelView(ui.LayoutView):
     async def show_currency(self, interaction):
         settings = self.bot.get_cog("Currency").settings(self.guild.id)
         badge_emoji = settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
+        threshold = settings["payday_activity_threshold"]
+        bonus = "Off"
+        if threshold:
+            bonus = f"{amount_label(PAYDAY_ACTIVITY_BONUS, settings)} at {threshold:,} activity points"
         self.text(
             f"**Currency:** {title(settings['name'])} ({title(settings['symbol'])})\n"
             f"**Payday allowance:** {amount_label(settings['payday_amount'], settings)}\n"
+            f"**Payday activity bonus:** {bonus}\n"
             f"**Payday reset:** {settings['payday_reset_hour']:02d}:00 {title(settings['payday_time_zone'])} daily\n"
             f"**Unique badge emoji:** {badge_emoji or 'None'}"
         )
@@ -1483,7 +1491,7 @@ class PanelView(ui.LayoutView):
                 raise ValueError("Enter a currency name and symbol.")
             return await self.save("currency", {"name": name, "symbol": symbol})
 
-        async def edit_payday(event, amount, hour, time_zone):
+        async def edit_payday(event, amount, hour, time_zone, activity_threshold):
             try:
                 zone = ZoneInfo(time_zone.strip())
             except (ValueError, ZoneInfoNotFoundError):
@@ -1492,6 +1500,7 @@ class PanelView(ui.LayoutView):
                 "payday_amount": integer(amount, "Payday allowance"),
                 "payday_reset_hour": integer(hour, "Reset hour", maximum=23),
                 "payday_time_zone": zone.key,
+                "payday_activity_threshold": integer(activity_threshold, "Activity points for full bonus"),
             })
 
         async def edit_badge(event, value):
@@ -1510,6 +1519,7 @@ class PanelView(ui.LayoutView):
             ("Time zone", ui.TextInput(
                 default=settings["payday_time_zone"], placeholder="America/New_York or UTC", max_length=100,
             )),
+            ("Activity points for full bonus (0 = off)", text_input(threshold, limit=10)),
         ], edit_payday)
         badge_form = self.form("Edit Unique badge", [
             ("Unicode emoji (blank to hide)", text_input(badge_emoji or None, limit=32, required=False)),
@@ -1968,7 +1978,7 @@ class PanelView(ui.LayoutView):
             text = f"{event.user.mention} shared an item from their collection."
             if body := body.strip():
                 text += f"\n\n{body}"
-            view = message_view(f"{text}\n{details}", image=image)
+            view = message_view(f"{text}\n{details}", thumbnail=event.user.display_avatar.url, image=image)
             actions = ui.ActionRow()
             if collection := item["collection_key"]:
                 actions.add_item(ShopBrowseButton("collection", ShopBrowseButton.link_key(self.guild.id, collection)))

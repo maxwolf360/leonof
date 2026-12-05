@@ -83,6 +83,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
     async def test_only_the_owner_can_share_a_personalized_card_from_the_collection(self):
         owner = SimpleNamespace(id=123456789012345678, display_name="Card Collector", name="collector.11")
         owner.mention = f"<@{owner.id}>"
+        owner.display_avatar = SimpleNamespace(url=f"https://cdn.discordapp.com/avatars/{owner.id}/avatar.png")
         guild = SimpleNamespace(id=30, filesize_limit=10 * 1024 * 1024, me=object())
         channel = Mock(spec=discord.TextChannel, id=20, type=discord.ChannelType.text)
         channel.send = AsyncMock()
@@ -148,9 +149,11 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         channel.send.assert_not_awaited()
         with handle_message_parameters(**destination.send.await_args.kwargs) as request:
             payload = json.loads(request.multipart[0]["value"])
-            text, gallery, footer = payload["components"][0]["components"]
+            section, gallery, footer = payload["components"][0]["components"]
+            self.assertEqual(section["accessory"]["type"], discord.ComponentType.thumbnail.value)
+            self.assertEqual(section["accessory"]["media"]["url"], owner.display_avatar.url)
             self.assertEqual(
-                text["content"],
+                section["components"][0]["content"],
                 f"{owner.mention} shared an item from their collection.\n\n"
                 f"My favorite card! @everyone\n{card_details}",
             )

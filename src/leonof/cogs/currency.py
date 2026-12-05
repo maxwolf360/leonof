@@ -177,12 +177,17 @@ class Currency(commands.Cog):
         await self.ensure_wallet(member, db)
         hour, zone = settings["payday_reset_hour"], settings["payday_time_zone"]
         starts_at, ends_at = payday_window(hour, zone, discord.utils.utcnow())
-        amount = await db.payday(member.id, hour, zone, starts_at, ends_at)
-        if amount is not None:
+        previous_start, _ = payday_window(hour, zone, starts_at - timedelta(microseconds=1))
+        payment = await db.payday(member.id, hour, zone, previous_start, starts_at, ends_at)
+        if payment is not None:
+            amount, bonus = payment
             await log_activity(self.bot, member.guild, "currency",
                                f"{member.mention} claimed payday of {amount_label(amount, settings)}.")
             await self.announce_activity(member, amount)
-            return f"💰 Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
+            result = f"💰 Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
+            if bonus:
+                result += f"\n**Activity bonus:** {amount_label(bonus, settings)}"
+            return result
         wallet = await db.wallet(member.id)
         settings = self.settings(member.guild.id)
         if not settings.get("enabled") or not settings["payday_amount"]:

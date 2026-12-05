@@ -2,6 +2,7 @@ from psycopg.rows import dict_row
 
 
 MAX_CURRENCY_BALANCE = 2**63 - 1
+PAYDAY_ACTIVITY_BONUS = 5
 
 
 class DbCurrency:
@@ -87,25 +88,38 @@ class DbCurrency:
         )
         return cur.rowcount == 2
 
-    async def payday(self, member_id, reset_hour, time_zone, starts_at, ends_at):
+    async def payday(self, member_id, reset_hour, time_zone, previous_start, starts_at, ends_at):
         cur = await self.db.execute(
-            """WITH paid AS (
-                   UPDATE currency_balances AS wallet
-                   SET balance = wallet.balance + settings.payday_amount, last_payday = now()
+            """WITH allowance AS (
+                   SELECT guild_id, payday_amount,
+                          CASE WHEN payday_activity_threshold > 0 THEN
+                              %(bonus_limit)s * LEAST(payday_activity_threshold, (
+                                  SELECT COALESCE(SUM(points), 0) FROM activity_history
+                                  WHERE guild_id = settings.guild_id AND member_id = %(member_id)s
+                                    AND date >= %(previous_start)s AND date < %(starts_at)s
+                              )) / payday_activity_threshold
+                          ELSE 0 END AS bonus
                    FROM currency_settings AS settings
-                   WHERE wallet.guild_id = %s AND wallet.member_id = %s AND settings.guild_id = wallet.guild_id
-                     AND settings.enabled AND settings.payday_amount > 0
-                     AND settings.payday_reset_hour = %s AND settings.payday_time_zone = %s
-                     AND now() >= %s AND now() < %s
-                     AND (wallet.last_payday IS NULL OR wallet.last_payday < %s)
-                   RETURNING wallet.guild_id, wallet.member_id, settings.payday_amount
-               )
-               INSERT INTO currency_transactions (guild_id, member_id, amount, kind)
-               SELECT guild_id, member_id, payday_amount, 'payday' FROM paid RETURNING amount""",
-            (self.guild_id, member_id, reset_hour, time_zone, starts_at, ends_at, starts_at),
+                   WHERE guild_id = %(guild_id)s AND enabled AND payday_amount > 0
+                     AND payday_reset_hour = %(reset_hour)s AND payday_time_zone = %(time_zone)s
+               ), paid AS (
+                   UPDATE currency_balances AS wallet
+                   SET balance = wallet.balance + allowance.payday_amount + allowance.bonus, last_payday = now()
+                   FROM allowance
+                   WHERE wallet.guild_id = allowance.guild_id AND wallet.member_id = %(member_id)s
+                     AND now() >= %(starts_at)s AND now() < %(ends_at)s
+                     AND (wallet.last_payday IS NULL OR wallet.last_payday < %(starts_at)s)
+                   RETURNING wallet.guild_id, wallet.member_id, allowance.payday_amount + allowance.bonus AS amount,
+                             allowance.bonus
+               ), logged AS (
+                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind)
+                   SELECT guild_id, member_id, amount, 'payday' FROM paid
+               ) SELECT amount, bonus FROM paid""",
+            {"guild_id": self.guild_id, "member_id": member_id, "reset_hour": reset_hour, "time_zone": time_zone,
+             "previous_start": previous_start, "starts_at": starts_at, "ends_at": ends_at,
+             "bonus_limit": PAYDAY_ACTIVITY_BONUS},
         )
-        row = await cur.fetchone()
-        return row[0] if row else None
+        return await cur.fetchone()
 
     async def items(self, member_id=None, *, owned_only=False, admin=False, item_id=None):
         async with self.db.cursor(row_factory=dict_row) as cur:

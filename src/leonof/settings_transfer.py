@@ -174,6 +174,7 @@ RULES = {
     "currency": {
         "enabled": boolean, "name": text(50), "symbol": text(12),
         "payday_amount": number(), "payday_reset_hour": number(0, 23), "payday_time_zone": time_zone,
+        "payday_activity_threshold": number(),
         "unique_badge_emoji": badge_emoji, "media_channel_id": channel,
         "payday_announcements_channel_id": channel, "shop_announcements_channel_id": channel,
     },
