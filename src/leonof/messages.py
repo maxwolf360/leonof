@@ -6,6 +6,9 @@ from discord import ui
 
 
 LINK = re.compile(r'(?<![\w.@])(?:https?://|www\.|discord\.gg/|discord(?:app)?\.com/invite/)[^\s<>"`|]+', re.I)
+DISCORD_ATTACHMENT_URL = re.compile(
+    r"https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)(/attachments/\d+/\d+/[^?#]+)", re.I,
+)
 
 
 def hyperlinks(content):
@@ -18,22 +21,29 @@ def hyperlinks(content):
         yield url if url.lower().startswith(("http://", "https://")) else f"https://{url}"
 
 
+def media_link_key(url):
+    # Discord's refreshed URLs and media proxy can point to the same attachment.
+    if url and (match := DISCORD_ATTACHMENT_URL.match(url)):
+        return match[1]
+    return url
+
+
 def embed_media_urls(message):
     if not message.embeds:
         return
-    links = set(hyperlinks(message.content))
+    links = {media_link_key(url) for url in hyperlinks(message.content)}
     for embed in message.embeds:
         if embed.type == "gifv":
             if url := embed.video.proxy_url or embed.video.url:
                 yield url
         elif embed.type == "image":
             for image in (embed.image, embed.thumbnail):
-                if image.url in links:
+                if media_link_key(image.url) in links:
                     yield image.proxy_url or image.url
                     break
         elif embed.type == "video":
             video = embed.video
-            if not video.url or video.url not in links:
+            if not video.url or media_link_key(video.url) not in links:
                 continue
             content_type = (video.content_type or "").split(";", 1)[0].strip().lower()
             if content_type.startswith("video/") or (
