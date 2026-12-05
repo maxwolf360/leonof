@@ -1947,7 +1947,7 @@ class PanelView(ui.LayoutView):
             text = f"{event.user.mention} shared an item from their collection."
             if body := body.strip():
                 text += f"\n\n{body}"
-            view = message_view(f"{text}\n\n{details}", image=image)
+            view = message_view(f"{text}\n{details}", image=image)
             button = ShopBrowseButton()
             if collection := item["collection_key"]:
                 button = ShopBrowseButton("collection", ShopBrowseButton.link_key(self.guild.id, collection))

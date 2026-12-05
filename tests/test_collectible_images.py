@@ -152,7 +152,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 text["content"],
                 f"{owner.mention} shared an item from their collection.\n\n"
-                f"My favorite card! @everyone\n\n{card_details}",
+                f"My favorite card! @everyone\n{card_details}",
             )
             self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://collectible-1.{extension}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
