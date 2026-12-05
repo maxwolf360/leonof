@@ -104,7 +104,8 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         item = {
             "item_id": 1, "title": "Trading card", "description": "Description", "price": 10, "listed": True,
             "draft": False,
-            "collection_name": "Best Players", "series_number": 1, "collectible_number": 2,
+            "collection_name": "Best Players", "collection_key": "bestplayers",
+            "series_number": 1, "collectible_number": 2,
             "owned": True, "purchased_role_id": 42, "role_pending": False, "unique_series": True,
         }
         db = SimpleNamespace(items=AsyncMock(return_value=[item]))
@@ -135,27 +136,36 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         await share_buttons[0].callback(event)
         event.response.defer.assert_not_awaited()
         modal = event.response.send_modal.await_args.args[0]
-        picker = modal.to_dict()["components"][0]["component"]
+        picker, message = [label["component"] for label in modal.to_dict()["components"]]
         self.assertEqual(picker["type"], discord.ComponentType.channel_select.value)
         self.assertEqual(str(picker["default_values"][0]["id"]), str(channel.id))
-        await modal.submit(event, [destination])
+        self.assertEqual(message["type"], discord.ComponentType.text_input.value)
+        self.assertFalse(message["required"])
+        await modal.submit(event, [destination], "  My favorite card! @everyone  ")
         event.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         db.items.assert_awaited_once_with(owner.id, owned_only=True, item_id=item["item_id"])
         self.assertEqual(view.load_collectible_image.await_args.args[1], badge)
         channel.send.assert_not_awaited()
         with handle_message_parameters(**destination.send.await_args.kwargs) as request:
             payload = json.loads(request.multipart[0]["value"])
-            text, gallery = payload["components"][0]["components"]
-            self.assertEqual(text["content"], f"{owner.mention} shared an item from their collection.\n\n{card_details}")
+            text, gallery, footer = payload["components"][0]["components"]
+            self.assertEqual(
+                text["content"],
+                f"{owner.mention} shared an item from their collection.\n\n"
+                f"My favorite card! @everyone\n\n{card_details}",
+            )
             self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://collectible-1.{extension}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
+            button = footer["components"][0]
+            self.assertEqual(button["label"], "View collection in shop")
+            self.assertTrue(button["custom_id"].startswith("leonof:shop-collection:"))
 
         db.items.return_value = []
-        await modal.submit(event, [destination])
+        await modal.submit(event, [destination], "")
         destination.send.assert_awaited_once()
         db.items.return_value = [item]
         destination.permissions_for.side_effect = lambda member: (
             writable if member is guild.me else discord.Permissions(view_channel=True)
         )
-        await modal.submit(event, [destination])
+        await modal.submit(event, [destination], "")
         destination.send.assert_awaited_once()

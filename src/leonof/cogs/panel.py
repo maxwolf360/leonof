@@ -264,25 +264,33 @@ class DashboardPost(ui.LayoutView):
         ))
 
 
-class SeriesShopButton(ui.DynamicItem[ui.Button], template=r"leonof:shop-series:(?P<key>[0-9a-f]{64})"):
-    def __init__(self, key):
+class ShopBrowseButton(
+    ui.DynamicItem[ui.Button], template=r"leonof:shop-(?:(?P<scope>series|collection):(?P<key>[0-9a-f]{64})|all)",
+):
+    def __init__(self, scope="all", key=None):
+        self.scope = scope
         self.key = key
-        super().__init__(ui.Button(label="View series in shop", custom_id=f"leonof:shop-series:{key}"))
+        label = "Browse shop" if scope == "all" else f"View {scope} in shop"
+        custom_id = f"leonof:shop-{scope}:{key}" if key else "leonof:shop-all"
+        super().__init__(ui.Button(label=label, custom_id=custom_id))
 
     @staticmethod
-    def series_key(guild_id, collection, series):
-        return sha256(f"{guild_id}/{collection}/{series}".encode()).hexdigest()
+    def link_key(guild_id, collection, series=None):
+        path = f"{guild_id}/{collection}"
+        if series is not None:
+            path += f"/{series}"
+        return sha256(path.encode()).hexdigest()
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match, /):
-        return cls(match["key"])
+        return cls(match["scope"] or "all", match["key"])
 
     async def callback(self, interaction):
         panel = interaction.client.get_cog("Panel")
         if panel is None:
             await ephemeral(interaction, "The shop is unavailable right now.")
             return
-        await panel.open_panel(interaction, "shop", series_link=self.key)
+        await panel.open_panel(interaction, "shop", shop_link=(self.scope, self.key) if self.key else None)
 
 
 class Panel(commands.Cog):
@@ -297,14 +305,14 @@ class Panel(commands.Cog):
         self.settings_post = DashboardPost(self, "## Server settings", admin=True)
         self.bot.add_view(self.dashboard_post)
         self.bot.add_view(self.settings_post)
-        self.bot.add_dynamic_items(SeriesShopButton)
+        self.bot.add_dynamic_items(ShopBrowseButton)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
 
     async def cog_unload(self):
         self.dashboard_post.stop()
         self.settings_post.stop()
-        self.bot.remove_dynamic_items(SeriesShopButton)
+        self.bot.remove_dynamic_items(ShopBrowseButton)
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
 
@@ -389,7 +397,7 @@ class ShopFilters:
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
                  exchange=None, purchase=None, gift=None, refund_id=None, before=None, schedule_id=None,
-                 shop_filters=None, channel_id=None, series_link=None, session=None):
+                 shop_filters=None, channel_id=None, shop_link=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -412,7 +420,7 @@ class PanelView(ui.LayoutView):
         self.schedule_id = schedule_id
         self.channel_id = channel_id
         self.shop_filters = shop_filters or ShopFilters()
-        self.series_link = series_link
+        self.shop_link = shop_link
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
@@ -1689,16 +1697,18 @@ class PanelView(ui.LayoutView):
         items_per_page = COLLECTIBLES_PER_PAGE
         if shop:
             items = [item for item in items if item["listed"]]
-            if self.series_link:
-                selected = next((item for item in items if item["collection_key"] and SeriesShopButton.series_key(
-                    self.guild.id, item["collection_key"], item["series_number"],
-                ) == self.series_link), None)
+            if self.shop_link:
+                scope, key = self.shop_link
+                by_series = scope == "series"
+                selected = next((item for item in items if item["collection_key"] and ShopBrowseButton.link_key(
+                    self.guild.id, item["collection_key"], item["series_number"] if by_series else None,
+                ) == key), None)
                 if selected is None:
-                    self.text("This series has no cards available in the shop.")
+                    self.text(f"This {scope} has no cards available in the shop.")
                     self.row(self.link("shop", "Browse shop"))
                     return
                 self.shop_filters = ShopFilters(
-                    series=selected["collection_key"], number=str(selected["series_number"]),
+                    series=selected["collection_key"], number=str(selected["series_number"]) if by_series else None,
                 )
             wallet_balance = (await db.wallet(self.owner))["balance"]
             self.text(f"**Wallet:** {amount_label(wallet_balance, settings)}")
@@ -1726,9 +1736,9 @@ class PanelView(ui.LayoutView):
                 collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
                 total = await db.published_series_size(collection_key, series_number)
                 owned = sum(not item["draft"] for item in items)
-                series_link = SeriesShopButton.series_key(self.guild.id, collection_key, series_number)
+                key = ShopBrowseButton.link_key(self.guild.id, collection_key, series_number)
                 self.section(f"**{owned:,} of {total:,} collected**",
-                             self.link("shop", "View series in shop", series_link=series_link))
+                             self.link("shop", "View series in shop", shop_link=("series", key)))
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
             return
@@ -1862,14 +1872,17 @@ class PanelView(ui.LayoutView):
                     if not await self.interaction_check(event):
                         return
 
-                    async def submit(submission, channels):
-                        await self.share_collectible(submission, db, item["item_id"], channels[0].id)
+                    async def submit(submission, channels, body):
+                        await self.share_collectible(submission, db, item["item_id"], channels[0].id, body)
 
                     current = event.channel
                     defaults = [discord.Object(id=current.id)] if current and current.type in MESSAGE_CHANNELS else []
                     picker = ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)
                     await event.response.send_modal(PanelForm(
-                        "Share collectible", [("Share to channel", picker)], submit, self.interaction_check,
+                        "Share collectible", [
+                            ("Share to channel", picker),
+                            ("Message (optional)", text_input(limit=2000, paragraph=True, required=False)),
+                        ], submit, self.interaction_check,
                     ))
 
                 controls.append(self.button("Share to channel", share))
@@ -1915,7 +1928,7 @@ class PanelView(ui.LayoutView):
             raise ValueError("Leonof needs permission to send messages and attach files in the selected channel.")
         return channel
 
-    async def share_collectible(self, event, db, item_id, channel_id):
+    async def share_collectible(self, event, db, item_id, channel_id, body):
         if self.page != "collection" or not await self.interaction_check(event):
             return
         await event.response.defer(ephemeral=True, thinking=True)
@@ -1931,9 +1944,15 @@ class PanelView(ui.LayoutView):
             if not isinstance(image, discord.File):
                 raise ValueError("Leonof could not prepare a personalized image for this collectible.")
             details = self.collectible_details(item, {})
-            text = f"{event.user.mention} shared an item from their collection.\n\n{details}"
-            post = await channel.send(view=message_view(text, image=image), file=image,
-                                      allowed_mentions=NO_MENTIONS, nonce=event.id)
+            text = f"{event.user.mention} shared an item from their collection."
+            if body := body.strip():
+                text += f"\n\n{body}"
+            view = message_view(f"{text}\n\n{details}", image=image)
+            button = ShopBrowseButton()
+            if collection := item["collection_key"]:
+                button = ShopBrowseButton("collection", ShopBrowseButton.link_key(self.guild.id, collection))
+            view.children[0].add_item(ui.ActionRow(button))
+            post = await channel.send(view=view, file=image, allowed_mentions=NO_MENTIONS, nonce=event.id)
             await log_activity(self.bot, self.guild, "collectibles",
                                f"{event.user.mention} shared {title(item['title'])} in <#{channel.id}> · [Message]({post.jump_url})")
             status = f"Shared **{title(item['title'])}**.\n{post.jump_url}"
@@ -2065,8 +2084,8 @@ class PanelView(ui.LayoutView):
                     users=False, everyone=False, replied_user=False,
                 )
                 view = message_view(text, image=image)
-                key = SeriesShopButton.series_key(self.guild.id, collection, series)
-                view.children[0].add_item(ui.ActionRow(SeriesShopButton(key)))
+                key = ShopBrowseButton.link_key(self.guild.id, collection, series)
+                view.children[0].add_item(ui.ActionRow(ShopBrowseButton("series", key)))
                 post = await channel.send(view=view, file=image, allowed_mentions=mentions, nonce=event.id)
             finally:
                 image.close()

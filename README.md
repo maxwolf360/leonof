@@ -108,7 +108,7 @@ Each item has a title, image, and price, with an optional description and Discor
 
 Admins can use **Server settings → Currency and shop → Manage collections** to remove a collectible and refund its original purchase price to the buyer. The refund appears in the buyer’s wallet history, including when the card has been gifted.
 
-Cards in **My collection** show your display name, account username, and Discord user ID on the artwork. Use **Share to channel** to pick where to post the card with a clickable owner mention.
+Cards in **My collection** show your display name, account username, and Discord user ID on the artwork. Use **Share to channel** to pick where to post the card and add an optional message. The post includes a clickable owner mention and a button to browse the card’s collection in the shop.
 
 Filter **My collection** by collection and series. Selecting a non-unique series shows how many of its published cards you own and provides a button to view that series in the shop. **My collection** also shows your total number of unique cards when you own any.
 
