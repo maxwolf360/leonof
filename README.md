@@ -44,6 +44,8 @@ Use **Set reputation cap** in **Reputation reactions** to limit the total positi
 
 Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award. Media awards use the same image, video, and embed rules as Showcase and include qualifying previews Discord generates after posting. Both awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
 
+Members can view the server’s rates, channels, and limits under **Point rules → Activity awards** on their dashboard.
+
 Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Reputation announcements**, or to adjust a member's points. Activity point changes update levels and roles silently.
 
 In **Adjust points**, choose a member to see both balances, then select reputation or activity and enter the new balance.
@@ -90,7 +92,9 @@ Leonof adds the voting emoji to eligible posts in the source channels. Posts qua
 
 Changing the voting emoji requires `RESET` confirmation and starts a fresh round. Turning Showcase off also ends the open round. After downtime Leonof tallies the overdue round and resumes the schedule from the current round. On startup, Leonof checks the current round’s source channels and adds its voting emoji to eligible posts it missed.
 
-Use **Preview winner** in Showcase settings with a message link and sample vote count to see a private preview of the announcement. The preview uses the current voting emoji, winner selection, and bonus reputation award.
+In **Showcase → Edit voting**, set **Currency per winner** to add a wallet award alongside any reputation points. The amount defaults to zero. Leonof records the award when the round closes with currency enabled and pays it after publishing the announcement. The payment appears in the winner’s wallet history.
+
+Use **Preview winner** in Showcase settings with a message link and sample vote count to see a private preview of the announcement with the current awards.
 
 ### Currency and shop
 

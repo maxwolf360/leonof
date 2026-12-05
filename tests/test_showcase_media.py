@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import discord
 
 from leonof.cogs.panel import PanelView
-from leonof.showcase import DEFAULT_SETTINGS, is_entry
+from leonof.showcase import DEFAULT_SETTINGS, Showcase, is_entry
 
 
 class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
@@ -33,10 +33,11 @@ class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
             guild=guild, guild_id=guild.id, user=member, permissions=discord.Permissions(administrator=True),
             response=SimpleNamespace(defer=AsyncMock()), edit_original_response=AsyncMock(),
         )
-        settings = DEFAULT_SETTINGS | {"award": 25}
-        cog = SimpleNamespace(
-            bot=SimpleNamespace(), showcase=SimpleNamespace(settings=AsyncMock(return_value=settings)),
-        )
+        currency = SimpleNamespace(settings={"enabled": True, "symbol": "credits"})
+        bot = SimpleNamespace(db=None, guild_settings={guild.id: {"currency": currency}})
+        showcase = Showcase(bot, {})
+        showcase.settings = AsyncMock(return_value=DEFAULT_SETTINGS | {"award": 25, "currency_award": 10})
+        cog = SimpleNamespace(bot=bot, showcase=showcase)
         panel = PanelView(cog, interaction, "showcase")
 
         self.assertTrue(is_entry(message))
@@ -49,6 +50,7 @@ class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
             "## Showcase winner!\n"
             "Congratulations, <@11>! Your message in <#20> won the showcase.\n\n"
             "**Votes:** 8\n"
-            f"**Bonus reputation points:** 25\n\n{message.jump_url}",
+            "**Bonus reputation points:** 25\n"
+            f"**Bonus currency:** 10 credits\n\n{message.jump_url}",
         )
         self.assertEqual(gallery["items"][0]["media"]["url"], proxy)

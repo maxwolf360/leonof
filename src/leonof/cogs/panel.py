@@ -210,6 +210,13 @@ def channel_name(channel_id):
     return f"<#{channel_id}>" if channel_id else "No channel selected"
 
 
+def channel_summary(channel_ids):
+    listed = ", ".join(f"<#{channel_id}>" for channel_id in channel_ids[:PAGE_SIZE])
+    if len(channel_ids) > PAGE_SIZE:
+        listed += f" and {len(channel_ids) - PAGE_SIZE:,} more channels"
+    return listed
+
+
 def toggle_status(enabled):
     return "On" if enabled else "Off"
 
@@ -1175,6 +1182,8 @@ class PanelView(ui.LayoutView):
         sources = ", ".join(f"<#{channel_id}>" for channel_id in source_ids) or "None selected"
         winner_options = {"overall": "One overall", "per_channel": "One per source channel"}
         winner_mode = "per_channel" if settings["winner_per_channel"] else "overall"
+        currency = self.extension("currency")
+        currency_award = showcase.currency_label(self.guild.id, settings["currency_award"])
         days, weekday = settings["round_days"], settings["round_weekday"]
         schedule = "Daily" if days == 1 else "Weekly" if days == 7 else f"Every {days} days"
         if weekday is not None and days % 7 == 0:
@@ -1187,9 +1196,12 @@ class PanelView(ui.LayoutView):
             f"**Winners per round:** {winner_options[winner_mode]}\n"
             f"**Minimum votes:** {settings['minimum_votes']:,}\n"
             f"**Reputation points per winner:** {settings['award']:,}\n"
+            f"**Currency per winner:** {currency_award}\n"
             f"**Round schedule:** {schedule} at {settings['close_time']:%H:%M} "
             f"{title(settings['time_zone'])}"
         )
+        if settings["currency_award"] and not (currency and currency.settings["enabled"]):
+            self.text("Enable currency in Feature switches to pay Showcase currency awards.")
         if settings["starts_at"] is not None:
             now = discord.utils.utcnow()
             current = settings["starts_at"] <= now
@@ -1224,7 +1236,7 @@ class PanelView(ui.LayoutView):
             })
             return "Showcase channels saved."
 
-        async def update_voting(event, vote_emoji, minimum, award, confirmation=""):
+        async def update_voting(event, vote_emoji, minimum, award, currency_award, confirmation=""):
             key = reputation_emoji_key(vote_emoji)
             changes = {"emoji_id": None, "emoji_text": key}
             if key.isascii() and key.isdecimal():
@@ -1238,6 +1250,7 @@ class PanelView(ui.LayoutView):
             await showcase.save(self.guild, changes | {
                 "minimum_votes": integer(minimum, "Minimum votes", minimum=1),
                 "award": integer(award, "Winner’s reputation points"),
+                "currency_award": integer(currency_award, "Currency per winner"),
             })
             return "Showcase voting settings saved."
 
@@ -1282,6 +1295,7 @@ class PanelView(ui.LayoutView):
             ("Voting emoji or custom emoji ID", text_input(emoji_label)),
             ("Minimum votes", text_input(settings["minimum_votes"])),
             ("Reputation points per winner", text_input(settings["award"])),
+            ("Currency per winner (0 = off)", text_input(settings["currency_award"], limit=10)),
         ]
         if vote_key:
             voting_fields.append(("Type RESET to change the emoji", text_input(limit=5, required=False)))
@@ -1312,9 +1326,14 @@ class PanelView(ui.LayoutView):
                 raise ValueError("Choose a message you can read.")
             if not (urls := media_urls(message)):
                 raise ValueError("Choose a message with an image or video that Showcase supports.")
-            settings = await self.cog.showcase.settings(self.guild.id)
+            showcase = self.cog.showcase
+            settings = await showcase.settings(self.guild.id)
+            currency = self.extension("currency")
+            bonus = None
+            if settings["currency_award"] and currency and currency.settings["enabled"]:
+                bonus = showcase.currency_label(self.guild.id, settings["currency_award"])
             view = winner_view(message, settings, urls, votes=count, award=settings["award"],
-                               per_channel=settings["winner_per_channel"])
+                               per_channel=settings["winner_per_channel"], currency_bonus=bonus)
         except ValueError as error:
             view = message_view(str(error))
         except discord.Forbidden:
@@ -1452,6 +1471,8 @@ class PanelView(ui.LayoutView):
                 label = f"Gift {direction} <@{entry['gift_member_id']}>"
             elif kind == "adjustment":
                 label = "Admin adjustment"
+            elif kind == "showcase":
+                label = "Showcase win"
             else:
                 label = f"Exchanged {entry['points_spent']:,} {kind} points"
             sign = "+" if entry["amount"] > 0 else "−"
@@ -2413,10 +2434,7 @@ class PanelView(ui.LayoutView):
         ]
         channels = settings["reaction_channels"]
         if channels:
-            listed = ", ".join(f"<#{channel_id}>" for channel_id in channels[:PAGE_SIZE])
-            if len(channels) > PAGE_SIZE:
-                listed += f" and {len(channels) - PAGE_SIZE:,} more channels"
-            help_text.append(f"Reputation reactions count in {listed}.")
+            help_text.append(f"Reputation reactions count in {channel_summary(channels)}.")
         else:
             help_text.append("This server has no channels configured for reputation reactions.")
         if cap := settings["reputation_per_message_cap"]:
@@ -2425,12 +2443,19 @@ class PanelView(ui.LayoutView):
             help_text.append("Points are disabled in this server.")
         self.text("\n\n".join(help_text))
 
-        rules = {"reactions": "Reputation reactions", "levels": "Level thresholds", "roles": "Level roles"}
+        rules = {
+            "reactions": "Reputation reactions", "activity": "Activity awards",
+            "levels": "Level thresholds", "roles": "Level roles",
+        }
 
         async def select_rule(event, values):
             await self.open_page(event, "rules", rule=values[0])
 
         self.select(ui.Select(placeholder="Choose point rules", options=choices(rules, self.rule)), select_rule)
+        if self.rule == "activity":
+            if settings["enabled"]:
+                self.show_activity_rules(settings)
+            return
         if self.rule == "reactions":
             lines = [f"{self.reputation_emoji_label(reaction)} · {points:,} points"
                      for reaction, points in sorted(settings["reactions"].items(), key=lambda entry: entry[1])]
@@ -2440,6 +2465,29 @@ class PanelView(ui.LayoutView):
             lines = [f"<@&{role_id}> · Level {level}"
                      for role_id, level in sorted(settings["roles"].items(), key=lambda entry: entry[1])]
         self.list_page(lines, rule=self.rule)
+
+    def show_activity_rules(self, settings):
+        channels = settings["activity_channels"]
+        message = settings["activity_message_points"]
+        media = settings["activity_media_points"]
+        reaction_cap = settings["activity_reaction_cap"]
+        reaction = min(settings["activity_reaction_points"], reaction_cap)
+        if not channels or not (message or media or reaction):
+            self.text("This server has no activity point awards configured.")
+            return
+
+        lines = [
+            f"**Points per message:** {message:,}",
+            f"**Extra points per image or video post:** {media:,}",
+            f"**Points per reaction to someone else’s post:** {reaction:,}",
+            f"Activity awards count in {channel_summary(channels)}.",
+        ]
+        if message or media:
+            cooldown = settings["activity_message_cooldown_seconds"]
+            lines.append(f"Message and media awards share a {cooldown:,}-second cooldown.")
+        if reaction:
+            lines.append(f"**Reaction points cap per post:** {reaction_cap:,}")
+        self.text("\n".join(lines))
 
     async def show_welcome(self, interaction):
         extension = self.extension("welcome")

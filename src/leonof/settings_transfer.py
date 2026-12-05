@@ -181,6 +181,7 @@ RULES = {
     "showcase": {
         "enabled": boolean, "source_channels": array(snowflake, maximum=25), "destination_id": channel,
         "emoji_id": channel, "emoji_text": nullable(unicode_emoji), "minimum_votes": number(1), "award": number(),
+        "currency_award": number(),
         "round_days": number(1, 3650), "round_weekday": nullable(number(0, 6)), "close_time": close_time,
         "time_zone": time_zone, "winner_per_channel": boolean,
     },

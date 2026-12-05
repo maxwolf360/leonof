@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from leonof.activity_log import log_activity
+from leonof.cogs.currency import amount_label
 from leonof.emojis import unicode_reaction_key
 from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.util import logger
@@ -17,7 +18,7 @@ from leonof.util import logger
 DEFAULT_SETTINGS = {
     "enabled": False, "source_channels": [], "destination_id": None, "emoji_id": None, "emoji_text": None,
     "minimum_votes": 3, "award": 0, "round_days": 7, "round_weekday": 0, "close_time": time(0), "time_zone": "UTC",
-    "starts_at": None, "ends_at": None, "winner_per_channel": False,
+    "starts_at": None, "ends_at": None, "winner_per_channel": False, "currency_award": 0,
 }
 
 
@@ -38,7 +39,7 @@ def winner_heading(source_id, per_channel):
     return f"Showcase winner in <#{source_id}>" if per_channel else "Showcase winner"
 
 
-def winner_view(message, settings, urls, *, votes, award, per_channel):
+def winner_view(message, settings, urls, *, votes, award, per_channel, currency_bonus=None):
     emoji = message.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
     prefix = f"{emoji} " if emoji else ""
     heading = winner_heading(message.channel.id, per_channel)
@@ -49,6 +50,8 @@ def winner_view(message, settings, urls, *, votes, award, per_channel):
     )
     if award:
         text += f"\n**Bonus reputation points:** {award:,}"
+    if currency_bonus:
+        text += f"\n**Bonus currency:** {currency_bonus}"
     view = message_view(f"{text}\n\n{message.jump_url}")
     spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
     view.children[0].add_item(discord.ui.MediaGallery(*(
@@ -109,6 +112,11 @@ class Showcase:
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute("SELECT * FROM showcase_settings WHERE guild_id = %s", (guild_id,))
             return await cur.fetchone() or DEFAULT_SETTINGS.copy()
+
+    def currency_label(self, guild_id, amount):
+        extension = self.bot.guild_settings.get(guild_id, {}).get("currency")
+        settings = extension.settings if extension and extension.settings else {"symbol": "$$"}
+        return amount_label(amount, settings)
 
     async def earliest_start(self, guild_id, settings, ends_at):
         local_end = ends_at.astimezone(ZoneInfo(settings["time_zone"]))
@@ -306,12 +314,15 @@ class Showcase:
             """WITH closed AS (
                    UPDATE showcase_settings SET starts_at = %s, ends_at = %s
                    WHERE guild_id = %s AND enabled AND starts_at = %s AND ends_at = %s AND winner_per_channel = %s
-                   RETURNING guild_id
+                   RETURNING guild_id, currency_award
                )
                INSERT INTO showcase_winners (guild_id, round_end, destination_id, source_id, message_id, author_id,
-                                             votes, award, winner_per_channel)
-               SELECT guild_id, %s, %s, source_id, message_id, author_id, votes, %s, %s
-               FROM closed CROSS JOIN jsonb_to_recordset(%s) AS winner(source_id bigint, message_id bigint, author_id bigint, votes int)""",
+                                             votes, award, winner_per_channel, currency_award)
+               SELECT closed.guild_id, %s, %s, source_id, message_id, author_id, votes, %s, %s,
+                      CASE WHEN currency.enabled THEN closed.currency_award ELSE 0 END
+               FROM closed LEFT JOIN currency_settings AS currency USING (guild_id)
+               CROSS JOIN jsonb_to_recordset(%s)
+                   AS winner(source_id bigint, message_id bigint, author_id bigint, votes int)""",
             (start, end, guild.id, settings["starts_at"], settings["ends_at"], per_channel,
              settings["ends_at"], settings["destination_id"], settings["award"], per_channel, Jsonb(selected)),
         )
@@ -332,6 +343,7 @@ class Showcase:
         link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
         author = f"<@{winner['author_id']}>"
         source_mention = f"<#{winner['source_id']}>"
+        award, currency_award = winner["award"], winner["currency_award"]
         if winner["attempted_at"]:
             heading = winner_heading(winner["source_id"], winner["winner_per_channel"])
             after = winner["attempted_at"] - timedelta(minutes=1)
@@ -345,7 +357,7 @@ class Showcase:
                         for component in post.components if isinstance(component, discord.Container)
                         for child in component.children
                     ):
-                        await self.finish(guild, winner, award=winner["award"])
+                        await self.finish(guild, winner, award=award, currency_award=currency_award)
                         return
 
         source = guild.get_channel(winner["source_id"])
@@ -354,12 +366,13 @@ class Showcase:
         except discord.NotFound:
             message = None
         if message is None or not (urls := media_urls(message)):
-            await self.finish(guild, winner, award=0)
+            await self.finish(guild, winner, award=0, currency_award=0)
             return
 
         settings = await self.settings(guild.id)
-        view = winner_view(message, settings, urls, votes=winner["votes"], award=winner["award"],
-                           per_channel=winner["winner_per_channel"])
+        currency_bonus = self.currency_label(guild.id, currency_award) if currency_award else None
+        view = winner_view(message, settings, urls, votes=winner["votes"], award=award,
+                           per_channel=winner["winner_per_channel"], currency_bonus=currency_bonus)
         await self.db.execute(
             """UPDATE showcase_winners SET attempted_at = COALESCE(attempted_at, now())
                WHERE guild_id = %s AND round_end = %s AND source_id = %s""",
@@ -370,9 +383,9 @@ class Showcase:
         await log_activity(self.bot, guild, "showcase",
                            f"Published {author}’s win from {source_mention} in {destination.mention} "
                            f"· {winner['votes']:,} votes · [Announcement]({post.jump_url})")
-        await self.finish(guild, winner, award=winner["award"])
+        await self.finish(guild, winner, award=award, currency_award=currency_award)
 
-    async def finish(self, guild, winner, *, award):
+    async def finish(self, guild, winner, *, award, currency_award):
         key = (guild.id, winner["round_end"], winner["source_id"])
         reputation = self.bot.get_cog("Reputation")
         settings = reputation.settings_for(guild.id) if reputation else {}
@@ -381,28 +394,46 @@ class Showcase:
             user = reputation.points_user(settings, member)
             async with user.lock:
                 await user.async_init()
-                if await self.finish_once(*key, award):
+                finished = await self.finish_once(*key, award, currency_award)
+                if finished:
                     await log_activity(self.bot, guild, "showcase",
                                        f"Awarded {award:,} reputation points to {member.mention} for winning the showcase.")
                     await user.refresh_progress()
         else:
-            await self.finish_once(*key, award)
+            finished = await self.finish_once(*key, award, currency_award)
 
-    async def finish_once(self, guild_id, round_end, source_id, award):
+        if finished and currency_award:
+            amount = self.currency_label(guild.id, currency_award)
+            await log_activity(self.bot, guild, "showcase",
+                               f"Awarded {amount} to <@{winner['author_id']}> for winning the showcase.")
+
+    async def finish_once(self, guild_id, round_end, source_id, award, currency_award):
         cur = await self.db.execute(
             """WITH finished AS (
                    UPDATE showcase_winners SET finished = true
-                   WHERE guild_id = %s AND round_end = %s AND source_id = %s AND NOT finished RETURNING guild_id, author_id
+                   WHERE guild_id = %(guild_id)s AND round_end = %(round_end)s
+                     AND source_id = %(source_id)s AND NOT finished
+                   RETURNING guild_id, author_id
                ), member AS (
                    INSERT INTO guild_members (guild_id, member_id)
-                   SELECT guild_id, author_id FROM finished WHERE %s > 0 ON CONFLICT DO NOTHING
+                   SELECT guild_id, author_id FROM finished WHERE %(award)s > 0 OR %(currency_award)s > 0
+                   ON CONFLICT DO NOTHING
                ), credited AS (
                    INSERT INTO reputation_points (guild_id, member_id, points_received)
-                   SELECT guild_id, author_id, %s FROM finished WHERE %s > 0
+                   SELECT guild_id, author_id, %(award)s FROM finished WHERE %(award)s > 0
                    ON CONFLICT (member_id, guild_id) DO UPDATE
                    SET points_received = COALESCE(reputation_points.points_received, 0) + excluded.points_received
+               ), currency AS (
+                   INSERT INTO currency_balances AS wallet (guild_id, member_id, balance)
+                   SELECT guild_id, author_id, %(currency_award)s FROM finished WHERE %(currency_award)s > 0
+                   ON CONFLICT (guild_id, member_id) DO UPDATE SET balance = wallet.balance + excluded.balance
+                   RETURNING guild_id, member_id
+               ), logged AS (
+                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind)
+                   SELECT guild_id, member_id, %(currency_award)s, 'showcase' FROM currency
                )
                SELECT 1 FROM finished""",
-            (guild_id, round_end, source_id, award, award, award),
+            {"guild_id": guild_id, "round_end": round_end, "source_id": source_id,
+             "award": award, "currency_award": currency_award},
         )
         return await cur.fetchone() is not None
