@@ -88,6 +88,8 @@ Leonof adds the voting emoji to eligible posts in the source channels. Posts qua
 
 Changing the voting emoji requires `RESET` confirmation and starts a fresh round. Turning Showcase off also ends the open round. After downtime Leonof tallies the overdue round and resumes the schedule from the current round. On startup, Leonof checks the current round’s source channels and adds its voting emoji to eligible posts it missed.
 
+Use **Preview winner** in Showcase settings with a message link and sample vote count to see a private preview of the announcement. The preview uses the current voting emoji, winner selection, and bonus reputation award.
+
 ### Currency and shop
 
 Each server has its own currency settings, member wallets, shop listings, and collections. The default currency is Double Dollars (`$$`). In **Currency and shop → Currency settings**, choose the currency name and symbol and the points required for one currency unit. Turn currency on in **Feature switches**.
@@ -108,7 +110,7 @@ Each item has a title, image, and price, with an optional description and Discor
 
 Admins can use **Server settings → Currency and shop → Manage collections** to remove a collectible and refund its original purchase price to the buyer. The refund appears in the buyer’s wallet history, including when the card has been gifted.
 
-Cards in **My collection** show your display name, account username, and Discord user ID on the artwork. Use **Share to channel** to pick where to post the card and add an optional message. The post includes a clickable owner mention and a button to browse the card’s collection in the shop.
+Cards in **My collection** show your display name, account username, and Discord user ID on the artwork. Use **Share to channel** to pick where to post the card and add an optional message. The post includes a clickable owner mention and buttons to browse the card’s collection or series in the shop.
 
 Filter **My collection** by collection and series. Selecting a non-unique series shows how many of its published cards you own and provides a button to view that series in the shop. **My collection** also shows your total number of unique cards when you own any.
 

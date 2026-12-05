@@ -33,6 +33,29 @@ def is_entry(message):
             and not message.is_system() and bool(media_urls(message)))
 
 
+def winner_heading(source_id, per_channel):
+    return f"Showcase winner in <#{source_id}>" if per_channel else "Showcase winner"
+
+
+def winner_view(message, settings, urls, *, votes, award, per_channel):
+    emoji = message.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
+    prefix = f"{emoji} " if emoji else ""
+    heading = winner_heading(message.channel.id, per_channel)
+    text = (
+        f"## {prefix}{heading}!\n"
+        f"Congratulations, {message.author.mention}! Your message in <#{message.channel.id}> won the showcase.\n"
+        f"**Votes:** {votes:,}"
+    )
+    if award:
+        text += f"\n**Bonus reputation points:** {award:,}"
+    view = message_view(f"{text}\n{message.jump_url}")
+    spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
+    view.children[0].add_item(discord.ui.MediaGallery(*(
+        discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls[:10]
+    )))
+    return view
+
+
 def round_bounds(settings, now, previous_end=None):
     zone = ZoneInfo(settings["time_zone"])
     boundary = previous_end or now
@@ -308,24 +331,19 @@ class Showcase:
         link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
         author = f"<@{winner['author_id']}>"
         source_mention = f"<#{winner['source_id']}>"
-        heading = f"Showcase winner in {source_mention}" if winner["winner_per_channel"] else "Showcase winner"
-        details = f"**Votes:** {winner['votes']:,}"
-        if winner["award"]:
-            details += f"\n**Reputation points:** {winner['award']:,}"
-        details += f"\n{link}"
-        announcement = (f"{heading}!\n"
-                        f"Congratulations, {author}! Your message in {source_mention} wins the showcase.\n"
-                        f"{details}")
         if winner["attempted_at"]:
-            previous_text = f"## {heading}\n{author} · {details}"
+            heading = winner_heading(winner["source_id"], winner["winner_per_channel"])
             after = winner["attempted_at"] - timedelta(minutes=1)
             async for post in destination.history(limit=None, after=after):
                 if post.author.id == self.bot.user.id:
-                    if any(isinstance(child, discord.TextDisplay)
-                           and (child.content == previous_text
-                                or (child.content.startswith("## ") and child.content.endswith(announcement)))
-                           for component in post.components if isinstance(component, discord.Container)
-                           for child in component.children):
+                    if any(
+                        isinstance(child, discord.TextDisplay)
+                        and child.content.startswith("## ")
+                        and child.content.partition("\n")[0].endswith((heading, f"{heading}!"))
+                        and child.content.endswith(f"\n{link}")
+                        for component in post.components if isinstance(component, discord.Container)
+                        for child in component.children
+                    ):
                         await self.finish(guild, winner, award=winner["award"])
                         return
 
@@ -339,18 +357,13 @@ class Showcase:
             return
 
         settings = await self.settings(guild.id)
-        emoji = guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
-        title_prefix = f"{emoji} " if emoji else ""
+        view = winner_view(message, settings, urls, votes=winner["votes"], award=winner["award"],
+                           per_channel=winner["winner_per_channel"])
         await self.db.execute(
             """UPDATE showcase_winners SET attempted_at = COALESCE(attempted_at, now())
                WHERE guild_id = %s AND round_end = %s AND source_id = %s""",
             (guild.id, winner["round_end"], winner["source_id"]),
         )
-        view = message_view(f"## {title_prefix}{announcement}")
-        spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
-        view.children[0].add_item(discord.ui.MediaGallery(*(
-            discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls[:10]
-        )))
         nonce = sha256(f"showcase/{guild.id}/{winner['message_id']}".encode()).hexdigest()[:25]
         post = await destination.send(view=view, allowed_mentions=discord.AllowedMentions.none(), nonce=nonce)
         await log_activity(self.bot, guild, "showcase",

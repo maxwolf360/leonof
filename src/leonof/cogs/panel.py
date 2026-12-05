@@ -39,7 +39,7 @@ from leonof.collectibles import (
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
-from leonof.messages import message_from_link, message_view
+from leonof.messages import media_urls, message_from_link, message_view
 from leonof.scheduled_messages import (
     FREQUENCIES, ScheduledMessages, delivery_channel, next_send, parse_schedule_time, scheduled_post_text,
 )
@@ -51,7 +51,7 @@ from leonof.settings_transfer import (
     preview_settings,
     read_settings,
 )
-from leonof.showcase import Showcase, reaction_key, voting_emoji_key
+from leonof.showcase import Showcase, reaction_key, voting_emoji_key, winner_view
 from leonof.util import logger
 
 
@@ -1232,6 +1232,17 @@ class PanelView(ui.LayoutView):
             await showcase.save(self.guild, {"winner_per_channel": modes[0] == "per_channel"})
             return "Showcase winner selection saved."
 
+        async def preview_winner(event):
+            if not await self.interaction_check(event):
+                return
+            fields = [
+                ("Message link", text_input(limit=200)),
+                ("Sample vote count", text_input(settings["minimum_votes"], limit=10)),
+            ]
+            await event.response.send_modal(PanelForm(
+                "Preview winner", fields, self.preview_showcase_winner, self.interaction_check,
+            ))
+
         channel_form = self.form("Edit channels", [
             ("Source channels", ui.ChannelSelect(channel_types=TEXT_CHANNELS, max_values=25, default_values=[
                 channel for channel_id in source_ids if (channel := self.guild.get_channel(channel_id))
@@ -1257,7 +1268,32 @@ class PanelView(ui.LayoutView):
         winners_form = self.form("Edit winners", [
             ("Winners per round", ui.Select(options=choices(winner_options, winner_mode))),
         ], update_winners)
-        self.row(channel_form, self.form("Edit voting", voting_fields, update_voting), schedule_form, winners_form)
+        self.row(channel_form, self.form("Edit voting", voting_fields, update_voting), schedule_form, winners_form,
+                 self.button("Preview winner", preview_winner))
+
+    async def preview_showcase_winner(self, event, link, votes):
+        if not await self.allowed(event, admin=True):
+            return
+        await event.response.defer(ephemeral=True, thinking=True)
+        try:
+            count = integer(votes, "Sample vote count", minimum=1)
+            message = await message_from_link(self.guild, link)
+            permissions = message.channel.permissions_for(event.user)
+            if not (permissions.view_channel and permissions.read_message_history):
+                raise ValueError("Choose a message you can read.")
+            if not (urls := media_urls(message)):
+                raise ValueError("Choose a message with an image or video that Showcase supports.")
+            settings = await self.cog.showcase.settings(self.guild.id)
+            view = winner_view(message, settings, urls, votes=count, award=settings["award"],
+                               per_channel=settings["winner_per_channel"])
+        except ValueError as error:
+            view = message_view(str(error))
+        except discord.Forbidden:
+            view = message_view("Leonof needs permission to view the channel and read its message history.")
+        except (discord.HTTPException, Error):
+            logger.exception(f"Could not preview a showcase winner in guild {self.guild.id}")
+            view = message_view("Leonof could not load the showcase preview. Try again.")
+        await event.edit_original_response(view=view, allowed_mentions=NO_MENTIONS)
 
     async def show_points_settings(self, interaction):
         self.section("**Reputation**\nSet reaction channels, emoji awards, and the message age limit.", self.link("reputation"))
@@ -1948,10 +1984,15 @@ class PanelView(ui.LayoutView):
             if body := body.strip():
                 text += f"\n\n{body}"
             view = message_view(f"{text}\n{details}", image=image)
-            button = ShopBrowseButton()
+            actions = ui.ActionRow()
             if collection := item["collection_key"]:
-                button = ShopBrowseButton("collection", ShopBrowseButton.link_key(self.guild.id, collection))
-            view.children[0].add_item(ui.ActionRow(button))
+                actions.add_item(ShopBrowseButton("collection", ShopBrowseButton.link_key(self.guild.id, collection)))
+                if item["series_number"] is not None:
+                    key = ShopBrowseButton.link_key(self.guild.id, collection, item["series_number"])
+                    actions.add_item(ShopBrowseButton("series", key))
+            else:
+                actions.add_item(ShopBrowseButton())
+            view.children[0].add_item(actions)
             post = await channel.send(view=view, file=image, allowed_mentions=NO_MENTIONS, nonce=event.id)
             await log_activity(self.bot, self.guild, "collectibles",
                                f"{event.user.mention} shared {title(item['title'])} in <#{channel.id}> · [Message]({post.jump_url})")

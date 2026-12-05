@@ -9,7 +9,7 @@ import discord
 from discord.http import handle_message_parameters
 from PIL import Image, features
 
-from leonof.cogs.panel import PanelView
+from leonof.cogs.panel import PanelView, ShopBrowseButton
 
 
 class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
@@ -156,9 +156,12 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://collectible-1.{extension}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
-            button = footer["components"][0]
+            button, series_button = footer["components"]
             self.assertEqual(button["label"], "View collection in shop")
             self.assertTrue(button["custom_id"].startswith("leonof:shop-collection:"))
+            self.assertEqual(series_button["label"], "View series in shop")
+            key = ShopBrowseButton.link_key(guild.id, item["collection_key"], item["series_number"])
+            self.assertEqual(series_button["custom_id"], f"leonof:shop-series:{key}")
 
         db.items.return_value = []
         await modal.submit(event, [destination], "")
