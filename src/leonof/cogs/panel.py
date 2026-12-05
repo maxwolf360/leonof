@@ -1552,7 +1552,7 @@ class PanelView(ui.LayoutView):
     def shop_filter_select(self, field, values):
         page_field = f"{field}_page"
         selected = getattr(self.shop_filters, field)
-        if self.page == "manage_shop":
+        if self.page in ("manage_shop", "collection"):
             label, all_label = ("collection", "All collections") if field == "series" else ("series", "All series")
         elif field == "series":
             label, all_label = "series", "All series"
@@ -1598,7 +1598,7 @@ class PanelView(ui.LayoutView):
             await self.change(event, lambda: currency.confirm_gift(event.user, quote))
 
         self.row(self.button("Confirm gift", confirm, style=discord.ButtonStyle.primary),
-                 self.link("collection", "Cancel", index=self.index))
+                 self.link("collection", "Cancel", index=self.index, shop_filters=self.shop_filters))
 
     async def show_manage_shop(self, interaction):
         await self.show_items(interaction)
@@ -1716,6 +1716,19 @@ class PanelView(ui.LayoutView):
             if any(item["collection_key"] for item in items):
                 items_per_page = 2  # Leave room for two filters within the component limit.
             items = self.filter_shop_items(items)
+        if self.page == "collection":
+            unique_count = sum(item["unique_series"] for item in items)
+            if unique_count:
+                label = "unique card" if unique_count == 1 else "unique cards"
+                self.text(f"{self.unique_badge_emoji()} {unique_count:,} {label}".lstrip())
+            items = self.filter_shop_items(items)
+            if items and self.shop_filters.number is not None and not items[0]["unique_series"]:
+                collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
+                total = await db.published_series_size(collection_key, series_number)
+                owned = sum(not item["draft"] for item in items)
+                series_link = SeriesShopButton.series_key(self.guild.id, collection_key, series_number)
+                self.section(f"**{owned:,} of {total:,} collected**",
+                             self.link("shop", "View series in shop", series_link=series_link))
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
             return
@@ -1747,7 +1760,7 @@ class PanelView(ui.LayoutView):
             else:
                 self.container.add_item(ui.Separator())
                 self.text(page_label)
-            state = {"shop_filters": self.shop_filters} if shop or admin else {}
+            state = {"shop_filters": self.shop_filters}
             back = self.link(self.page, "Previous", index=self.index - 1, **state)
             forward = self.link(self.page, "Next", index=self.index + 1, **state)
             back.disabled = self.index == 0

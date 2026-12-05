@@ -110,6 +110,8 @@ Admins can use **Server settings → Currency and shop → Manage collections** 
 
 Cards in **My collection** show your display name, account username, and Discord user ID on the artwork. Use **Share to channel** to pick where to post the card with a clickable owner mention.
 
+Filter **My collection** by collection and series. Selecting a non-unique series shows how many of its published cards you own and provides a button to view that series in the shop. **My collection** also shows your total number of unique cards when you own any.
+
 In **Manage shop**, use **Edit series** to give a collectible a collection name, series number, and collectible number. For example, collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Changing the name updates the IDs across that collection in the server. Clear all three fields to make an item standalone.
 
 Use **Filter by collection** in **Manage shop**, then optionally choose a series from that collection. The filters include drafts and unlisted cards.

@@ -174,6 +174,15 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
+    async def published_series_size(self, collection_key, series_number):
+        cur = await self.db.execute(
+            """SELECT count(*) FROM shop_items
+               WHERE guild_id = %s AND lower(replace(collection_name, ' ', '')) = %s
+                 AND series_number = %s AND NOT draft""",
+            (self.guild_id, collection_key, series_number),
+        )
+        return (await cur.fetchone())[0]
+
     async def save_item(self, item_id, title, description, image, price, role_id, *, alignment=("center", "center")):
         if item_id is None:
             await self.db.execute(
