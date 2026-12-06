@@ -49,7 +49,7 @@ async def log_activity(bot, guild, feature, text):
     extension = bot.guild_settings.get(guild.id, {}).get("panel")
     settings = extension.settings if extension else {}
     channel_id = settings.get("channel_id")
-    if channel_id is None or feature not in settings["features"]:
+    if not settings.get("enabled") or channel_id is None or feature not in settings["features"]:
         return
 
     try:

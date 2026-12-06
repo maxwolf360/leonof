@@ -102,7 +102,6 @@ async def main(argv: list[str] = sys.argv) -> int:
             intents=intents,
             initial_extensions=extensions,
             db=db,
-            config=config
         ) as bot:
             bot_task = asyncio.create_task(bot.start(config["bot"]["token"]))
             database_task = asyncio.create_task(monitor_database(db))

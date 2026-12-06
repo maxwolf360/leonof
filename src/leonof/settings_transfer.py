@@ -25,7 +25,7 @@ SETTINGS_VERSION = 1
 FEATURES = {
     "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
     "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
-    "activity_log": "Leonof activity log",
+    "activity_log": "Leonof activity log", "scheduled_messages": "Scheduled messages",
 }
 
 
@@ -185,7 +185,10 @@ RULES = {
         "round_days": number(1, 3650), "round_weekday": nullable(number(0, 6)), "close_time": close_time,
         "time_zone": time_zone, "winner_per_channel": boolean,
     },
-    "activity_log": {"channel_id": channel, "features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES))},
+    "activity_log": {
+        "enabled": boolean, "channel_id": channel, "features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
+    },
+    "scheduled_messages": {"enabled": boolean},
 }
 
 

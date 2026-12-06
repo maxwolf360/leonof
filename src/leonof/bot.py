@@ -3,8 +3,7 @@ import psycopg
 
 from discord.ext import commands
 from leonof.messages import message_view
-from leonof.util import logger, LeonofError, LeonofExtensionSettings, LeonofGuild
-from pathlib import Path
+from leonof.util import LeonofExtensionSettings, LeonofGuild, logger
 
 
 class LeonofBot(commands.Bot):
@@ -13,14 +12,12 @@ class LeonofBot(commands.Bot):
         *args,
         initial_extensions: dict,
         db: psycopg.AsyncConnection,
-        config: dict,
         **kwargs
     ):
         logger.info("Instantiating new Leonof Bot 🫸🔴🫷")
         super().__init__(*args, **kwargs)
         self.db = db
         self.initial_extensions = initial_extensions
-        self.config = config
 
     async def setup_hook(self) -> None:
         for extension in self.initial_extensions:

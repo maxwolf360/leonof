@@ -14,6 +14,11 @@ from leonof.util import logger
 
 
 FREQUENCIES = {"once": "One-time", "daily": "Daily", "weekly": "Weekly"}
+SKIPPED_WHILE_DISABLED = "Skipped while Scheduled messages was off."
+
+
+def scheduled_enabled_settings(enabled):
+    return {"enabled": enabled, "enabled_since": discord.utils.utcnow() if enabled else None}
 
 
 def parse_schedule_time(value):
@@ -74,6 +79,11 @@ class ScheduledMessages:
         self.bot = bot
         self.db = bot.db
         self.guild_locks = guild_locks
+
+    async def settings(self, guild_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute("SELECT * FROM scheduled_messages_settings WHERE guild_id = %s", (guild_id,))
+            return await cur.fetchone() or {"enabled": False, "enabled_since": None}
 
     async def list(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
@@ -143,7 +153,8 @@ class ScheduledMessages:
     async def send_due(self):
         cur = await self.db.execute(
             """SELECT guild_id, schedule_id FROM scheduled_messages
-               WHERE NOT paused AND next_at <= now() ORDER BY next_at""",
+               JOIN scheduled_messages_settings USING (guild_id)
+               WHERE enabled AND NOT paused AND next_at <= now() ORDER BY next_at""",
         )
         for guild_id, schedule_id in await cur.fetchall():
             guild = self.bot.get_guild(guild_id)
@@ -152,20 +163,31 @@ class ScheduledMessages:
                     await self.send_one(guild, schedule_id)
 
     async def send_one(self, guild, schedule_id):
+        settings = await self.settings(guild.id)
+        if not settings["enabled"]:
+            return
         message = await self.get(guild.id, schedule_id)
         now = discord.utils.utcnow()
         if message is None or message["paused"] or message["next_at"] is None or message["next_at"] > now:
             return
 
         due = message["next_at"]
-        next_at = next_send(message["starts_at"], message["time_zone"], message["frequency"], now)
+        enabled_since = settings["enabled_since"]
+        skipped = enabled_since is not None and due < enabled_since
+        next_at = next_send(message["starts_at"], message["time_zone"], message["frequency"],
+                            enabled_since if skipped else now)
+        last_error = "The last delivery could not be confirmed."
+        if skipped:
+            last_error = SKIPPED_WHILE_DISABLED if next_at is None else None
         # Claim this occurrence before sending so a restart cannot repeat the ping.
         cur = await self.db.execute(
-            """UPDATE scheduled_messages SET next_at = %s, last_error = 'The last delivery could not be confirmed.'
-               WHERE guild_id = %s AND schedule_id = %s AND next_at = %s AND NOT paused""",
-            (next_at, guild.id, schedule_id, due),
+            """UPDATE scheduled_messages SET next_at = %s, last_error = %s
+               WHERE guild_id = %s AND schedule_id = %s AND next_at = %s AND NOT paused
+                 AND EXISTS (SELECT 1 FROM scheduled_messages_settings
+                             WHERE guild_id = %s AND enabled AND enabled_since IS NOT DISTINCT FROM %s)""",
+            (next_at, last_error, guild.id, schedule_id, due, guild.id, enabled_since),
         )
-        if not cur.rowcount:
+        if not cur.rowcount or skipped:
             return
 
         try:

@@ -1,183 +1,45 @@
 # Leonof
 
-Discord puppet-master.
+Leonof is a Discord bot for moderation, reaction roles, points and levels, scheduled posts, media showcases, and collectible cards. One instance can serve multiple servers with separate settings and data.
 
-## SQL
+## Discord setup
 
-Leonof uses PostgreSQL. The Python package includes the database schema.
+Create a bot in the Discord Developer Portal. Enable **Server Members Intent** and **Message Content Intent** under **Bot**. For **Guild Install**, select the `bot` and `applications.commands` scopes. [Discord bot setup](https://docs.discord.com/developers/quick-start/getting-started)
 
-A connection string is required in the configuration file.
+Grant the permissions needed by the features you enable. Check channel overrides where Leonof reads or posts messages.
 
-For a new database or an existing database without a recorded schema version, stop Leonof and initialize the schema. The command uses the database connection from `~/.config/leonof.toml`. Use `-c` to select a different configuration file.
-
-```sh
-leonof update-schema
-```
-
-The initial schema version is `1.0`. Startup applies any pending updates within the same major version before connecting to Discord. For a major upgrade, stop all Leonof instances, run `leonof update-schema`, then start the updated bot. An older Leonof release refuses to start or update a database with a newer schema.
-
-Updates commit the SQL and version together. Leonof uses PostgreSQL advisory locks to serialize updates and check that version-aware bot instances are offline for major upgrades. Use a direct database connection or session pooling so the runtime lock stays on the bot’s connection.
-
-`schema.sql` is the `1.0` baseline. Add later SQL files under `src/leonof/migrations/` and register their versions and paths in `src/leonof/schema.py`. The updater owns the transaction, so leave transaction-control statements out of the SQL files. Use minor versions for changes that are backward-compatible and can finish quickly enough for startup. Use a major version for changes that require an offline maintenance window.
-
-## Discord panel
-
-After installing or updating Leonof, the bot owner can run `$globalsync` to register `/dashboard`, `/leonof`, and `/payday` and remove retired global commands. If you previously registered commands in a specific server, run `$localsync` there to update those registrations too.
-
-Run `/dashboard` to view your points, the leaderboard, point rules, your wallet, the shop, and your collection. Administrators can run `/leonof` to open **Server settings**. Use **Feature switches** there to turn features and reputation announcements on or off. Both panels open privately.
-
-Use **Export settings** in **Server settings** to download an editable JSON backup of the server’s feature settings. The file contains no member balances, collectibles, scheduled messages, reaction role groups, or Showcase round history. To copy settings to another server, edit the channel, role, and Showcase emoji IDs for the destination server first.
-
-Use **Import settings** to upload the JSON file. Choose individual features or leave the selection empty to import every section in the file. Omitted settings keep their current values. Review the changes and resolved channel and role names before choosing **Apply settings**.
-
-Use **Server settings → Publish dashboard** to post an **Open dashboard** button in a text or announcement channel. When payday is enabled, that post also has a **Claim payday** button. Use **Publish server settings** to post an **Open server settings** button that checks for administrator permission when clicked. Both posts support introductory text, and their buttons keep working after Leonof restarts.
-
-### Welcome
-
-Choose a channel in **Welcome settings**, then enable welcome messages in **Feature switches**. Use **Edit welcome message** to customize the text with Markdown. `{member}` mentions the new member and `{server}` inserts the server name. Use `<#CHANNEL_ID>` to mention a channel. Clear the message field to restore the default. Welcome message cleanup removes a member's welcome message when they leave the server.
-
-### Points and levels
-
-Reputation points come from configured emoji reactions to your messages in the server's reputation reaction channels. The message must have an attachment or embed and be within the configured age limit. Only reactions from other users count. In **Reputation reactions**, enter a Unicode emoji or paste a custom emoji or its Discord ID to set an award.
-
-Use **Set reputation cap** in **Reputation reactions** to limit the total positive reputation one member can give on one message, across all emoji. Leonof awards up to the remaining cap. Removing a reaction frees the amount it awarded while the reaction award is still reversible. Set the cap to zero to disable it.
-
-Activity points come from sending messages, sharing images or videos, and adding reactions to other members' messages in configured activity channels. Each activity award defaults to zero. A post can earn both the message award and one media award. Media awards use the same image, video, and embed rules as Showcase and include qualifying previews Discord generates after posting. Both awards share a per-member cooldown. Reaction activity has a separate per-message cap, and removing and re-adding an emoji earns no additional activity points.
-
-Members can view the server’s rates, channels, and limits under **Point rules → Activity awards** on their dashboard.
-
-Enable points in **Feature switches**. Open **Points settings** to configure **Reputation reactions**, **Activity awards**, **Levels and roles**, and **Reputation announcements**, or to adjust a member's points. Activity point changes update levels and roles silently.
-
-In **Adjust points**, choose a member to see both balances, then select reputation or activity and enter the new balance.
-
-Both balances count toward levels by default. Use **Levels and roles** to choose which points count, set thresholds or a curve, assign roles, and configure role stacking. With stacking disabled, a member keeps the role for their highest qualifying level that has one. Use **Recalculate roles** to apply changed leveling settings to existing members. The leaderboard continues to rank members by reputation points.
-
-### Reaction roles
-
-Enable reaction roles in **Feature switches**. Under **Reaction roles → Manage posts**, choose **Publish post** and enter the channel, title, and body. To update a post Leonof sent, choose **Edit post**, then pick its channel and message to open the prefilled form. You can also use **Edit group post** from an existing group. Saving an older embed converts it to Components V2 in place and keeps its reaction-role groups.
-
-Under **Manage groups → Create group**, pick the channel and message, then choose whether members can keep one or multiple roles in the group and whether removing a reaction removes its role. Open the group to manage emoji-to-role mappings. Each emoji can belong to one group per post. Leonof needs Manage Roles and a role above the roles it assigns, plus access to the post and permission to add or clear reactions.
-
-### Moderation
-
-Use **Server settings → Moderation** to configure the rules, then enable **Moderation** in **Feature switches**. **Block** removes the triggering message or reaction. **Kick** and **Timeout** remove it and apply the selected penalty. Configure timeout durations in minutes for each rule. If a message triggers several rules, Leonof applies the strongest action. Moderation runs before activity awards, reaction roles, and Showcase. Administrators, bots, and webhooks are exempt from automatic moderation.
-
-- **Message limit** allows up to the configured number of messages per member across the server in a rolling window. With 5 messages per 10 seconds, the sixth triggers the rule.
-- **Channel spam threshold** triggers when a member posts in the configured number of distinct channels within a rolling window. With 5 channels in 5 seconds, posting in the fifth triggers the rule. Set either spam limit to zero to turn that rule off.
-- **Reaction spam** limits how many reactions a member can add across the server within a rolling window measured in minutes. Set the limit to zero to turn it off.
-- **Content blocklist** matches case-insensitive terms or phrases anywhere in a message, including edits. Enter one term per line and choose one action for the list.
-- **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invite links, including links added in an edit. In **Allowlist**, each link must match a rule. In **Blocklist**, any matching link triggers the rule. Enter domains or Python regular expressions, one per line. Domain rules match both the domain and its subdomains. Regular expressions match against the extracted URL. Link violations use **Block**.
-
-Select **Moderation** in the **Leonof activity log** to record moderation actions. Use **Ban by Discord ID** to ban a user even if they haven't joined. Leonof needs **Manage Messages** to remove messages and reactions, **Kick Members** or **Moderate Members** for the corresponding actions, and **Ban Members** to pre-ban. Its role must be above the roles of the members it acts on.
-
-### Leonof activity log
-
-In **Server settings → Leonof activity log**, choose one text or announcement channel that only administrators and Leonof can view, then select the features to record. Entries are brief, start with the feature name, and never ping members or roles. Member point adjustments, reputation reactions, and activity awards are separate choices. Clearing the channel or the feature selection pauses logging. Member-facing announcements have their own settings.
-
-An existing moderation log channel carries over with **Moderation** selected. If the channel is visible to other members, change its permissions or select a different channel to resume logging.
-
-### Scheduled messages
-
-Open **Server settings → Scheduled messages** to create, edit, pause, or delete a message. Pick a text or announcement channel and a one-time, daily, or weekly schedule. Enter a date and 24-hour time such as `2027-01-15 18:30 America/New_York`. Omit the time zone for UTC. Daily and weekly schedules keep the chosen local time across daylight-saving changes.
-
-Use **Roles to ping** to choose which roles receive a notification. Each role must be mentionable or Leonof must have **Mention Everyone** in the destination channel. Leonof delivers at most one overdue post per schedule after downtime. If delivery fails, Leonof pauses the schedule and shows the reason in its settings.
-
-Use **Preview message** on the Scheduled messages page to try a draft, or open an existing schedule and click **Preview message** to see its saved content. Previews are private and send no notifications.
-
-### Showcase
-
-Enable Showcase in **Server settings → Feature switches** and pick the source channels, showcase channel, and a voting emoji in **Server settings → Showcase**. Use a Unicode emoji such as ⭐ or a custom emoji from the server. The first round opens once setup is complete and closes at the next scheduled changeover. By default, rounds roll over on Mondays at 00:00 UTC and require three votes. Use **Start round now** while waiting for a scheduled round, or **Include earlier posts** during a shortened round, to make posts eligible from the previous scheduled changeover. The cutoff stays at or after the end of the latest round with a recorded winner. Members can add the voting emoji to earlier posts themselves. Under **Edit schedule**, set the number of days between rounds, the changeover time and time zone, and the weekday for schedules that repeat in whole weeks. Schedule edits apply to the next round. You can also set the minimum votes and the winner’s reputation award.
-
-Leonof adds the voting emoji to eligible posts in the source channels. Posts qualify with attached images or videos, direct image or video links that Discord recognizes as media, or animated `gifv` embeds with a video URL, such as some Imgur previews. Other Discord link previews are excluded. When Leonof closes a round, it tallies the reactions present on eligible posts made during that round. Each member can vote once per post. Votes from the author and bots are excluded. By default, the highest qualifying tally across all source channels wins. The earlier post wins ties. Under **Edit winners**, choose **One per source channel** to tally each channel separately and post each qualifying winner to the shared showcase channel. Each winner receives the configured reputation award. To make voting itself award points, configure the same emoji under **Reputation reactions**.
-
-Changing the voting emoji requires `RESET` confirmation and starts a fresh round. Turning Showcase off also ends the open round. After downtime Leonof tallies the overdue round and resumes the schedule from the current round. On startup, Leonof checks the current round’s source channels and adds its voting emoji to eligible posts it missed.
-
-In **Showcase → Edit voting**, set **Currency per winner** to add a wallet award alongside any reputation points. The amount defaults to zero. Leonof records the award when the round closes with currency enabled and pays it after publishing the announcement. The payment appears in the winner’s wallet history.
-
-Use **Preview winner** in Showcase settings with a message link and sample vote count to see a private preview of the announcement with the current awards.
-
-### Currency and shop
-
-Each server has its own currency settings, member wallets, shop listings, and collections. The default currency is Double Dollars (`$$`). In **Currency and shop → Currency settings**, choose the currency name and symbol. Turn currency on in **Feature switches**.
-
-Use **Edit payday** in Currency settings to set the allowance, reset hour (0–23), and time zone, such as `America/New_York`. The default reset is midnight UTC. Members can claim from **My wallet** or use `/payday` once per reset window. Set the allowance to zero to disable claims.
-
-Set **Activity points for full bonus** to add up to five currency units to payday. Leonof counts activity points earned in the previous payday window and rounds the bonus down to a whole unit. With a threshold of 50 activity points, 30 points earn three extra units and 50 or more earn five. Set the threshold to zero to turn off the bonus.
-
-In **Currency settings**, choose a **Payday announcements** channel for successful claims and a **Shop announcements** channel for completed purchases. Clear either channel to turn off those posts. Shop announcements show the buyer’s personalized card as a thumbnail when Leonof can load the artwork and attach files in that channel.
-
-**My wallet** shows the balance and transaction history. Use **Gift currency** to choose another member of the server, enter a whole amount, and confirm after reviewing your balance before and after the gift. The gift appears in both members’ transaction histories.
-
-Admins can use **Server settings → Currency and shop → Adjust currency** when currency is enabled. Choose a member to see their current wallet balance in the form and add or remove currency. Each change appears in the member’s transaction history.
-
-In **Manage shop**, choose a **Media storage channel**, then upload an image when adding an item. Leonof displays the original upload inline in that channel. Leonof needs permission to view the channel, send messages, attach files, and read message history. Keep the storage messages so Leonof can attach the image when someone opens an item. Use **Edit artwork** to replace an image or change its crop alignment. Use **Edit item** after saving a draft to assign an optional role.
-
-Each item has a title, image, and price, with an optional description and Discord role. Use the Shop dropdowns to filter by series name and optionally by series number. Any member who can afford a listed item can buy one copy. The purchase confirmation shows the wallet balance before and after payment. Use **My collection** to see purchases or retry a role that Leonof couldn't grant. Unlisting an item hides it from the shop and keeps it in existing collections.
-
-Use **View in my collection** on a shop card you own to jump to its page in your collection.
-
-Admins can use **Server settings → Currency and shop → Manage collections** to remove a collectible and refund its original purchase price to the buyer. The refund appears in the buyer’s wallet history, including when the card has been gifted.
-
-Cards in **My collection** show your display name, account username, and Discord user ID on the artwork. Use **Share to channel** to pick where to post the card and add an optional message. The post includes a clickable owner mention and buttons to browse the card’s collection or series in the shop.
-
-Filter **My collection** by collection and series. Selecting a non-unique series shows how many of its published cards you own and provides a button to view that series in the shop. **My collection** also shows your total number of unique cards when you own any.
-
-In **Manage shop**, use **Edit series** to give a collectible a collection name, series number, and collectible number. For example, collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Changing the name updates the IDs across that collection in the server. Clear all three fields to make an item standalone.
-
-Use **Filter by collection** in **Manage shop**, then optionally choose a series from that collection. The filters include drafts and unlisted cards.
-
-Use **Share series preview** in **Manage shop** to show cards in card-number order. **Fanned deck** is the default. It spreads up to 10 cards in one row and represents the rest with a small stack. **Grid** shows up to 20 cards in rows of five. The Discord message shows the collection, series, item counts, and whether the series is unique. Counts include drafts and unlisted cards. Pick a collection and series, choose a text or announcement channel, and optionally add a message. The **Role to ping** picker appends the selected role to the message. You can also place `<@&ROLE_ID>` in the message text.
-
-The **View series in shop** button on a shared preview opens the member’s private Shop filtered to the series and its listed cards.
-
-Under **Edit series**, choose **5:7 portrait crop** to give the whole series a consistent artwork size. Original proportions are the default. Each card can use left, center, or right alignment horizontally and top, center, or bottom vertically. Set both when adding the card or change them later in **Edit artwork**. Leonof applies the crop from the stored original, and cropped animated artwork renders as a still image.
-
-New items start as drafts. They stay out of the Shop while you edit them or assign them to a series. Use **Publish series** on a draft card to list all drafts with the same collection name and series number, or **Publish item** for a standalone draft. Cards previously unlisted stay unlisted.
-
-To add a batch, use **Manage shop → Import series**. Upload a ZIP with exactly one CSV file, with any filename or folder. Include the artwork and give its path from the root of the ZIP in the `image` column. Choose the collection name, series number, and ownership in the form. If the series already exists, choose its current ownership setting and use unused card numbers.
-
-```csv
-number,title,description,price,image,horizontal_alignment,vertical_alignment
-1,First Card,A short description,10,01.webp,left,top
-2,Second Card,Another description,10,artwork/02.png,center,bottom
-```
-
-CSV headers are case-insensitive and accept spaces in place of underscores. The `description` and alignment columns may be blank or omitted. Alignment defaults to `center`.
-
-The importer validates the CSV and images, then posts each original image to the media storage channel and saves its card as a draft. Use JPEG, PNG, WebP, or GIF. Each import supports up to 50 cards and 32 MiB of artwork, subject to Discord’s upload limits. If an import stops partway through, remove the rows Leonof reports as imported and retry the rest. Review the completed series before publishing it.
-
-In **Edit series**, choose **Unique in this server** to give each collectible in the series one owner across the server. The owner can use **Gift card** in **My collection**, choose a recipient, and confirm the transfer. Gifting moves the card and its purchase receipt together.
-
-In **Currency settings → Edit Unique badge**, choose the Unicode emoji shown in unique card details and on the artwork in **Shop** and **My collection**. The default is ✨. Leave the field blank for a text-only badge.
-
-Reserve attached Discord roles for collectibles. Leonof rejects conflicts with its level rewards and reaction roles. After a purchase, gift, or refund, each affected member keeps the role while they own any card that grants it. Leonof retries Discord role changes that fail.
+- **View Channel**, **Send Messages**, and **Read Message History** for posts and message lookups.
+- **Add Reactions** in reaction role and Showcase channels. **Manage Messages** lets Leonof clear reactions or remove other members’ messages and reactions.
+- **Manage Roles** for reaction roles, level roles, or roles granted by collectibles. Place Leonof’s role above the roles it manages.
+- **Attach Files** in the media storage channel and where Leonof uploads cards or series previews. Grant **Send Messages in Threads** if members share cards in threads.
+- **Kick Members**, **Moderate Members**, or **Ban Members** for the moderation actions you enable. Give Leonof a role above the members it moderates.
 
 ## Running locally
 
-To run an instance of the bot locally (for testing, etc.), first populate the `.env` file at the root of the repo with a database user and password. For example:
+Install Python 3.11 or newer. Use an existing PostgreSQL database owned by the Leonof login, or start one with Docker Compose. For Compose, create `.env` in the repo root.
 
 ```ini
 POSTGRES_USER=leonof
 POSTGRES_PASSWORD=example-password
+PGDATA=/var/lib/postgresql/data
 ```
-
-Start the database:
 
 ```sh
-docker-compose up
+docker compose up -d database
 ```
 
-This starts PostgreSQL with a data directory in `db/data` and applies the packaged schema when creating a new database.
+The example publishes port 5432, stores PostgreSQL data in `db/data`, and loads the baseline SQL on a fresh database. `PGDATA` matches the bind mount. Use a PostgreSQL image that matches your existing data directory’s major version. [PostgreSQL image storage layout](https://hub.docker.com/_/postgres#pgdata)
 
-Create and activate a Python virtualenv and install the application directly from the repo with `pip`:
+Install Leonof in a virtual environment from the repo root.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-pip install .
+python -m pip install .
+mkdir -p ~/.config
 ```
 
-Create a file at `~/.config/leonof.toml` and populate it with the following:
+Create `~/.config/leonof.toml` with your bot token and database connection.
 
 ```toml
 [bot]
@@ -185,94 +47,54 @@ token = "<bot token>"
 db_connection_string = "host=localhost dbname=leonof user=leonof password=example-password"
 ```
 
-Run the bot:
+Initialize the schema and start Leonof. Use `-c PATH` for a different configuration file and `-v` for verbose logs.
 
 ```sh
-leonof -v
-```
-
-To reinstall the bot with the latest code and run it:
-
-```sh
-pip install --force-reinstall . && leonof -v
-```
-
-For development, install Ruff with pip 25.1 or newer and run it on the files you edit. Ruff uses a 120-character line length.
-
-```sh
-python -m pip install --group dev
-ruff check path/to/file.py
-ruff format path/to/file.py
+leonof update-schema
+leonof
 ```
 
 ## Production installation
 
-These steps will set up the bot to run as a systemd service and connect to a PostgreSQL database hosted on the same server. This is just one possible way to run the bot, and not necessarily the only or best way to do so. The commands below should work on modern Debian and Ubuntu versions, but can likely be adapted easily to RHEL and derivates as well.
-
-Install PostgreSQL and Python 3 virtual environment support:
+This example runs Leonof under systemd with PostgreSQL on the same Debian or Ubuntu host.
 
 ```sh
-apt install postgresql python3-venv
+sudo apt install postgresql python3-venv git
+sudo useradd --system --create-home --home-dir /var/lib/leonof leonof
+sudo -u postgres psql -d postgres
 ```
 
-Create a user to run the bot service:
-
-```sh
-useradd -d /var/lib/leonof -m --system leonof
-```
-
-Connect to the PostgreSQL server:
-
-```sh
-sudo -u postgres psql template1
-```
-
-Set the `postgres` user's password and create a user `leonof` with the appropriate permissions on the `public` schema of the database `leonof` (replace `superuser-password` and `leonof-password` with secure passwords):
+Create a PostgreSQL login that owns its database. Enter the database password when prompted.
 
 ```sql
-ALTER USER postgres with encrypted password 'superuser-password';
-CREATE USER leonof WITH SUPERUSER PASSWORD 'leonof-password';
-CREATE DATABASE leonof;
-GRANT ALL PRIVILEGES ON DATABASE leonof to leonof;
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO leonof;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO leonof;
+CREATE ROLE leonof LOGIN;
+\password leonof
+CREATE DATABASE leonof OWNER leonof;
+\q
 ```
 
-Quit `psql` with `\q` and switch to the `leonof` user:
+Open a shell as the service user. Install the bot and create its configuration file as in [Running locally](#running-locally), using the password you just set.
 
 ```sh
-su - leonof -s /bin/bash
-```
-
-Create a virtual environment, activate it, and install Leonof directly from the repo:
-
-```sh
+sudo -H -u leonof /bin/bash
 cd ~
 python3 -m venv .venv
 source .venv/bin/activate
-pip3 install git+https://codeberg.org/maxwolf360/leonof.git
+python -m pip install git+https://github.com/maxwolf360/leonof.git
+mkdir -p ~/.config
 ```
 
-You may also clone the repo with `git` and run `pip3 install .` from the root of the repo to install.
-
-Create `~/.config/leonof.toml` with the bot token and PostgreSQL connection string as shown above, then initialize the schema:
-
-```sh
-leonof update-schema
-```
-
-Now you're ready to create the systemd service and start it! Populate the file `/etc/systemd/system/leonof.service` with the following:
+Run `leonof update-schema` as the service user after saving the configuration. Exit that shell and save this unit at `/etc/systemd/system/leonof.service`.
 
 ```ini
 [Unit]
-Description=leonof
-After=syslog.target network.target
+Description=Leonof Discord bot
+After=network.target
 
 [Service]
-Type=simple
 User=leonof
 WorkingDirectory=/var/lib/leonof
-ExecStart=/var/lib/leonof/.venv/bin/leonof -v
+ExecStart=/var/lib/leonof/.venv/bin/leonof
 Restart=on-failure
 RestartSec=30s
 
@@ -280,9 +102,136 @@ RestartSec=30s
 WantedBy=multi-user.target
 ```
 
-Reload systemd daemons and start the service. You can watch the service logs with `journalctl -fu leonof`.
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now leonof
+sudo journalctl -fu leonof
+```
+
+Leonof checks its PostgreSQL connection and exits with an error if the check fails. The unit restarts the service.
+
+## SQL
+
+Run `leonof update-schema` for a new or unversioned database, including one started with the Compose example. This command uses the same configuration file as the bot.
+
+Back up the database before updating. Startup applies pending minor updates before connecting to Discord. For a major update, stop every Leonof instance, run `leonof update-schema` with the new release, then start it. Leonof exits if the database schema is newer than the installed release supports.
+
+The updater commits the migration and version together. It uses PostgreSQL advisory locks to serialize updates and keep major updates offline. Use a direct connection or a pool in session mode so Leonof’s runtime lock stays on its connection.
+
+The packaged baseline is `src/leonof/schema.sql` at version `1.0`. Add SQL files under `src/leonof/migrations/` and register them in `src/leonof/schema.py`. Leave transaction control to the updater. Use a minor version for compatible changes suitable for startup and a major version for changes requiring an offline update.
+
+## Discord panel
+
+Once Leonof is online, the bot owner can run `$globalsync` to register `/dashboard`, `/leonof`, and `/payday`. Run it after upgrades that add, change, or retire commands. If you previously registered commands in an individual server, run `$localsync` there to update those registrations.
+
+- **`/dashboard`** opens the private shortcut menu for **Points and levels**, **Currency**, and **Collectibles**. Use **My points** to see your balances and level and **My wallet** for currency.
+- **`/leonof`** opens private **Server settings** for administrators. **Feature switches** and **Configure features** list the same features.
+- **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to update the shortcuts after settings change.
+- **Publish server settings** posts the admin shortcuts and server icon. Each button checks administrator permission when clicked and opens settings privately. Both publishing forms accept optional introductory text and their buttons work after a restart.
+
+Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and Showcase emoji IDs before importing into another server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, and Showcase history.
+
+### Welcome
+
+Choose a channel in **Welcome messages** and enable the feature. **Edit welcome message** accepts Markdown, `{member}` for the newcomer, `{server}` for the server name, and `<#CHANNEL_ID>` for channel mentions. Clear the field to restore the default. The post includes the member’s avatar. **Welcome message cleanup** removes the welcome post when that member leaves.
+
+### Points and levels
+
+Enable **Points** in **Feature switches** and select its **Settings** button to configure it. Members can check activity rates and limits under **Point rules → Activity awards**.
+
+- **Reputation reactions** award points to the author of someone else’s eligible post. Set the channels, maximum post age, and points per Unicode emoji, custom emoji, or custom emoji ID. A post needs an attachment or an embed. **Set reputation cap** limits the total positive points one person can give per post across all reactions. Zero removes the cap. Removing a reaction within the award’s time limit reverses its points.
+- In **Activity awards**, set points for posting, sharing images or videos, and reacting to other members’ posts in configured channels. A media post can earn both the message and media awards, which share a cooldown per member. Reactions have a separate cap per post and each emoji earns points once. Activity and Showcase use the same media rules.
+- **Levels and roles** sets thresholds, the point types that count, and the roles for each level. Both point types count by default. With stacking off, members keep the role for the highest qualifying level that has one. Use **Recalculate roles** after changing the rules. The leaderboard ranks members by reputation.
+- **Reputation announcements** configures level and role notices from reputation changes and detailed reaction award posts. Activity awards update levels and roles silently.
+- **Adjust points** shows a member’s two balances and sets the selected one.
+
+### Reaction roles
+
+Under **Reaction roles → Manage posts**, choose **Publish post** to create a message or **Edit post** to select and edit one Leonof sent. You can also use **Edit group post** from a group. Saving an older embed updates it in place to Components V2 and keeps its groups.
+
+Under **Manage groups → Create group**, select the channel and post. Choose whether members can keep one or several roles and whether removing a reaction removes its role. Open the group to assign a role to each Unicode emoji. An emoji can belong to one group per post.
+
+### Moderation
+
+Set rules in **Moderation** and enable the feature. Administrators, bots, and webhook messages are exempt from automatic moderation. Blocked content and reactions are excluded from Leonof’s points, reaction roles, and Showcase handling. If several rules match, Leonof uses the strongest action.
+
+- **Message spam** blocks the next message after a member reaches the limit in a rolling window. **Channel spam** triggers when the member reaches the configured number of distinct channels. **Reaction spam** blocks the next reaction after the limit is reached. Set a limit to zero to turn the rule off.
+- **Content blocklist** checks messages and edits for case-insensitive terms or phrases, one per line. Set one action for the whole list.
+- For spam and blocked content, choose **Block**, **Kick**, or **Timeout**. All three remove the offending message or reaction. Set the duration for timeouts.
+- **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invites, including edits. Allowlist mode requires every link to match a rule. Blocklist mode blocks a message when any link matches. Enter domains or Python regular expressions, one per line. Domain rules include subdomains. Expressions match the extracted URL. Link violations delete the message.
+
+Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation** in the activity log settings to record actions.
+
+### Leonof activity log
+
+Enable **Leonof activity log** and select a text or announcement channel visible only to administrators and Leonof. Choose which features to record. Each entry starts with the feature name and sends no pings. Turn the switch off to pause logging and keep the channel and selected features. Previously configured logs are enabled on upgrade.
+
+### Scheduled messages
+
+Enable **Scheduled messages** in **Feature switches** to send posts. Open its settings to create, edit, pause, or delete a post. Pick a text or announcement channel and a one-time, daily, or weekly schedule. Enter the date and 24-hour time, for example `2027-01-15 18:30 America/New_York`. Omit the time zone for UTC. Repeating posts keep their local time across daylight-saving changes.
+
+**Roles to ping** appends the selected roles to the end of the message on the same line. Roles must be mentionable or Leonof needs **Mention Everyone** in that channel. **Preview message** shows a draft or saved post privately without sending pings.
+
+Turning the feature off pauses delivery across the server. On re-enable, recurring posts resume at the next scheduled time and missed one-time posts show as **Skipped**. Servers with existing schedules keep the feature enabled on upgrade. While the feature is on, Leonof sends at most one overdue post per schedule after downtime. A failed send pauses that schedule and shows the reason in its settings.
+
+### Showcase
+
+Enable **Showcase**, then choose source channels, a destination, and a Unicode or server emoji. The first round opens after setup. The default schedule resets Monday at 00:00 UTC, with a minimum of three votes. **Edit schedule** sets the interval in days, time, time zone, and weekday for whole-week intervals. Schedule edits take effect after the current round.
+
+Leonof adds the voting emoji to posts with image or video attachments, direct media links that Discord recognizes, or animated `gifv` embeds with a video URL. At round close, Leonof counts one vote per member per post and ignores votes from bots and the author. The highest count wins, with earlier posts breaking ties. **Edit winners** can choose one winner per source channel. Each winner gets a separate announcement in the same destination, with media and a link to the original post.
+
+**Start round now** opens a waiting round, and **Include earlier posts** extends a shortened round back toward the scheduled start. Neither goes before the end of the latest round with a recorded winner. Members can vote on those earlier posts by adding the emoji. Changing the voting emoji requires `RESET` and voids the current round. Disabling Showcase also ends the round. After downtime, Leonof closes the overdue round and adds its emoji to eligible posts it missed in the current round.
+
+In **Edit voting**, set the minimum votes and optional reputation and currency awards. Currency must be enabled when the round closes. Leonof credits the award after publishing the announcement and records the currency in wallet history. To award reputation for votes as well, configure the same emoji under **Reputation reactions**. Use **Preview winner** with a message link and sample vote count to preview the announcement privately.
+
+### Currency and shop
+
+Enable **Currency and shop** and set the name and symbol in **Currency settings**. The default is Double Dollars (`$$`). Members can claim payday from **My wallet**, `/payday`, or a published dashboard with a claim button.
+
+- **Edit payday** sets the base amount, reset hour (0–23), and time zone. The default reset is midnight UTC. A base amount of zero turns off payday.
+- **Activity points for full bonus** adds up to five currency units based on points earned in the previous payday window. Leonof rounds down to whole units. With a threshold of 50, 30 points earn three units and 50 or more earn five. A threshold of zero turns off the bonus.
+- **Payday announcements** and **Shop announcements** are optional channel settings for claims and purchases. Purchase posts show the card with its owner badge when Leonof can attach the artwork.
+- **My wallet** shows your balance and transactions. **Gift currency** sends a whole amount to another member after confirmation. Administrators can use **Adjust currency** to add or remove currency.
+
+#### Collectibles
+
+1. Under **Manage shop**, choose a **Media storage channel**. Leonof needs permission to read its history and attach files. Keep the storage posts because they contain the original artwork.
+2. Add a card with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role.
+3. Use **Edit series** to set the collection name, series number, and card number. Card 2 in series 1 of Best Players displays `BestPlayers-01-02`. Renaming the collection updates its card IDs. Clear all three fields to make the card standalone.
+4. New cards are drafts. Use **Publish series** to list the drafts in the series or **Publish item** for a standalone card. Unlisting a card hides it from the shop and keeps existing ownership. Use **List item** to relist it.
+
+A member can buy one copy of a listed card. The purchase confirmation shows the wallet balance before and after payment. **Unique in this server** limits each card in a series to one owner across the server. That owner can use **Gift card** to transfer it and its purchase receipt. **Edit Unique badge** in Currency settings sets the Unicode emoji on unique cards. The default is ✨, and a blank value shows the text alone.
+
+In **Shop**, **Filter by series** selects a collection, then **Filter by series number** selects a series. **Manage shop** and **My collection** label these filters as collection and series. The admin filters include drafts and unlisted cards. **View in my collection** jumps straight to an owned shop card. In **My collection**, select a non-unique series to see how many published cards you own. A separate count appears if you own any unique cards.
+
+Owned card artwork includes the member’s display name, Discord username, and user ID. **Share to channel** posts the card with an optional message, a clickable owner mention, and shop buttons for the collection and series when available.
+
+Under **Edit series**, **5:7 portrait crop** gives the series a consistent aspect ratio. The default uses the original proportions. Set horizontal alignment to left, center, or right and vertical alignment to top, center, or bottom when uploading or in **Edit artwork**. Cropping uses the stored original and renders animated artwork as a still image.
+
+**Share series preview** posts a series to a text or announcement channel. **Fanned deck** is the default and shows up to 10 cards, with a stack for the rest. **Grid** shows up to 20 cards in rows of five. Counts include drafts and unlisted cards. The optional role picker appends a ping to the message. You can also use `<@&ROLE_ID>` in the text. **View series in shop** opens the private shop filtered to that series.
+
+In **Manage collections**, administrators can remove a card and refund the original buyer, including after a gift. Reserve attached roles for collectibles. Leonof rejects roles used by reaction roles or levels. After a purchase, gift, or refund, a member keeps the role while they own a card that grants it. Leonof retries failed role changes. Members can also use **Claim role** from their collection.
+
+#### Import a series
+
+Use **Manage shop → Import series**. Upload a ZIP with one UTF-8 CSV file and the card images. The `image` column gives the path from the ZIP root. Choose the collection, series number, and ownership setting in the form. For an existing series, use its current ownership setting and unused card numbers.
+
+```csv
+number,title,description,price,image,horizontal_alignment,vertical_alignment
+1,First Card,A short description,10,01.webp,left,top
+2,Second Card,,10,artwork/02.png,center,bottom
+```
+
+Required headers are `number`, `title`, `price`, and `image`. Headers are case-insensitive and allow spaces in place of underscores. Description and alignment columns may be blank or omitted. Alignment defaults to center.
+
+Use JPEG, PNG, WebP, or GIF. Each ZIP can contain up to 50 cards, with limits of 32 MiB each for the ZIP and total image size, and 256 KiB for the CSV. Individual uploads also follow Discord’s file size limit. Imported cards start as drafts. If the import stops partway through, remove the rows Leonof reports as imported before retrying.
+
+## Development
+
+Install from the repo in a virtual environment. Use pip 25.1 or newer for dependency groups. [pip dependency groups](https://pip.pypa.io/en/stable/user_guide/#dependency-groups)
 
 ```sh
-systemctl daemon-reload
-systemctl start leonof
+python -m pip install -e . --group dev
+ruff check path/to/edited.py
+python -m unittest discover -s tests -v
 ```

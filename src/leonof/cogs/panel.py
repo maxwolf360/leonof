@@ -41,7 +41,8 @@ from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import media_urls, message_from_link, message_view
 from leonof.scheduled_messages import (
-    FREQUENCIES, ScheduledMessages, delivery_channel, next_send, parse_schedule_time, scheduled_post_text,
+    FREQUENCIES, SKIPPED_WHILE_DISABLED, ScheduledMessages, delivery_channel, next_send, parse_schedule_time,
+    scheduled_enabled_settings, scheduled_post_text,
 )
 from leonof.settings_transfer import (
     FEATURES as TRANSFER_FEATURES,
@@ -66,8 +67,8 @@ PAGES = {
     "status": "Ping bot",
     "settings": "Server settings",
     "features": "Feature switches",
-    "welcome": "Welcome settings",
-    "points_settings": "Points settings",
+    "welcome": "Welcome messages",
+    "points_settings": "Points",
     "reputation": "Reputation reactions",
     "activity": "Activity awards",
     "leveling": "Levels and roles",
@@ -117,11 +118,14 @@ SETTINGS_PARENTS = {
 }
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"settings"}
 FEATURES = {
-    "moderation": ("Moderation", "moderation", "Set spam limits, filter links and content, and manage moderation actions."),
-    "welcome": ("Welcome messages", "welcome", "Greet new members and remove their welcome messages when they leave."),
-    "reputation": ("Points", "points_settings", "Set up reputation and activity awards, levels, and announcements."),
-    "reaction_roles": ("Reaction roles", "reaction_roles", "Publish posts and let members pick roles by reacting."),
-    "currency": ("Currency", "currency_settings", "Configure payday and manage member wallets and collectibles."),
+    "moderation": ("moderation", "Set spam limits, filter links and content, and manage moderation actions."),
+    "welcome": ("welcome", "Greet new members and remove their welcome messages when they leave."),
+    "reputation": ("points_settings", "Set up reputation and activity awards, levels, and announcements."),
+    "reaction_roles": ("reaction_roles", "Publish posts and let members pick roles by reacting."),
+    "currency": ("currency_settings", "Configure payday and manage member wallets and collectibles."),
+    "scheduled_messages": ("scheduled_messages", "Send one-time or recurring reminders."),
+    "showcase": ("showcase", "Feature the image or video post with the most votes."),
+    "panel": ("activity_log", "Record selected bot actions in an administrator-only channel."),
 }
 TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
 MESSAGE_CHANNELS = [
@@ -139,6 +143,7 @@ COLLECTIBLES_PER_PAGE = 3
 # Reserve space for headings, status messages, and navigation within Discord's 4,000-character limit.
 COLLECTIBLE_PAGE_TEXT_BUDGET = 3600
 COLLECTIBLE_ARTWORK_NOTICE = "\nArtwork unavailable. Use **Edit item** to upload an image."
+NO_DASHBOARD_FEATURES = "This server has no dashboard features enabled."
 CURVES = {
     "arcane": lambda level: 100 * level + 75,
     "disgaea": lambda level: 100 + 0.04 * level**3 + 0.8 * level**2 + 2 * level + 0.5,
@@ -238,6 +243,8 @@ def scheduled_status(message):
     if message["paused"]:
         return "Paused"
     if message["next_at"] is None:
+        if message["last_error"] == SKIPPED_WHILE_DISABLED:
+            return "Skipped"
         return "Delivery unconfirmed" if message["last_error"] else "Sent"
     return discord.utils.format_dt(message["next_at"], "f")
 
@@ -259,25 +266,85 @@ async def ephemeral(interaction, text):
         await interaction.response.send_message(**params)
 
 
+def member_dashboard_sections(*, points, currency, payday):
+    sections = []
+    if points:
+        sections.append((
+            "### Points and levels\nEarn reputation from reactions to your posts and activity points "
+            "by posting, sharing media, or reacting in eligible channels.",
+            [("points", "My points"), ("leaderboard", PAGES["leaderboard"]), ("rules", PAGES["rules"])],
+        ))
+    if currency:
+        wallet_text = "Use your wallet to check your balance, see transactions, or gift currency."
+        wallet_buttons = [("wallet", PAGES["wallet"])]
+        if payday:
+            wallet_text = f"Claim your daily allowance. {wallet_text}"
+            wallet_buttons.append(("payday", "Claim payday"))
+        sections.extend([
+            (f"### Currency\n{wallet_text}", wallet_buttons),
+            ("### Collectibles\nSpend server currency on cards and see what you own.",
+             [("collection", PAGES["collection"]), ("shop", PAGES["shop"])]),
+        ])
+    return sections
+
+
+def admin_dashboard_layout(container, features, button):
+    container.add_item(ui.Section(
+        ui.TextDisplay("### Feature switches\nChoose which features are enabled in this server."),
+        accessory=button("features", PAGES["features"], style=discord.ButtonStyle.primary),
+    ))
+    container.add_item(ui.TextDisplay("**Dashboard posts**"))
+    container.add_item(ui.ActionRow(
+        button("publish_dashboard", "Publish dashboard"), button("publish_settings", "Publish server settings"),
+    ))
+    container.add_item(ui.TextDisplay("### Configure features"))
+    for key, (page, description) in FEATURES.items():
+        if key in features:
+            container.add_item(ui.Section(
+                ui.TextDisplay(f"**{PAGES[page]}**\n{description}"), accessory=button(page, "Settings"),
+            ))
+    container.add_item(ui.ActionRow(
+        button("export_settings", "Export settings"), button("import_settings", "Import settings"),
+        button("status", PAGES["status"]),
+    ))
+
+
 class DashboardPost(ui.LayoutView):
-    def __init__(self, panel, text="## Dashboard", *, thumbnail=None, show_payday=False, admin=False):
+    def __init__(self, panel, text="## Dashboard", *, thumbnail=None, sections=(), admin_features=None):
         super().__init__(timeout=None)
-        button = ui.Button(
-            label="Open server settings" if admin else "Open dashboard", style=discord.ButtonStyle.primary,
-            custom_id="leonof:open-settings" if admin else "leonof:open-dashboard",
-        )
-        button.callback = panel.open_settings if admin else panel.open_dashboard
-        actions = ui.ActionRow(button)
-        if show_payday and not admin:
-            payday = ui.Button(label="Claim payday", custom_id="leonof:claim-payday")
-            payday.callback = panel.claim_payday
-            actions.add_item(payday)
         content = ui.TextDisplay(text)
         if thumbnail:
             content = ui.Section(content, accessory=ui.Thumbnail(thumbnail, description="Server icon"))
-        self.add_item(ui.Container(
-            content, actions, accent_color=discord.Color.blurple(),
-        ))
+        container = ui.Container(content, accent_color=discord.Color.blurple())
+        if admin_features is not None:
+            def admin_button(action, label, *, style=discord.ButtonStyle.secondary):
+                async def activate(interaction):
+                    await panel.open_admin_shortcut(interaction, action)
+
+                button = ui.Button(label=label, style=style, custom_id=f"leonof:settings:{action}")
+                button.callback = activate
+                return button
+
+            admin_dashboard_layout(container, admin_features, admin_button)
+        elif sections:
+            for description, entries in sections:
+                container.add_item(ui.TextDisplay(description))
+                actions = ui.ActionRow()
+                for page, label in entries:
+                    if page == "payday":
+                        button = ui.Button(label=label, custom_id="leonof:claim-payday")
+                        button.callback = panel.claim_payday
+                    else:
+                        async def open_page(interaction, *, page=page):
+                            await panel.open_panel(interaction, page)
+
+                        button = ui.Button(label=label, custom_id=f"leonof:dashboard:{page}")
+                        button.callback = open_page
+                    actions.add_item(button)
+                container.add_item(actions)
+        else:
+            container.add_item(ui.TextDisplay(NO_DASHBOARD_FEATURES))
+        self.add_item(container)
 
 
 class ShopBrowseButton(
@@ -317,8 +384,9 @@ class Panel(commands.Cog):
         self.showcase = Showcase(bot, self.guild_locks)
 
     async def cog_load(self):
-        self.dashboard_post = DashboardPost(self, show_payday=True)
-        self.settings_post = DashboardPost(self, "## Server settings", admin=True)
+        sections = member_dashboard_sections(points=True, currency=True, payday=True)
+        self.dashboard_post = DashboardPost(self, sections=sections)
+        self.settings_post = DashboardPost(self, "## Server settings", admin_features=FEATURES)
         self.bot.add_view(self.dashboard_post)
         self.bot.add_view(self.settings_post)
         self.bot.add_dynamic_items(ShopBrowseButton)
@@ -343,26 +411,43 @@ class Panel(commands.Cog):
     @app_commands.command(name="dashboard", description="Open your personal dashboard")
     @app_commands.guild_only()
     async def dashboard(self, interaction: discord.Interaction):
-        await self.open_dashboard(interaction)
+        await self.open_panel(interaction, "home")
 
     @app_commands.command(name="leonof", description="Open Leonof's server settings")
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
     async def leonof(self, interaction: discord.Interaction):
-        await self.open_settings(interaction)
-
-    async def open_settings(self, interaction: discord.Interaction):
-        if not interaction.permissions.administrator:
-            await ephemeral(interaction, "Server administrator permission is required.")
-            return
         await self.open_panel(interaction, "settings")
 
-    async def open_dashboard(self, interaction: discord.Interaction):
-        await self.open_panel(interaction, "home")
+    def dashboard_sections(self, guild_id):
+        settings = self.bot.guild_settings.get(guild_id, {})
+        points = settings.get("reputation")
+        currency = settings.get("currency")
+        return member_dashboard_sections(
+            points=points and points.settings.get("enabled"),
+            currency=currency and currency.settings.get("enabled"),
+            payday=currency and currency.settings.get("payday_amount", 0) > 0,
+        )
 
-    async def open_panel(self, interaction: discord.Interaction, page, **state):
+    async def panel_available(self, interaction, *, admin):
+        if admin and not interaction.permissions.administrator:
+            await ephemeral(interaction, "Server administrator permission is required.")
+            return False
         if interaction.guild is None or interaction.guild_id not in self.bot.guild_settings:
             await ephemeral(interaction, "Leonof is still loading settings for this server. Try again shortly.")
+            return False
+        return True
+
+    async def open_admin_shortcut(self, interaction, action):
+        if action in ADMIN_PAGES:
+            await self.open_panel(interaction, action)
+        elif await self.panel_available(interaction, admin=True):
+            panel = PanelView(self, interaction, "settings")
+            button = panel.admin_dashboard_button(action, private_response=True)
+            await button.callback(interaction)
+
+    async def open_panel(self, interaction: discord.Interaction, page, **state):
+        if not await self.panel_available(interaction, admin=page in ADMIN_PAGES):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         await PanelView(self, interaction, page, **state).render(interaction)
@@ -541,7 +626,7 @@ class PanelView(ui.LayoutView):
             self.text(status)
         await getattr(self, f"show_{self.page}")(interaction)
         if self.page != root:
-            navigation = [self.link(parent, f"Back to {PAGES[parent].lower()}") if admin else self.link(root, "Home")]
+            navigation = [self.link(parent, f"Back to {PAGES[parent].lower()}")]
             if self.page != "manage_shop":
                 if parent != root:
                     navigation.append(self.link(root))
@@ -559,10 +644,13 @@ class PanelView(ui.LayoutView):
         await interaction.response.defer()
         await PanelView(self.cog, interaction, page, session=self._session, **state).render(interaction)
 
-    async def change(self, interaction, action):
+    async def change(self, interaction, action, *, private_response=False):
         if not await self.interaction_check(interaction):
             return
-        await interaction.response.defer()
+        if private_response:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        else:
+            await interaction.response.defer()
         try:
             async with self.cog.guild_locks[self.guild.id]:
                 status = await action()
@@ -582,13 +670,13 @@ class PanelView(ui.LayoutView):
             schedule_id=self.schedule_id, shop_filters=self.shop_filters, channel_id=self.channel_id, session=self._session,
         ).render(interaction, None if purchase or gift else status)
 
-    def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary, summary=None):
+    def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary, summary=None, private_response=False):
         async def open_form(interaction):
             if not await self.interaction_check(interaction):
                 return
 
             async def submit(event, *values):
-                await self.change(event, lambda: action(event, *values))
+                await self.change(event, lambda: action(event, *values), private_response=private_response)
 
             text = await summary() if summary else None
             modal = PanelForm(label, deepcopy(fields), submit, self.interaction_check, summary=text)
@@ -617,6 +705,8 @@ class PanelView(ui.LayoutView):
         for feature in TRANSFER_FEATURES:
             if feature == "showcase":
                 snapshots[feature] = await self.cog.showcase.settings(self.guild.id)
+            elif feature == "scheduled_messages":
+                snapshots[feature] = await self.cog.scheduled.settings(self.guild.id)
             elif extension := self.extension("panel" if feature == "activity_log" else feature):
                 snapshots[feature] = extension.settings
         return snapshots
@@ -683,6 +773,8 @@ class PanelView(ui.LayoutView):
             changes["showcase"] = await self.cog.showcase.resolve_settings_changes(
                 self.guild, snapshots["showcase"], changes["showcase"],
             )
+        if "scheduled_messages" in changes:
+            changes["scheduled_messages"] = scheduled_enabled_settings(changes["scheduled_messages"]["enabled"])
         return preview, changes
 
     async def show_import_preview(self, interaction, document, selected, preview):
@@ -708,7 +800,7 @@ class PanelView(ui.LayoutView):
                         raise ValueError("Settings changed since the preview. Upload the file again to review.")
                     await apply_settings(self.bot.db, self.guild.id, changes)
                     for feature, fields in preview.changes.items():
-                        if feature != "showcase":
+                        if feature not in ("showcase", "scheduled_messages"):
                             extension = self.extension("panel" if feature == "activity_log" else feature)
                             extension.settings = extension.settings | fields
                 status = "Settings imported. Reopen Server settings to see the changes."
@@ -791,67 +883,43 @@ class PanelView(ui.LayoutView):
             self.select(ui.Select(placeholder="Remove configured channels", options=options, max_values=len(options)), remove_configured)
 
     async def show_home(self, interaction):
-        member = interaction.user
-        reputation = self.extension("reputation")
-        currency = self.extension("currency")
-        summary = []
-        if reputation:
-            points = DbReputationPoints(self.bot.db, self.guild.id)
-            balance = await points.read(self.owner) or {"points_received": 0, "activity_points": 0}
-            settings = reputation.settings
-            level = bisect.bisect(settings["levels"], level_points(settings, balance))
-            summary.extend([
-                f"**Reputation points:** {balance['points_received'] or 0:,}",
-                f"**Activity points:** {balance['activity_points']:,}",
-                f"**Level:** {level}",
-            ])
-        if currency:
-            db = self.bot.get_cog("Currency").db(self.guild.id)
-            wallet = await db.wallet(self.owner)
-            summary.append(f"**Wallet:** {amount_label(wallet['balance'], currency.settings)}")
+        sections = self.cog.dashboard_sections(self.guild.id)
+        if not sections:
+            self.text(NO_DASHBOARD_FEATURES)
+        for description, entries in sections:
+            self.text(description)
+            self.row(*(
+                self.button(label, self.claim_dashboard_payday) if page == "payday" else self.link(page, label)
+                for page, label in entries
+            ))
 
-        self.section("\n".join(summary) or "No balances are available in this server.", avatar_thumbnail(member))
-        if summary:
-            self.container.add_item(ui.Separator())
+    async def claim_dashboard_payday(self, interaction):
+        if await self.interaction_check(interaction):
+            await self.cog.claim_payday(interaction)
 
-        if reputation:
-            self.text("### Points and levels")
-            self.row(
-                self.link("points", "My points"),
-                self.link("leaderboard"),
-                self.link("rules"),
-            )
-        if currency:
-            self.text("### Collectibles")
-            self.row(self.link("wallet"), self.link("collection"), self.link("shop"))
-
-    def dashboard_post_form(self, *, admin=False):
+    def dashboard_post_form(self, *, admin=False, private_response=False):
         post_type = "server settings" if admin else "dashboard"
 
         async def publish_dashboard(event, channels, body):
             channel = delivery_channel(self.guild, channels[0].id, ())
             name = title(self.guild.name)
-            currency = self.extension("currency")
-            currency_enabled = currency is not None and currency.settings["enabled"]
             body = body.strip()
+            sections = ()
+            admin_features = None
             if admin:
                 heading = f"{name} Server Settings"
-                body = body or "Open Leonof’s server settings. Administrator permission is required."
+                body = body or "Administrator permission is required."
+                admin_features = self.available_admin_features()
             else:
                 heading = f"{name} Dashboard"
-            if not admin and not body:
-                body = f"Your personal dashboard for {name}."
-                reputation = self.extension("reputation")
-                if reputation and reputation.settings["enabled"]:
-                    if currency_enabled:
-                        body += "\n\nUse it to view your points, level, and ranking, explore the shop and collect items, and more!"
-                    else:
-                        body += "\n\nUse it to view your points, level, ranking, and more!"
+                sections = self.cog.dashboard_sections(self.guild.id)
+            text = f"## {heading}\n{body}" if body else f"## {heading}"
             icon = self.guild.icon
             view = DashboardPost(
-                self.cog, f"## {heading}\n{body}", thumbnail=icon.url if icon else None, admin=admin,
-                show_payday=not admin and currency_enabled and currency.settings["payday_amount"] > 0,
+                self.cog, text, thumbnail=icon.url if icon else None, sections=sections, admin_features=admin_features,
             )
+            if view.content_length() > 4000:
+                raise ValueError("Shorten the introductory text so it fits alongside the dashboard sections.")
             # The registered view handles clicks from every dashboard post.
             view.stop()
             post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
@@ -863,26 +931,34 @@ class PanelView(ui.LayoutView):
         return self.form(f"Publish {post_type}", [
             ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
             ("Introductory text (optional)", text_input(limit=3600, paragraph=True, required=False)),
-        ], publish_dashboard)
+        ], publish_dashboard, private_response=private_response)
+
+    async def feature_settings(self):
+        settings = {
+            "scheduled_messages": await self.cog.scheduled.settings(self.guild.id),
+            "showcase": await self.cog.showcase.settings(self.guild.id),
+        }
+        for key in FEATURES:
+            if key not in settings and (extension := self.extension(key)):
+                settings[key] = extension.settings
+        return settings
+
+    def available_admin_features(self):
+        return {"scheduled_messages", "showcase"} | {key for key in FEATURES if self.extension(key)}
+
+    def admin_dashboard_button(
+        self, action, label=None, *, style=discord.ButtonStyle.secondary, private_response=False,
+    ):
+        if action in ("publish_dashboard", "publish_settings"):
+            return self.dashboard_post_form(admin=action == "publish_settings", private_response=private_response)
+        if action == "export_settings":
+            return self.export_button()
+        if action == "import_settings":
+            return self.import_button()
+        return self.link(action, label, style=style)
 
     async def show_settings(self, interaction):
-        self.section(
-            "### Feature switches\nChoose which features are enabled in this server.",
-            self.link("features", style=discord.ButtonStyle.primary),
-        )
-        self.text("**Dashboard posts**")
-        self.row(self.dashboard_post_form(), self.dashboard_post_form(admin=True))
-        self.text("### Configure features")
-        for extension, (label, page, description) in FEATURES.items():
-            if self.extension(extension):
-                self.section(f"**{label}**\n{description}", self.link(page, "Settings"))
-        self.section("**Scheduled messages**\nSend one-time or recurring reminders.",
-                     self.link("scheduled_messages", "Settings"))
-        self.section("**Showcase**\nFeature the image or video post with the most votes.",
-                     self.link("showcase", "Settings"))
-        self.section("**Leonof activity log**\nRecord selected bot actions in an administrator-only channel.",
-                     self.link("activity_log", "Settings"))
-        self.row(self.export_button(), self.import_button(), self.link("status"))
+        admin_dashboard_layout(self.container, self.available_admin_features(), self.admin_dashboard_button)
 
     async def show_activity_log(self, interaction):
         extension = self.extension("panel")
@@ -892,8 +968,9 @@ class PanelView(ui.LayoutView):
         settings = extension.settings
         channel_id = settings["channel_id"]
         channel = self.guild.get_channel(channel_id) if channel_id else None
-        self.text(f"**Log channel:** {channel_name(channel_id)}\n"
-                  "Choose which actions to record. Clear the channel or the feature selection to pause logging.")
+        self.text(f"**Status:** {toggle_status(settings['enabled'])}\n"
+                  f"**Log channel:** {channel_name(channel_id)}\n"
+                  "Choose which actions to record. Use Feature switches to pause or resume the log.")
         if channel_id:
             try:
                 log_channel(self.guild, channel_id)
@@ -923,6 +1000,9 @@ class PanelView(ui.LayoutView):
         ]), set_features)
 
     async def show_scheduled_messages(self, interaction):
+        settings = await self.cog.scheduled.settings(self.guild.id)
+        if not settings["enabled"]:
+            self.text("Scheduled messages are off. Turn them on in Feature switches to send posts.")
         messages = await self.cog.scheduled.list(self.guild.id)
         start = self.list_page([
             f"**{title(message['body'].splitlines()[0][:50])}** · <#{message['channel_id']}> · {scheduled_status(message)}"
@@ -1053,37 +1133,39 @@ class PanelView(ui.LayoutView):
         ], save)
 
     async def show_features(self, interaction):
-        for extension, (label, _, _) in FEATURES.items():
-            feature = self.extension(extension)
-            if feature:
-                state = toggle_status(feature.settings["enabled"])
-                self.section(f"**{label}**\n{state}", self.toggle(extension, "enabled", label))
-        showcase = await self.cog.showcase.settings(self.guild.id)
+        settings = await self.feature_settings()
+        for key, (page, _) in FEATURES.items():
+            if key not in settings:
+                continue
+            feature = settings[key]
+            enabled = feature["enabled"]
+            label = PAGES[page]
+            heading = f"**{label}**"
+            if enabled and key == "showcase" and feature["starts_at"] is None:
+                heading += "\nSetup required"
+            if enabled and key == "panel" and not (feature["channel_id"] and feature["features"]):
+                heading += "\nSetup required"
 
-        async def toggle_showcase(event):
-            async def action():
-                enabled = not (await self.cog.showcase.settings(self.guild.id))["enabled"]
-                await self.cog.showcase.save(self.guild, {"enabled": enabled})
-                return f"Showcase is {toggle_status(enabled).lower()}."
+            if key in ("showcase", "scheduled_messages"):
+                async def update(event, *, key=key, label=label):
+                    async def action():
+                        if key == "showcase":
+                            enabled = not (await self.cog.showcase.settings(self.guild.id))["enabled"]
+                            await self.cog.showcase.save(self.guild, {"enabled": enabled})
+                        else:
+                            enabled = not (await self.cog.scheduled.settings(self.guild.id))["enabled"]
+                            changes = scheduled_enabled_settings(enabled)
+                            await apply_settings(self.bot.db, self.guild.id, {"scheduled_messages": changes})
+                        return f"{label} is {toggle_status(enabled).lower()}."
 
-            await self.change(event, action)
+                    await self.change(event, action)
 
-        enabled = showcase["enabled"]
-        state = "On · Setup required" if enabled and showcase["starts_at"] is None else toggle_status(enabled)
-        self.section(
-            f"**Showcase**\n{state}",
-            self.button("Disable showcase" if enabled else "Enable showcase", toggle_showcase,
-                        style=discord.ButtonStyle.secondary if enabled else discord.ButtonStyle.success),
-        )
-        reputation = self.extension("reputation")
-        if reputation:
-            self.container.add_item(ui.Separator())
-            self.text("### Reputation announcements\nThese switches apply when Points is on.")
-            for key, label in (
-                ("announcements", "Level and role announcements"), ("verbose_messages", "Reputation point updates"),
-            ):
-                state = toggle_status(reputation.settings[key])
-                self.section(f"**{label}**\n{state}", self.toggle("reputation", key, label))
+                verb = "Disable" if enabled else "Enable"
+                style = discord.ButtonStyle.secondary if enabled else discord.ButtonStyle.success
+                button = self.button(f"{verb} {label.lower()}", update, style=style)
+            else:
+                button = self.toggle(key, "enabled", label)
+            self.section(heading, button)
 
     async def show_moderation(self, interaction):
         settings = self.extension("moderation").settings
@@ -1201,7 +1283,7 @@ class PanelView(ui.LayoutView):
             f"{title(settings['time_zone'])}"
         )
         if settings["currency_award"] and not (currency and currency.settings["enabled"]):
-            self.text("Enable currency in Feature switches to pay Showcase currency awards.")
+            self.text("Enable Currency and shop in Feature switches to pay Showcase currency awards.")
         if settings["starts_at"] is not None:
             now = discord.utils.utcnow()
             current = settings["starts_at"] <= now
@@ -1999,7 +2081,7 @@ class PanelView(ui.LayoutView):
             text = f"{event.user.mention} shared an item from their collection."
             if body := body.strip():
                 text += f"\n\n{body}"
-            view = message_view(f"{text}\n{details}", thumbnail=event.user.display_avatar.url, image=image)
+            view = message_view(f"{text}\n{details}", image=image)
             actions = ui.ActionRow()
             if collection := item["collection_key"]:
                 actions.add_item(ShopBrowseButton("collection", ShopBrowseButton.link_key(self.guild.id, collection)))
@@ -2578,11 +2660,17 @@ class PanelView(ui.LayoutView):
 
     async def show_announcements(self, interaction):
         settings = self.extension("reputation").settings
-        self.text("Activity point changes update levels and roles silently.")
-        self.text(f"### Level and role announcements\n{channel_name(settings['announcements_channel_id'])}")
-        self.channel_setting("reputation", "announcements_channel_id", "Level and role announcements channel")
-        self.text(f"### Reputation point updates\n{channel_name(settings['verbose_messages_channel_id'])}")
-        self.channel_setting("reputation", "verbose_messages_channel_id", "Reputation point updates channel")
+        self.text("Announcements apply when Points is on. Activity point changes update levels and roles silently.")
+        for key, label in (
+            ("announcements", "Level and role announcements"), ("verbose_messages", "Reputation point updates"),
+        ):
+            field = f"{key}_channel_id"
+            status = toggle_status(settings[key])
+            self.section(
+                f"### {label}\n{status} · {channel_name(settings[field])}",
+                self.toggle("reputation", key, label),
+            )
+            self.channel_setting("reputation", field, f"{label} channel")
 
     async def show_point_tools(self, interaction):
         settings = self.extension("reputation").settings

@@ -1,25 +1,16 @@
 import argparse
-import bisect
 import discord
-import json
 import logging
-import os
 import psycopg
 import sys
 import tomllib
 
-from collections.abc import Iterator
 from datetime import datetime, timezone
 from discord.utils import setup_logging
-from logging import handlers
 from pathlib import Path
 from psycopg import sql
-from psycopg.rows import DictRow, dict_row
+from psycopg.rows import dict_row
 from tomllib import TOMLDecodeError
-
-
-class LeonofException(Exception):
-    pass
 
 
 class Logger():
@@ -27,7 +18,6 @@ class Logger():
         self.logger = logging.getLogger(__name__)
         stream_handler = logging.StreamHandler()
         setup_logging(handler=stream_handler)
-        # self.logger.addHandler(stream_handler)
         # May be overriden later if the -v argument is used
         self.logger.setLevel("INFO")
 
@@ -135,7 +125,7 @@ class LeonofGuild():
         """
         async with self.db.cursor(row_factory=dict_row) as cur:
             logger.debug(f"Creating guild record for guild {self.guild.id} if it doesn't already exist")
-            res = await cur.execute(
+            await cur.execute(
                 "INSERT INTO guilds (guild_id, name, install_date) VALUES (%s, %s, %s) ON CONFLICT (guild_id) DO NOTHING",
                 (self.guild.id, self.guild.name, datetime.now(tz=timezone.utc))
             )
@@ -153,7 +143,7 @@ class LeonofGuildMember():
         """
         async with self.db.cursor(row_factory=dict_row) as cur:
             logger.debug(f"Creating member record for member {self.member.id} and guild {self.guild.id} if it doesn't already exist")
-            res = await cur.execute(
+            await cur.execute(
                 "INSERT INTO guild_members (member_id, guild_id, global_name) VALUES (%s, %s, %s) ON CONFLICT (member_id, guild_id) DO NOTHING",
                 (self.member.id, self.guild.id, self.member.global_name)
             )
@@ -213,14 +203,3 @@ class LeonofExtensionSettings():
                 logger.error(f"Could not update {table} for guild {self.guild.id}. The settings row is missing.")
                 raise ValueError("This server’s settings for this feature are missing from the database.")
             self.settings = settings
-
-
-class LeonofError(Exception):
-    pass
-
-def make_ordinal(number: int):
-    if 11 <= (number % 100) <= 13:
-        suffix = "th"
-    else:
-        suffix = ["th", "st", "nd", "rd", "th"][min(number % 10, 4)]
-    return f"{number}{suffix}"

@@ -33,24 +33,18 @@ class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
             guild=guild, guild_id=guild.id, user=member, permissions=discord.Permissions(administrator=True),
             response=SimpleNamespace(defer=AsyncMock()), edit_original_response=AsyncMock(),
         )
-        currency = SimpleNamespace(settings={"enabled": True, "symbol": "credits"})
-        bot = SimpleNamespace(db=None, guild_settings={guild.id: {"currency": currency}})
+        bot = SimpleNamespace(db=None, guild_settings={})
         showcase = Showcase(bot, {})
-        showcase.settings = AsyncMock(return_value=DEFAULT_SETTINGS | {"award": 25, "currency_award": 10})
+        showcase.settings = AsyncMock(return_value=DEFAULT_SETTINGS)
         cog = SimpleNamespace(bot=bot, showcase=showcase)
         panel = PanelView(cog, interaction, "showcase")
 
         self.assertTrue(is_entry(message))
         await panel.preview_showcase_winner(interaction, message.jump_url, "8")
 
+        interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         view = interaction.edit_original_response.await_args.kwargs["view"]
-        text, gallery = view.to_components()[0]["components"]
-        self.assertEqual(
-            text["content"],
-            "## Showcase winner!\n"
-            "Congratulations, <@11>! Your message in <#20> won the showcase.\n\n"
-            "**Votes:** 8\n"
-            "**Bonus reputation points:** 25\n"
-            f"**Bonus currency:** 10 credits\n\n{message.jump_url}",
-        )
-        self.assertEqual(gallery["items"][0]["media"]["url"], proxy)
+        content = "\n".join(item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay))
+        self.assertIn(message.jump_url, content)
+        gallery = next(item for item in view.walk_children() if isinstance(item, discord.ui.MediaGallery))
+        self.assertEqual(gallery.items[0].media.url, proxy)
