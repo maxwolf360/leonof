@@ -1,6 +1,6 @@
 CREATE FUNCTION shop_import_draft(
     target_guild bigint, name text, series int, number int, unique_series boolean,
-    card_title text, card_description text, artwork_url text, card_price int
+    item_title text, item_description text, artwork_url text, item_price int
 ) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE
     key text := lower(replace(name, ' ', ''));
@@ -19,7 +19,7 @@ BEGIN
     END IF;
 
     INSERT INTO shop_items (guild_id, collection_name, series_number, collectible_number, title, description, image, price)
-    VALUES (target_guild, name, series, number, card_title, card_description, artwork_url, card_price);
+    VALUES (target_guild, name, series, number, item_title, item_description, artwork_url, item_price);
     IF unique_series AND NOT already_unique THEN
         INSERT INTO shop_unique_series VALUES (target_guild, key, series);
     END IF;

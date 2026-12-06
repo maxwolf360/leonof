@@ -198,11 +198,11 @@ class DbCurrency:
         )
         return await cur.fetchone()
 
-    async def import_draft(self, name, series_number, unique, card, image):
+    async def import_draft(self, name, series_number, unique, item, image):
         cur = await self.db.execute(
             "SELECT shop_import_draft(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (self.guild_id, name, series_number, card.number, unique, card.title, card.description, image, card.price,
-             card.horizontal_alignment, card.vertical_alignment),
+            (self.guild_id, name, series_number, item.number, unique, item.title, item.description, image, item.price,
+             item.horizontal_alignment, item.vertical_alignment),
         )
         return (await cur.fetchone())[0]
 

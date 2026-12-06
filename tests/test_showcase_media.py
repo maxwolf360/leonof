@@ -10,7 +10,7 @@ from leonof.showcase import DEFAULT_SETTINGS, Showcase, is_entry
 
 class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
     async def test_preview_and_showcase_accept_a_resigned_discord_media_link(self):
-        path = "/attachments/100/200/card.png"
+        path = "/attachments/100/200/image.png"
         original = f"https://cdn.discordapp.com{path}?ex=old&is=old&hm=old&"
         refreshed = f"https://cdn.discordapp.com{path}?ex=new&is=new&hm=new&"
         proxy = f"https://media.discordapp.net{path}?ex=new&is=new&hm=new&"

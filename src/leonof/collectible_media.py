@@ -8,7 +8,7 @@ from aiohttp import ClientError
 from PIL import Image
 
 from leonof.collectibles import (
-    CARD_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_card, render_series_preview,
+    ARTWORK_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_artwork, render_series_preview,
     series_preview_thumbnail,
 )
 from leonof.messages import message_from_link
@@ -59,15 +59,15 @@ async def load_collectible_image(bot, guild, item, owner=None, *, unique=False, 
         filename = collectible_image_filename(urlsplit(media.url).path, media.content_type, stem=stem)
         # discord.py does not bind a connection state to media parsed from message components.
         image = await bot.http.get_from_cdn(media.url)
-        card = await asyncio.to_thread(
-            render_collectible_card, image, collectible_id(item), owner, unique=unique, unique_emoji=unique_emoji,
+        rendered = await asyncio.to_thread(
+            render_collectible_artwork, image, collectible_id(item), owner, unique=unique, unique_emoji=unique_emoji,
             crop=item.get("crop_artwork", False),
             alignment=(item.get("horizontal_alignment", "center"), item.get("vertical_alignment", "center")),
         )
-        if card is not None:
-            image = card
-            filename = f"{stem}.{CARD_FORMAT.lower()}"
-        if (owner and card is None) or len(image) > budget:
+        if rendered is not None:
+            image = rendered
+            filename = f"{stem}.{ARTWORK_FORMAT.lower()}"
+        if (owner and rendered is None) or len(image) > budget:
             return media.url
         return discord.File(BytesIO(image), filename=filename)
     except (ValueError, discord.DiscordException, ClientError, TimeoutError) as error:
@@ -76,20 +76,20 @@ async def load_collectible_image(bot, guild, item, owner=None, *, unique=False, 
 
 
 async def load_series_preview(bot, guild, items, *, unique_emoji, budget, layout="grid", series_total=None):
-    cards = []
+    thumbnails = []
     for item in items:
         image = await load_collectible_image(bot, guild, item, unique=item["unique_series"], unique_emoji=unique_emoji)
         if not isinstance(image, discord.File):
             raise ValueError(f"Could not load artwork for {collectible_id(item)}.")
         try:
-            cards.append(await asyncio.to_thread(series_preview_thumbnail, image.fp.read()))
+            thumbnails.append(await asyncio.to_thread(series_preview_thumbnail, image.fp.read()))
         except (OSError, ValueError, Image.DecompressionBombError):
             raise ValueError(f"Could not render artwork for {collectible_id(item)}.") from None
         finally:
             image.close()
     preview = await asyncio.to_thread(
-        render_series_preview, cards, layout=layout, series_total=series_total, budget=budget,
+        render_series_preview, thumbnails, layout=layout, series_total=series_total, budget=budget,
     )
     if preview.getbuffer().nbytes > budget:
         raise ValueError("The series preview exceeds this server’s upload limit.")
-    return discord.File(preview, filename=f"series-preview.{CARD_FORMAT.lower()}")
+    return discord.File(preview, filename=f"series-preview.{ARTWORK_FORMAT.lower()}")

@@ -98,7 +98,7 @@ class Currency(commands.Cog):
         await LeonofGuildMember(self.bot.db, member, member.guild).async_init()
         await db.create_wallet(member.id)
 
-    async def announce_activity(self, member, amount, *, purchase=None):
+    async def announce_activity(self, member, amount, *, purchase=None, activity_bonus=0):
         guild = member.guild
         settings = self.settings(guild.id)
         field = "payday_announcements_channel_id" if purchase is None else "shop_announcements_channel_id"
@@ -114,6 +114,8 @@ class Currency(commands.Cog):
             thumbnail = None
             if purchase is None:
                 text = f"💰 {member.mention} collected their payday of **{value}**!"
+                if activity_bonus:
+                    text += f"\n**Activity bonus:** {amount_label(activity_bonus, settings)}"
             else:
                 items = await self.db(guild.id).items(member.id, owned_only=True, item_id=purchase.item_id)
                 item = items[0] if items else {}
@@ -183,7 +185,7 @@ class Currency(commands.Cog):
             amount, bonus = payment
             await log_activity(self.bot, member.guild, "currency",
                                f"{member.mention} claimed payday of {amount_label(amount, settings)}.")
-            await self.announce_activity(member, amount)
+            await self.announce_activity(member, amount, activity_bonus=bonus)
             result = f"💰 Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
             if bonus:
                 result += f"\n**Activity bonus:** {amount_label(bonus, settings)}"

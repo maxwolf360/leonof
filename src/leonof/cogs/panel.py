@@ -282,7 +282,7 @@ def member_dashboard_sections(*, points, currency, payday):
             wallet_buttons.append(("payday", "Claim payday"))
         sections.extend([
             (f"### Currency\n{wallet_text}", wallet_buttons),
-            ("### Collectibles\nSpend server currency on cards and see what you own.",
+            ("### Collectibles\nBuy items with server currency and see what you own.",
              [("collection", PAGES["collection"]), ("shop", PAGES["shop"])]),
         ])
     return sections
@@ -1609,7 +1609,7 @@ class PanelView(ui.LayoutView):
         async def edit_badge(event, value):
             value = unicode_emoji(value) if value.strip() else ""
             if value and not await asyncio.to_thread(supports_badge_emoji, value):
-                raise ValueError("Choose an emoji supported by the card font.")
+                raise ValueError("Choose an emoji supported by the artwork font.")
             return await self.save("currency", {"unique_badge_emoji": value})
 
         currency_form = self.form("Edit currency", [
@@ -1755,7 +1755,7 @@ class PanelView(ui.LayoutView):
                     )
                     if purchase["role_id"]:
                         self.text(f"**Included role:** <@&{purchase['role_id']}>\n"
-                                  "The member keeps it if another card grants it.")
+                                  "The member keeps it if another collectible grants it.")
 
                     async def confirm(event):
                         async def refund():
@@ -1830,7 +1830,7 @@ class PanelView(ui.LayoutView):
                     self.guild.id, item["collection_key"], item["series_number"] if by_series else None,
                 ) == key), None)
                 if selected is None:
-                    self.text(f"This {scope} has no cards available in the shop.")
+                    self.text(f"This {scope} has no items available in the shop.")
                     self.row(self.link("shop", "Browse shop"))
                     return
                 self.shop_filters = ShopFilters(
@@ -1859,7 +1859,7 @@ class PanelView(ui.LayoutView):
                 self.text("This collectible is no longer in your collection.")
             unique_count = sum(item["unique_series"] for item in items)
             if unique_count:
-                label = "unique card" if unique_count == 1 else "unique cards"
+                label = "unique collectible" if unique_count == 1 else "unique collectibles"
                 self.text(f"{self.unique_badge_emoji()} {unique_count:,} {label}".lstrip())
             items = self.filter_shop_items(items)
             if items and self.shop_filters.number is not None and not items[0]["unique_series"]:
@@ -2024,7 +2024,7 @@ class PanelView(ui.LayoutView):
                     async def gift(event, members):
                         return await currency.gift_quote(event.user, item["item_id"], members[0].id)
 
-                    controls.append(self.form("Gift card", [("Recipient", ui.UserSelect())], gift))
+                    controls.append(self.form("Gift collectible", [("Recipient", ui.UserSelect())], gift))
             if item["role_pending"]:
                 async def claim_role(event):
                     async def action():
@@ -2051,12 +2051,12 @@ class PanelView(ui.LayoutView):
         member_permissions = channel.permissions_for(member)
         if (not member_permissions.view_channel or not getattr(member_permissions, permission)
                 or (in_thread and channel.locked and not member_permissions.manage_threads)):
-            raise ValueError("You can share cards in channels where you can post.")
+            raise ValueError("You can share collectibles in channels where you can post.")
         if in_thread and channel.type == discord.ChannelType.private_thread and not member_permissions.manage_threads:
             try:
                 await channel.fetch_member(member.id)
             except (discord.Forbidden, discord.NotFound):
-                raise ValueError("You can share cards in private threads you’ve joined.") from None
+                raise ValueError("You can share collectibles in private threads you’ve joined.") from None
         bot_permissions = channel.permissions_for(self.guild.me)
         if not (bot_permissions.view_channel and getattr(bot_permissions, permission) and bot_permissions.attach_files):
             raise ValueError("Leonof needs permission to send messages and attach files in the selected channel.")
@@ -2127,8 +2127,8 @@ class PanelView(ui.LayoutView):
                 "Share series preview", [
                     ("Share to channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
                     ("Collection and series", ui.Select(options=choices(options, selected))),
-                    ("Layout (includes drafts and unlisted cards)", ui.Select(options=choices({
-                        "fan": "Fanned deck", "grid": "Grid",
+                    ("Layout (includes drafts and unlisted items)", ui.Select(options=choices({
+                        "fan": "Fanned layout", "grid": "Grid",
                     }, "fan"))),
                     ("Message (optional)", text_input(limit=3600, paragraph=True, required=False)),
                     ("Role to ping (optional)", ui.RoleSelect(min_values=0)),
@@ -2285,34 +2285,36 @@ class PanelView(ui.LayoutView):
                 raise ValueError("Split the import into ZIP files of at most 32 MiB each.")
             channel = await self.collectible_storage_channel()
             data = await archive.read()
-            cards = await asyncio.to_thread(read_collectible_zip, data, self.guild.filesize_limit)
+            items = await asyncio.to_thread(read_collectible_zip, data, self.guild.filesize_limit)
             existing_unique, numbers = await db.import_series_state(name, series)
             if (numbers or existing_unique) and existing_unique != unique:
                 raise ValueError("Choose the existing series’ ownership setting.")
-            taken = {card.number for card in cards}.intersection(numbers)
+            taken = {item.number for item in items}.intersection(numbers)
             if taken:
                 conflicts = ", ".join(str(number) for number in sorted(taken)[:8])
                 suffix = " and more" if len(taken) > 8 else ""
-                raise ValueError(f"Card numbers already in use in this series: {conflicts}{suffix}.")
+                raise ValueError(f"Collectible numbers already in use in this series: {conflicts}{suffix}.")
 
-            for index, card in enumerate(cards):
+            for index, item in enumerate(items):
                 try:
-                    file = discord.File(io.BytesIO(card.artwork), filename=f"collectible-image{card.extension}")
-                    image = await self.store_collectible_image(channel, file, card.title)
-                    if not await db.import_draft(name, series, unique, card, image):
+                    file = discord.File(io.BytesIO(item.artwork), filename=f"collectible-image{item.extension}")
+                    image = await self.store_collectible_image(channel, file, item.title)
+                    if not await db.import_draft(name, series, unique, item, image):
                         raise ValueError("The series ownership setting changed.")
                 except (discord.HTTPException, ClientError, TimeoutError, Error, ValueError) as error:
-                    logger.warning(f"Collectible import stopped at card {card.number} in guild {self.guild.id}: {error}")
-                    status = f"Imported {index} of {len(cards)} drafts. The import stopped at card #{card.number}."
+                    logger.warning(
+                        f"Collectible import stopped at item {item.number} in guild {self.guild.id}: {error}",
+                    )
+                    status = f"Imported {index} of {len(items)} drafts. The import stopped at item #{item.number}."
                     if isinstance(error, ValueError):
                         status += f" {error}"
                     if index:
                         await log_activity(self.bot, self.guild, "collectibles",
-                                           f"{event.user.mention} imported {index:,} of {len(cards):,} drafts into "
+                                           f"{event.user.mention} imported {index:,} of {len(items):,} drafts into "
                                            f"{title(name)}, series {series}.")
-                        status += f" Remove the first {index} card rows from the CSV before retrying."
+                        status += f" Remove the first {index} rows from the CSV before retrying."
                     return status
-            summary = "1 draft" if len(cards) == 1 else f"{len(cards)} drafts"
+            summary = "1 draft" if len(items) == 1 else f"{len(items)} drafts"
             await log_activity(self.bot, self.guild, "collectibles",
                                f"{event.user.mention} imported {summary} into {title(name)}, series {series}.")
             return f"Imported {summary} into **{title(name)}**, series {series}."
@@ -2428,7 +2430,7 @@ class PanelView(ui.LayoutView):
                 )
             except UniqueViolation as error:
                 if error.diag.constraint_name == "shop_purchases_unique_copy":
-                    raise ValueError("A card in this series has more than one owner.") from None
+                    raise ValueError("A collectible in this series has more than one owner.") from None
                 if error.diag.constraint_name != "shop_items_collectible_id":
                     raise
                 raise ValueError("A collectible already uses that ID in this server.") from None

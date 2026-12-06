@@ -50,7 +50,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             to_file=AsyncMock(return_value=discord.File(io.BytesIO(image_bytes), filename="collectible-image.jpg")),
         )
 
-        link = await view.upload_collectible_image(upload, "Trading card")
+        link = await view.upload_collectible_image(upload, "Test collectible")
 
         self.assertEqual(link, stored.jump_url)
         with handle_message_parameters(**channel.send.await_args.kwargs) as request:
@@ -62,7 +62,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.files[0].fp.read(), image_bytes)
 
         item = {
-            "item_id": 1, "title": "Trading card", "description": "Description", "image": link,
+            "item_id": 1, "title": "Test collectible", "description": "Description", "image": link,
             "collection_name": "Best Players", "series_number": 1, "collectible_number": 2,
             "owned": True, "purchased_role_id": None, "role_pending": False,
         }
@@ -73,13 +73,13 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             section = next(component for component in payload["components"][0]["components"]
                            if component["type"] == discord.ComponentType.section.value)
             self.assertEqual(section["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
-            with Image.open(request.files[0].fp) as card:
-                self.assertEqual((card.format, card.mode), (expected_format, "RGBA"))
+            with Image.open(request.files[0].fp) as rendered:
+                self.assertEqual((rendered.format, rendered.mode), (expected_format, "RGBA"))
         channel.fetch_message.assert_awaited_once_with(stored.id)
         download.assert_awaited_once_with(url)
 
-    async def test_only_the_owner_can_share_a_personalized_card_from_the_collection(self):
-        owner = SimpleNamespace(id=123456789012345678, display_name="Card Collector", name="collector.11")
+    async def test_only_the_owner_can_share_a_personalized_collectible_from_the_collection(self):
+        owner = SimpleNamespace(id=123456789012345678, display_name="Collector", name="collector.11")
         owner.mention = f"<@{owner.id}>"
         guild = SimpleNamespace(id=30, filesize_limit=10 * 1024 * 1024, me=object())
         channel = Mock(spec=discord.TextChannel, id=20, type=discord.ChannelType.text)
@@ -98,7 +98,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(guild_settings={guild.id: {"currency": SimpleNamespace(settings=settings)}})
         cog = SimpleNamespace(bot=bot)
         item = {
-            "item_id": 1, "title": "Trading card", "description": "Description", "price": 10, "listed": True,
+            "item_id": 1, "title": "Test collectible", "description": "Description", "price": 10, "listed": True,
             "draft": False,
             "collection_name": "Best Players", "collection_key": "bestplayers",
             "series_number": 1, "collectible_number": 2,
@@ -107,7 +107,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         db = SimpleNamespace(items=AsyncMock(return_value=[item]))
 
         async def artwork(item, owner, *, budget):
-            return discord.File(io.BytesIO(b"artwork"), filename="card.webp")
+            return discord.File(io.BytesIO(b"artwork"), filename="collectible.webp")
 
         for page in ("shop", "manage_shop"):
             view = PanelView(cog, event, page)
@@ -121,7 +121,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         destination.send.assert_not_awaited()
         view = PanelView(cog, event, "collection")
         view.load_collectible_image = AsyncMock(side_effect=artwork)
-        caption = "My favorite card! @everyone"
+        caption = "My favorite collectible! @everyone"
         await view.share_collectible(event, db, item["item_id"], destination.id, caption)
         event.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         db.items.assert_awaited_once_with(owner.id, owned_only=True, item_id=item["item_id"])

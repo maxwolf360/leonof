@@ -10,14 +10,14 @@ from leonof.collectibles import HORIZONTAL_ALIGNMENT, MAX_ARTWORK_PIXELS, VERTIC
 
 
 MAX_IMPORT_BYTES = 32 * 1024 * 1024
-MAX_IMPORT_CARDS = 50
+MAX_IMPORT_ITEMS = 50
 CSV_FIELDS = {"number", "title", "price", "image"}
 OPTIONAL_FIELDS = {"description", "horizontal_alignment", "vertical_alignment"}
 IMAGE_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
 
 
 @dataclass(frozen=True)
-class ImportCard:
+class ImportItem:
     number: int
     title: str
     description: str
@@ -33,14 +33,14 @@ def read_collectible_zip(data, image_limit):
         raise ValueError("Split the import into ZIP files of at most 32 MiB each.")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            return read_cards(archive, image_limit)
+            return read_items(archive, image_limit)
     except (zipfile.BadZipFile, EOFError, OSError, RuntimeError, zlib.error):
         raise ValueError("Upload a readable ZIP file without a password.") from None
     except (UnicodeDecodeError, csv.Error):
         raise ValueError("Save the CSV as a UTF-8 file with correctly quoted cells.") from None
 
 
-def read_cards(archive, image_limit):
+def read_items(archive, image_limit):
     files = {}
     for entry in archive.infolist():
         name = entry.filename
@@ -72,22 +72,22 @@ def read_cards(archive, image_limit):
         raise ValueError(" ".join(errors))
     reader.fieldnames = columns
 
-    cards, numbers = [], set()
+    items, numbers = [], set()
     total = 0
     for row in reader:
         label = f"CSV line {reader.line_num}"
-        if len(cards) == MAX_IMPORT_CARDS:
-            raise ValueError(f"Import up to {MAX_IMPORT_CARDS} cards per ZIP.")
+        if len(items) == MAX_IMPORT_ITEMS:
+            raise ValueError(f"Import up to {MAX_IMPORT_ITEMS} items per ZIP.")
         if None in row or any(value is None or "\x00" in value for value in row.values()):
             raise ValueError(f"{label} needs one valid cell per column.")
         try:
             number, price = int(row["number"]), int(row["price"])
         except ValueError:
-            raise ValueError(f"{label} needs a whole card number and price.") from None
+            raise ValueError(f"{label} needs a whole collectible number and price.") from None
         if not (0 < number < 2**31 and 0 < price < 2**31):
-            raise ValueError(f"{label} needs a positive card number and price within the shop limits.")
+            raise ValueError(f"{label} needs a positive collectible number and price within the shop limits.")
         if number in numbers:
-            raise ValueError(f"{label} repeats card number {number}.")
+            raise ValueError(f"{label} repeats collectible number {number}.")
         title = row["title"].strip()
         description = row.get("description", "").strip()
         if not 0 < len(title) <= 100:
@@ -113,12 +113,12 @@ def read_cards(archive, image_limit):
             with Image.open(io.BytesIO(artwork)) as image:
                 extension = IMAGE_EXTENSIONS.get(image.format)
                 if not extension or image.width * image.height > MAX_ARTWORK_PIXELS:
-                    raise ValueError(f"{label} needs a JPEG, PNG, WebP, or GIF within the card size limit.")
+                    raise ValueError(f"{label} needs a JPEG, PNG, WebP, or GIF within the artwork size limit.")
                 image.load()
         except (OSError, SyntaxError, Image.DecompressionBombError):
             raise ValueError(f"{label} has unreadable artwork.") from None
-        cards.append(ImportCard(number, title, description, price, extension, artwork, horizontal, vertical))
+        items.append(ImportItem(number, title, description, price, extension, artwork, horizontal, vertical))
         numbers.add(number)
-    if not cards:
-        raise ValueError("Add at least one card to the CSV.")
-    return cards
+    if not items:
+        raise ValueError("Add at least one collectible to the CSV.")
+    return items

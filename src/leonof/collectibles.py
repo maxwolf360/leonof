@@ -10,7 +10,7 @@ from resvg_py import svg_to_bytes
 INTER_FONT = files("leonof").joinpath("fonts", "Inter-VariableFont_opsz,wght.ttf")
 EMOJI_FONT = files("leonof").joinpath("fonts", "Noto_Color_Emoji", "NotoColorEmoji-Regular.ttf")
 DEFAULT_UNIQUE_BADGE_EMOJI = "✨"
-CARD_FORMAT = "WEBP" if features.check("webp") else "PNG"
+ARTWORK_FORMAT = "WEBP" if features.check("webp") else "PNG"
 THUMBNAIL_SIZE = (1024, 1024)
 PORTRAIT_SIZE = (700, 980)
 HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
@@ -42,7 +42,7 @@ def rounded_mask(size, radius, *, opacity=255):
 def badge_emoji_image(value):
     if not value:
         return None
-    # This Noto font uses COLRv1. Render the glyph with resvg before compositing the card with Pillow.
+    # This Noto font uses COLRv1. Render the glyph with resvg before compositing the artwork with Pillow.
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="384" height="256">'
         '<text x="16" y="176" font-family="Noto Color Emoji" font-size="128">'
@@ -101,8 +101,10 @@ def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, are
     return font_size
 
 
-def render_collectible_card(artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
-                            crop=False, alignment=("center", "center")):
+def render_collectible_artwork(
+    artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
+    crop=False, alignment=("center", "center"),
+):
     try:
         with Image.open(BytesIO(artwork)) as source:
             if source.width * source.height > MAX_ARTWORK_PIXELS:
@@ -111,34 +113,34 @@ def render_collectible_card(artwork, label=None, owner=None, *, unique=False, un
                 return None
             if crop:
                 horizontal, vertical = alignment
-                card = ImageOps.fit(
+                image = ImageOps.fit(
                     ImageOps.exif_transpose(source).convert("RGBA"), PORTRAIT_SIZE, Image.Resampling.LANCZOS,
                     centering=(HORIZONTAL_ALIGNMENT[horizontal], VERTICAL_ALIGNMENT[vertical]),
                 )
             else:
                 source.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
-                card = ImageOps.exif_transpose(source).convert("RGBA")
+                image = ImageOps.exif_transpose(source).convert("RGBA")
     except (OSError, Image.DecompressionBombError):
         return None
 
-    width, height = card.size
+    width, height = image.size
     edge = min(width, height)
     radius = max(1, round(edge * 0.025))
     inset = round(edge * 0.02)
     if inset:
-        edge_mask = Image.new("L", card.size, 255)
+        edge_mask = Image.new("L", image.size, 255)
         ImageDraw.Draw(edge_mask).rounded_rectangle(
             (inset, inset, width - 1 - inset, height - 1 - inset),
             radius=max(0, radius - inset),
             fill=0,
         )
         edge_mask = edge_mask.filter(ImageFilter.GaussianBlur(inset))
-        shade = Image.new("RGBA", card.size)
+        shade = Image.new("RGBA", image.size)
         shade.putalpha(edge_mask.point(lambda a: round(a * 0.4)))
-        card = Image.alpha_composite(card, shade)
+        image = Image.alpha_composite(image, shade)
 
     if label or owner or unique:
-        overlay = Image.new("RGBA", card.size)
+        overlay = Image.new("RGBA", image.size)
         owner_size = max(1, round(edge * 0.029))
         if label:
             label_size = draw_badge(overlay, (label,), max(1, round(edge * 0.065)))
@@ -149,22 +151,22 @@ def render_collectible_card(artwork, label=None, owner=None, *, unique=False, un
         if unique:
             draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True,
                        icon=badge_emoji_image(unique_emoji))
-        card = Image.alpha_composite(card, overlay)
+        image = Image.alpha_composite(image, overlay)
 
-    card.putalpha(rounded_mask(card.size, radius))
+    image.putalpha(rounded_mask(image.size, radius))
 
     blur = max(1, round(edge * 0.02))
     padding = 4 * blur
     size = (width + 2 * padding, height + 2 * padding)
     shadow = Image.new("L", size)
-    shadow.paste(card.getchannel("A"), (padding, padding))
+    shadow.paste(image.getchannel("A"), (padding, padding))
     shadow = shadow.filter(ImageFilter.GaussianBlur(blur)).point(lambda a: round(a * 0.35))
 
     result = Image.new("RGBA", size)
     result.putalpha(shadow)
-    result.alpha_composite(card, (padding, padding))
+    result.alpha_composite(image, (padding, padding))
     output = BytesIO()
-    if CARD_FORMAT == "WEBP":
+    if ARTWORK_FORMAT == "WEBP":
         result.save(output, format="WEBP", quality=85)
     else:
         result.save(output, format="PNG")
@@ -175,35 +177,35 @@ def series_preview_thumbnail(artwork):
     with Image.open(BytesIO(artwork)) as source:
         if source.width * source.height > MAX_ARTWORK_PIXELS:
             raise ValueError("Artwork is too large to preview.")
-        card = ImageOps.exif_transpose(source).convert("RGBA")
+        image = ImageOps.exif_transpose(source).convert("RGBA")
     width, height = SERIES_PREVIEW_CELL
-    card.thumbnail((width - 24, height - 24), Image.Resampling.LANCZOS)
-    return card
+    image.thumbnail((width - 24, height - 24), Image.Resampling.LANCZOS)
+    return image
 
 
-def series_grid(cards):
-    columns = min(5, len(cards))
-    rows = (len(cards) + columns - 1) // columns
+def series_grid(thumbnails):
+    columns = min(5, len(thumbnails))
+    rows = (len(thumbnails) + columns - 1) // columns
     width, height = SERIES_PREVIEW_CELL
     grid = Image.new("RGBA", (columns * width, rows * height))
-    for index, card in enumerate(cards):
+    for index, image in enumerate(thumbnails):
         row, column = divmod(index, columns)
-        row_count = min(columns, len(cards) - row * columns)
+        row_count = min(columns, len(thumbnails) - row * columns)
         offset = (columns - row_count) * width // 2
-        grid.alpha_composite(card, (offset + column * width + (width - card.width) // 2,
-                                    row * height + (height - card.height) // 2))
+        grid.alpha_composite(image, (offset + column * width + (width - image.width) // 2,
+                                    row * height + (height - image.height) // 2))
     return grid
 
 
-def series_fan(cards, remaining):
-    middle = (len(cards) - 1) / 2
-    tight_spread = len(cards) > 5
-    step = round(max(card.width for card in cards) * (0.46 if tight_spread else 0.65))
+def series_fan(thumbnails, remaining):
+    middle = (len(thumbnails) - 1) / 2
+    tight_spread = len(thumbnails) > 5
+    step = round(max(image.width for image in thumbnails) * (0.46 if tight_spread else 0.65))
     layers = []
-    for index, card in enumerate(cards):
+    for index, image in enumerate(thumbnails):
         offset = (index - middle) / max(2, middle)
         angle = -16 * offset
-        rotated = card.rotate(angle, Image.Resampling.BICUBIC, expand=True)
+        rotated = image.rotate(angle, Image.Resampling.BICUBIC, expand=True)
         face = rotated.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0).getbbox()
         left = index * step - rotated.width // 2
         # Overlap exposes the raised inner corners on a tighter fan.
@@ -212,35 +214,35 @@ def series_fan(cards, remaining):
         layers.append((rotated, left, top))
 
     if remaining:
-        card, x, y = layers[-1]
-        face = card.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0)
-        back = Image.new("RGBA", card.size, "#596c88")
+        image, x, y = layers[-1]
+        face = image.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0)
+        back = Image.new("RGBA", image.size, "#596c88")
         back.putalpha(face)
         back.paste("#23324a", mask=face.filter(ImageFilter.MinFilter(5)))
         layers[-1:-1] = [(back, x + 8 * depth, y + 9 * depth) for depth in range(min(remaining, 3), 0, -1)]
 
     left = min(x for _, x, _ in layers)
     top = min(y for _, _, y in layers)
-    right = max(x + card.width for card, x, _ in layers)
-    bottom = max(y + card.height for card, _, y in layers)
+    right = max(x + image.width for image, x, _ in layers)
+    bottom = max(y + image.height for image, _, y in layers)
     margin = 24
     preview = Image.new("RGBA", (right - left + 2 * margin, bottom - top + 2 * margin))
-    for card, x, y in layers:
-        preview.alpha_composite(card, (x - left + margin, y - top + margin))
+    for image, x, y in layers:
+        preview.alpha_composite(image, (x - left + margin, y - top + margin))
     return preview
 
 
-def render_series_preview(cards, *, layout="grid", series_total=None, budget=None):
-    remaining = (series_total or len(cards)) - len(cards)
-    preview = series_fan(cards, remaining) if layout == "fan" else series_grid(cards)
-    options = {"quality": 85} if CARD_FORMAT == "WEBP" else {}
+def render_series_preview(thumbnails, *, layout="grid", series_total=None, budget=None):
+    remaining = (series_total or len(thumbnails)) - len(thumbnails)
+    preview = series_fan(thumbnails, remaining) if layout == "fan" else series_grid(thumbnails)
+    options = {"quality": 85} if ARTWORK_FORMAT == "WEBP" else {}
     output = BytesIO()
-    preview.save(output, format=CARD_FORMAT, **options)
+    preview.save(output, format=ARTWORK_FORMAT, **options)
     if budget is not None and output.tell() > budget:
         width, height = preview.size
         preview.thumbnail((width * 2 // 3, height * 2 // 3), Image.Resampling.LANCZOS)
         output.seek(0)
         output.truncate()
-        preview.save(output, format=CARD_FORMAT, **options)
+        preview.save(output, format=ARTWORK_FORMAT, **options)
     output.seek(0)
     return output

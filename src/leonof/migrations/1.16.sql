@@ -40,11 +40,11 @@ $$;
 
 CREATE FUNCTION shop_import_draft(
     target_guild bigint, name text, series int, number int, unique_series boolean,
-    card_title text, card_description text, artwork_url text, card_price int, horizontal text, vertical text
+    item_title text, item_description text, artwork_url text, item_price int, horizontal text, vertical text
 ) RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
     IF NOT shop_import_draft(
-        target_guild, name, series, number, unique_series, card_title, card_description, artwork_url, card_price
+        target_guild, name, series, number, unique_series, item_title, item_description, artwork_url, item_price
     ) THEN
         RETURN false;
     END IF;

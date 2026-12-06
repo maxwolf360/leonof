@@ -1,6 +1,6 @@
 # Leonof
 
-Leonof is a Discord bot for moderation, reaction roles, points and levels, scheduled posts, media showcases, and collectible cards. One instance can serve multiple servers with separate settings and data.
+Leonof is a Discord bot for moderation, reaction roles, points and levels, scheduled posts, media showcases, and collectibles. One instance can serve multiple servers with separate settings and data.
 
 ## Discord setup
 
@@ -11,7 +11,7 @@ Grant the permissions needed by the features you enable. Check channel overrides
 - **View Channel**, **Send Messages**, and **Read Message History** for posts and message lookups.
 - **Add Reactions** in reaction role and Showcase channels. **Manage Messages** lets Leonof clear reactions or remove other members’ messages and reactions.
 - **Manage Roles** for reaction roles, level roles, or roles granted by collectibles. Place Leonof’s role above the roles it manages.
-- **Attach Files** in the media storage channel and where Leonof uploads cards or series previews. Grant **Send Messages in Threads** if members share cards in threads.
+- **Attach Files** in the media storage channel and where Leonof uploads collectible artwork or series previews. Grant **Send Messages in Threads** if members share collectibles in threads.
 - **Kick Members**, **Moderate Members**, or **Ban Members** for the moderation actions you enable. Give Leonof a role above the members it moderates.
 
 ## Running locally
@@ -190,41 +190,41 @@ Enable **Currency and shop** and set the name and symbol in **Currency settings*
 
 - **Edit payday** sets the base amount, reset hour (0–23), and time zone. The default reset is midnight UTC. A base amount of zero turns off payday.
 - **Activity points for full bonus** adds up to five currency units based on points earned in the previous payday window. Leonof rounds down to whole units. With a threshold of 50, 30 points earn three units and 50 or more earn five. A threshold of zero turns off the bonus.
-- **Payday announcements** and **Shop announcements** are optional channel settings for claims and purchases. Purchase posts show the card with its owner badge when Leonof can attach the artwork.
+- **Payday announcements** and **Shop announcements** are optional channel settings for claims and purchases. Purchase posts show the collectible with its owner badge when Leonof can attach the artwork.
 - **My wallet** shows your balance and transactions. **Gift currency** sends a whole amount to another member after confirmation. Administrators can use **Adjust currency** to add or remove currency.
 
 #### Collectibles
 
 1. Under **Manage shop**, choose a **Media storage channel**. Leonof needs permission to read its history and attach files. Keep the storage posts because they contain the original artwork.
-2. Add a card with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role.
-3. Use **Edit series** to set the collection name, series number, and card number. Card 2 in series 1 of Best Players displays `BestPlayers-01-02`. Renaming the collection updates its card IDs. Clear all three fields to make the card standalone.
-4. New cards are drafts. Use **Publish series** to list the drafts in the series or **Publish item** for a standalone card. Unlisting a card hides it from the shop and keeps existing ownership. Use **List item** to relist it.
+2. Add an item with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role.
+3. Use **Edit series** to set the collection name, series number, and collectible number. Collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Renaming the collection updates its collectible IDs. Clear all three fields to make the item standalone.
+4. New collectibles are drafts. Use **Publish series** to list the drafts in the series or **Publish item** for a standalone item. Unlisting an item hides it from the shop and keeps existing ownership. Use **List item** to relist it.
 
-A member can buy one copy of a listed card. The purchase confirmation shows the wallet balance before and after payment. **Unique in this server** limits each card in a series to one owner across the server. That owner can use **Gift card** to transfer it and its purchase receipt. **Edit Unique badge** in Currency settings sets the Unicode emoji on unique cards. The default is ✨, and a blank value shows the text alone.
+A member can buy one copy of a listed item. The purchase confirmation shows the wallet balance before and after payment. **Unique in this server** limits each collectible in a series to one owner across the server. That owner can use **Gift collectible** to transfer it and its purchase receipt. **Edit Unique badge** in Currency settings sets the Unicode emoji on unique collectibles. The default is ✨, and a blank value shows the text alone.
 
-In **Shop**, **Filter by series** selects a collection, then **Filter by series number** selects a series. **Manage shop** and **My collection** label these filters as collection and series. The admin filters include drafts and unlisted cards. **View in my collection** jumps straight to an owned shop card. In **My collection**, select a non-unique series to see how many published cards you own. A separate count appears if you own any unique cards.
+In **Shop**, **Filter by series** selects a collection, then **Filter by series number** selects a series. **Manage shop** and **My collection** label these filters as collection and series. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **My collection**, select a non-unique series to see how many published items you own. A separate count appears if you own any unique collectibles.
 
-Owned card artwork includes the member’s display name, Discord username, and user ID. **Share to channel** posts the card with an optional message, a clickable owner mention, and shop buttons for the collection and series when available.
+Artwork for owned collectibles includes the member’s display name, Discord username, and user ID. **Share to channel** posts the collectible with an optional message, a clickable owner mention, and shop buttons for the collection and series when available.
 
 Under **Edit series**, **5:7 portrait crop** gives the series a consistent aspect ratio. The default uses the original proportions. Set horizontal alignment to left, center, or right and vertical alignment to top, center, or bottom when uploading or in **Edit artwork**. Cropping uses the stored original and renders animated artwork as a still image.
 
-**Share series preview** posts a series to a text or announcement channel. **Fanned deck** is the default and shows up to 10 cards, with a stack for the rest. **Grid** shows up to 20 cards in rows of five. Counts include drafts and unlisted cards. The optional role picker appends a ping to the message. You can also use `<@&ROLE_ID>` in the text. **View series in shop** opens the private shop filtered to that series.
+**Share series preview** posts a series to a text or announcement channel. **Fanned layout** is the default and shows up to 10 thumbnails, with a stack for the rest. **Grid** shows up to 20 thumbnails in rows of five. Counts include drafts and unlisted items. The optional role picker appends a ping to the message. You can also use `<@&ROLE_ID>` in the text. **View series in shop** opens the private shop filtered to that series.
 
-In **Manage collections**, administrators can remove a card and refund the original buyer, including after a gift. Reserve attached roles for collectibles. Leonof rejects roles used by reaction roles or levels. After a purchase, gift, or refund, a member keeps the role while they own a card that grants it. Leonof retries failed role changes. Members can also use **Claim role** from their collection.
+In **Manage collections**, administrators can remove a collectible and refund the original buyer, including after a gift. Reserve attached roles for collectibles. Leonof rejects roles used by reaction roles or levels. After a purchase, gift, or refund, a member keeps the role while they own a collectible that grants it. Leonof retries failed role changes. Members can also use **Claim role** from their collection.
 
 #### Import a series
 
-Use **Manage shop → Import series**. Upload a ZIP with one UTF-8 CSV file and the card images. The `image` column gives the path from the ZIP root. Choose the collection, series number, and ownership setting in the form. For an existing series, use its current ownership setting and unused card numbers.
+Use **Manage shop → Import series**. Upload a ZIP with one UTF-8 CSV file and the collectible artwork. The `image` column gives the path from the ZIP root. Choose the collection, series number, and ownership setting in the form. For an existing series, use its current ownership setting and unused collectible numbers.
 
 ```csv
 number,title,description,price,image,horizontal_alignment,vertical_alignment
-1,First Card,A short description,10,01.webp,left,top
-2,Second Card,,10,artwork/02.png,center,bottom
+1,First item,A short description,10,01.webp,left,top
+2,Second item,,10,artwork/02.png,center,bottom
 ```
 
 Required headers are `number`, `title`, `price`, and `image`. Headers are case-insensitive and allow spaces in place of underscores. Description and alignment columns may be blank or omitted. Alignment defaults to center.
 
-Use JPEG, PNG, WebP, or GIF. Each ZIP can contain up to 50 cards, with limits of 32 MiB each for the ZIP and total image size, and 256 KiB for the CSV. Individual uploads also follow Discord’s file size limit. Imported cards start as drafts. If the import stops partway through, remove the rows Leonof reports as imported before retrying.
+Use JPEG, PNG, WebP, or GIF. Each ZIP can contain up to 50 items, with limits of 32 MiB each for the ZIP and total image size, and 256 KiB for the CSV. Individual uploads also follow Discord’s file size limit. Imported items start as drafts. If the import stops partway through, remove the rows Leonof reports as imported before retrying.
 
 ## Development
 

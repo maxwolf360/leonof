@@ -318,7 +318,7 @@ async def preview_settings(db, guild, snapshots, document, selected):
                 log_channel(guild, updated["channel_id"])
             if feature == "currency" and (badge := changes.get("unique_badge_emoji")):
                 if not await asyncio.to_thread(supports_badge_emoji, badge):
-                    raise ValueError("unique_badge_emoji · Choose an emoji supported by the card font.")
+                    raise ValueError("unique_badge_emoji · Choose an emoji supported by the artwork font.")
             if feature == "showcase":
                 if updated["emoji_id"] is not None and updated["emoji_text"] is not None:
                     raise ValueError("Set either emoji_id or emoji_text and clear the other one.")
