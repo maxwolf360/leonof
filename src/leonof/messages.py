@@ -6,6 +6,7 @@ from discord import ui
 
 
 LINK = re.compile(r'(?<![\w.@])(?:https?://|www\.|discord\.gg/|discord(?:app)?\.com/invite/)[^\s<>"`|]+', re.I)
+DISCORD_MESSAGE_URL = re.compile(r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?")
 DISCORD_ATTACHMENT_URL = re.compile(
     r"https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)(/attachments/\d+/\d+/[^?#]+)", re.I,
 )
@@ -80,10 +81,7 @@ def message_view(text: str, *, thumbnail: str | discord.File | None = None, file
 
 
 async def message_from_link(guild, link):
-    match = re.fullmatch(
-        r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?",
-        link.strip(),
-    )
+    match = DISCORD_MESSAGE_URL.fullmatch(link.strip())
     if not match or int(match[1]) != guild.id:
         raise ValueError("Enter a Discord message link from this server.")
     try:

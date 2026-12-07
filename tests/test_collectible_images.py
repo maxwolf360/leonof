@@ -94,7 +94,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             created_at=discord.utils.utcnow(), edit_original_response=AsyncMock(),
             response=SimpleNamespace(defer=AsyncMock()),
         )
-        settings = {"symbol": "$$", "media_channel_id": None, "unique_badge_emoji": "💎"}
+        settings = {"enabled": True, "symbol": "$$", "media_channel_id": None, "unique_badge_emoji": "💎"}
         bot = SimpleNamespace(guild_settings={guild.id: {"currency": SimpleNamespace(settings=settings)}})
         cog = SimpleNamespace(bot=bot)
         item = {
@@ -114,9 +114,12 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             view.load_collectible_image = AsyncMock(side_effect=artwork)
             await view.show_item(item, view.collectible_details(item, settings), None, db, 10)
             self.assertIsNone(view.load_collectible_image.await_args.args[1])
+            self.assertFalse(any(isinstance(child, discord.ui.Button) and child.label == "Share to channel"
+                                 for child in view.walk_children()))
             for image in view.image_files:
                 image.close()
-            await view.share_collectible(event, db, item["item_id"], destination.id, "")
+            if page == "manage_shop":
+                await view.share_collectible(event, db, item["item_id"], destination.id, "")
 
         destination.send.assert_not_awaited()
         view = PanelView(cog, event, "collection")
@@ -154,3 +157,59 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         )
         await view.share_collectible(event, db, item["item_id"], destination.id, "")
         destination.send.assert_awaited_once()
+
+    async def test_shop_share_checks_the_current_listing_and_links_to_the_shop(self):
+        member = SimpleNamespace(id=11, mention="<@11>")
+        channel = Mock(spec=discord.TextChannel, id=20, type=discord.ChannelType.text)
+        channel.permissions_for.return_value = discord.Permissions(
+            view_channel=True, send_messages=True, attach_files=True,
+        )
+        channel.send = AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/30/20/50"))
+        guild = SimpleNamespace(
+            id=30, filesize_limit=10 * 1024 * 1024, me=object(), get_channel_or_thread=Mock(return_value=channel),
+        )
+        event = SimpleNamespace(
+            id=50, guild=guild, guild_id=guild.id, user=member, channel=channel, created_at=discord.utils.utcnow(),
+            response=SimpleNamespace(defer=AsyncMock(), send_modal=AsyncMock()), edit_original_response=AsyncMock(),
+        )
+        settings = {"enabled": True, "symbol": "$$"}
+        bot = SimpleNamespace(guild_settings={guild.id: {"currency": SimpleNamespace(settings=settings)}})
+        item = {
+            "item_id": 1, "title": "Test collectible", "description": "", "price": 10,
+            "collection_name": "Best Players", "collection_key": "bestplayers", "series_number": 1,
+            "collectible_number": 2, "listed": True, "owned": False, "role_id": None,
+        }
+        db = SimpleNamespace(items=AsyncMock(return_value=[item]))
+        view = PanelView(SimpleNamespace(bot=bot), event, "shop")
+        view.load_collectible_image = AsyncMock(return_value=None)
+        await view.show_item(item, view.collectible_details(item, settings), None, db, 0)
+        share = next(child for child in view.walk_children()
+                     if isinstance(child, discord.ui.Button) and child.label == "Share to channel")
+        await share.callback(event)
+        modal = event.response.send_modal.await_args.args[0]
+
+        view.load_collectible_image.reset_mock()
+        for stale_item in (dict(item, listed=False), dict(item, owned=True)):
+            db.items.return_value = [stale_item]
+            await modal.submit(event, [channel], "")
+        channel.send.assert_not_awaited()
+        view.load_collectible_image.assert_not_awaited()
+
+        db.items.return_value = [item]
+        artwork = discord.File(io.BytesIO(b"artwork"), filename="collectible.webp")
+        view.load_collectible_image.return_value = artwork
+        await modal.submit(event, [channel], "Take a look!")
+        db.items.assert_awaited_with(member.id, owned_only=False, item_id=item["item_id"])
+        view.load_collectible_image.assert_awaited_once_with(item, None, budget=guild.filesize_limit)
+        channel.send.assert_awaited_once()
+        shared = channel.send.await_args.kwargs
+        self.assertIs(shared["file"], artwork)
+        self.assertEqual(shared["allowed_mentions"].to_dict(), {"parse": []})
+        self.assertEqual(
+            {child.scope: child.key for child in shared["view"].walk_children() if isinstance(child, ShopBrowseButton)},
+            {
+                "collection": ShopBrowseButton.link_key(guild.id, item["collection_key"]),
+                "series": ShopBrowseButton.link_key(guild.id, item["collection_key"], item["series_number"]),
+            },
+        )
+        artwork.close()

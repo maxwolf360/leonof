@@ -158,13 +158,13 @@ Set rules in **Moderation** and enable the feature. Administrators, bots, and we
 - **Message spam** blocks the next message after a member reaches the limit in a rolling window. **Channel spam** triggers when the member reaches the configured number of distinct channels. **Reaction spam** blocks the next reaction after the limit is reached. Set a limit to zero to turn the rule off.
 - **Content blocklist** checks messages and edits for case-insensitive terms or phrases, one per line. Set one action for the whole list.
 - For spam and blocked content, choose **Block**, **Kick**, or **Timeout**. All three remove the offending message or reaction. Set the duration for timeouts.
-- **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invites, including edits. Allowlist mode requires every link to match a rule. Blocklist mode blocks a message when any link matches. Enter domains or Python regular expressions, one per line. Domain rules include subdomains. Expressions match the extracted URL. Link violations delete the message.
+- **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invites, including edits. Links to messages in the same server are exempt. For other links, allowlist mode requires each link to match a rule, and blocklist mode blocks a message if any link matches. Enter domains or Python regular expressions, one per line. Domain rules include subdomains. Expressions match the extracted URL. Link violations delete the message.
 
 Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation** in the activity log settings to record actions.
 
 ### Leonof activity log
 
-Enable **Leonof activity log** and select a text or announcement channel visible only to administrators and Leonof. Choose which features to record. Each entry starts with the feature name and sends no pings. Turn the switch off to pause logging and keep the channel and selected features. Previously configured logs are enabled on upgrade.
+Enable **Leonof activity log** and select a text or announcement channel hidden from `@everyone`. Leonof needs permission to view the channel and send messages there. Use Discord’s channel permissions to grant access to staff and other bots. Choose which features to record. Each entry starts with the feature name and sends no pings. Turn the switch off to pause logging and keep the channel and selected features. Previously configured logs are enabled on upgrade.
 
 ### Scheduled messages
 
@@ -202,9 +202,9 @@ Enable **Currency and shop** and set the name and symbol in **Currency settings*
 
 A member can buy one copy of a listed item. The purchase confirmation shows the wallet balance before and after payment. **Unique in this server** limits each collectible in a series to one owner across the server. That owner can use **Gift collectible** to transfer it and its purchase receipt. **Edit Unique badge** in Currency settings sets the Unicode emoji on unique collectibles. The default is ✨, and a blank value shows the text alone.
 
-In **Shop**, **Filter by series** selects a collection, then **Filter by series number** selects a series. **Manage shop** and **My collection** label these filters as collection and series. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **My collection**, select a non-unique series to see how many published items you own. A separate count appears if you own any unique collectibles.
+In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **My collection**, select a non-unique series to see how many published items you own. A separate count appears if you own any unique collectibles.
 
-Artwork for owned collectibles includes the member’s display name, Discord username, and user ID. **Share to channel** posts the collectible with an optional message, a clickable owner mention, and shop buttons for the collection and series when available.
+**Share to channel** posts the collectible with an optional message and buttons for its collection and series in the shop, when available. Use it in **Shop** to share a listed item you don’t own. Use it in **My collection** to share an owned item with the member’s display name, Discord username, and user ID on the artwork.
 
 Under **Edit series**, **5:7 portrait crop** gives the series a consistent aspect ratio. The default uses the original proportions. Set horizontal alignment to left, center, or right and vertical alignment to top, center, or bottom when uploading or in **Edit artwork**. Cropping uses the stored original and renders animated artwork as a still image.
 

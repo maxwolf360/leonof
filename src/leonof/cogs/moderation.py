@@ -10,7 +10,7 @@ from discord.ext import commands, tasks
 
 from leonof.activity_log import log_activity
 from leonof.emojis import unicode_reaction_key
-from leonof.messages import hyperlinks
+from leonof.messages import DISCORD_MESSAGE_URL, hyperlinks
 from leonof.util import logger
 
 
@@ -52,9 +52,11 @@ def parse_link_rules(domains, patterns):
     return domain_rules, regex_rules
 
 
-def blocked_link(content, settings):
+def blocked_link(content, settings, guild_id):
     allowlist = settings["link_mode"] == "allowlist"
     for url in hyperlinks(content):
+        if (message := DISCORD_MESSAGE_URL.fullmatch(url)) and message[1] == str(guild_id):
+            continue
         try:
             host = normalize_domain(unquote(urlsplit(url.replace("\\", "/")).hostname or ""))
         except (ValueError, UnicodeError):
@@ -67,12 +69,12 @@ def blocked_link(content, settings):
     return False
 
 
-def content_rules(content, settings):
+def content_rules(content, settings, guild_id):
     folded = content.casefold()
     rules = []
     if any(term.casefold() in folded for term in settings["content_terms"]):
         rules.append(("content", "Blocked content"))
-    if settings["link_mode"] != "off" and blocked_link(content, settings):
+    if settings["link_mode"] != "off" and blocked_link(content, settings, guild_id):
         rules.append(("link", "Blocked link"))
     return rules
 
@@ -203,7 +205,7 @@ class Moderation(commands.Cog):
         if message.guild is not None and (message.guild.id, message.id) in self.rejected:
             return True
         settings = self.message_settings(message)
-        return settings.get("enabled", False) and bool(content_rules(message.content, settings))
+        return settings.get("enabled", False) and bool(content_rules(message.content, settings, message.guild.id))
 
     async def moderate(self, message, *, edited=False):
         settings = self.message_settings(message)
@@ -212,7 +214,7 @@ class Moderation(commands.Cog):
         member = message.author
         key = (message.guild.id, member.id)
         rules = [] if edited else self.spam_rules(key, message.channel.id, settings)
-        rules.extend(content_rules(message.content, settings))
+        rules.extend(content_rules(message.content, settings, message.guild.id))
         if not rules:
             return False
         action, minutes, rule = max((self.action(settings, prefix, reason) for prefix, reason in rules),
@@ -272,7 +274,7 @@ class Moderation(commands.Cog):
         settings = self.settings(payload.guild_id)
         if not settings.get("enabled") or "content" not in payload.data:
             return
-        if not content_rules(payload.data["content"], settings):
+        if not content_rules(payload.data["content"], settings, payload.guild_id):
             return
         try:
             channel = self.bot.get_channel(payload.channel_id) or await self.bot.fetch_channel(payload.channel_id)

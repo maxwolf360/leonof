@@ -30,18 +30,8 @@ def log_channel(guild, channel_id):
     if not (permissions.view_channel and permissions.send_messages):
         raise ValueError("Leonof needs to view the activity log channel and send messages there.")
 
-    for role in guild.roles:
-        if role.tags and role.tags.bot_id == bot_member.id:
-            continue
-        role_permissions = channel.permissions_for(role)
-        if role_permissions.view_channel and not role_permissions.administrator:
-            raise ValueError("Choose a channel that only server administrators and Leonof can view.")
-    for target, overwrite in channel.overwrites.items():
-        if isinstance(target, discord.Role) or target.id == bot_member.id or not overwrite.view_channel:
-            continue
-        member = guild.get_member(target.id)
-        if member is None or not member.guild_permissions.administrator:
-            raise ValueError("Choose a channel that only server administrators and Leonof can view.")
+    if channel.permissions_for(guild.default_role).view_channel:
+        raise ValueError("Choose an activity log channel hidden from @everyone.")
     return channel
 
 

@@ -125,7 +125,7 @@ FEATURES = {
     "currency": ("currency_settings", "Configure payday and manage member wallets and collectibles."),
     "scheduled_messages": ("scheduled_messages", "Send one-time or recurring reminders."),
     "showcase": ("showcase", "Feature the image or video post with the most votes."),
-    "panel": ("activity_log", "Record selected bot actions in an administrator-only channel."),
+    "panel": ("activity_log", "Record selected bot actions in a channel hidden from @everyone."),
 }
 TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
 MESSAGE_CHANNELS = [
@@ -491,10 +491,10 @@ class PanelSession:
 
 @dataclass(frozen=True)
 class ShopFilters:
-    series: str | None = None
-    number: str | None = None
-    series_page: int = 0
-    number_page: int = 0
+    collection: str | None = None
+    series_number: str | None = None
+    collection_page: int = 0
+    series_number_page: int = 0
 
 
 class PanelView(ui.LayoutView):
@@ -1667,36 +1667,33 @@ class PanelView(ui.LayoutView):
         )
 
     def filter_shop_items(self, items):
-        series = {}
+        collections = {}
         for item in items:
             if key := item["collection_key"]:
-                series.setdefault(key, item["collection_name"])
+                collections.setdefault(key, item["collection_name"])
 
-        if self.shop_filters.series not in series:
-            self.shop_filters = replace(self.shop_filters, series=None, number=None, number_page=0)
-        if series:
-            self.shop_filter_select("series", dict(sorted(series.items(), key=lambda entry: entry[1].casefold())))
-        if self.shop_filters.series is None:
+        if self.shop_filters.collection not in collections:
+            self.shop_filters = replace(self.shop_filters, collection=None, series_number=None, series_number_page=0)
+        if collections:
+            self.shop_filter_select(
+                "collection", dict(sorted(collections.items(), key=lambda entry: entry[1].casefold())),
+            )
+        if self.shop_filters.collection is None:
             return items
 
-        items = [item for item in items if item["collection_key"] == self.shop_filters.series]
+        items = [item for item in items if item["collection_key"] == self.shop_filters.collection]
         numbers = {str(number): f"Series {number}" for number in sorted({item["series_number"] for item in items})}
-        if self.shop_filters.number not in numbers:
-            self.shop_filters = replace(self.shop_filters, number=None)
-        self.shop_filter_select("number", numbers)
-        if self.shop_filters.number is not None:
-            items = [item for item in items if str(item["series_number"]) == self.shop_filters.number]
+        if self.shop_filters.series_number not in numbers:
+            self.shop_filters = replace(self.shop_filters, series_number=None)
+        self.shop_filter_select("series_number", numbers)
+        if self.shop_filters.series_number is not None:
+            items = [item for item in items if str(item["series_number"]) == self.shop_filters.series_number]
         return items
 
     def shop_filter_select(self, field, values):
         page_field = f"{field}_page"
         selected = getattr(self.shop_filters, field)
-        if self.page in ("manage_shop", "collection"):
-            label, all_label = ("collection", "All collections") if field == "series" else ("series", "All series")
-        elif field == "series":
-            label, all_label = "series", "All series"
-        else:
-            label, all_label = "series number", "All series numbers"
+        label, all_label = ("collection", "All collections") if field == "collection" else ("series", "All series")
         page_size = 22 if len(values) > 24 else 24  # Leave room for All and two page controls.
         last = (len(values) - 1) // page_size
         page = min(getattr(self.shop_filters, page_field), last)
@@ -1715,8 +1712,8 @@ class PanelView(ui.LayoutView):
                 await self.open_page(event, self.page, index=self.index, shop_filters=filters)
                 return
             filters = replace(self.shop_filters, **{field: None if value == "*" else value})
-            if field == "series":
-                filters = replace(filters, number=None, number_page=0)
+            if field == "collection":
+                filters = replace(filters, series_number=None, series_number_page=0)
             await self.open_page(event, self.page, shop_filters=filters)
 
         self.select(ui.Select(placeholder=values.get(selected, f"Filter by {label}"), options=options), select_filter)
@@ -1839,7 +1836,8 @@ class PanelView(ui.LayoutView):
                     self.row(self.link("shop", "Browse shop"))
                     return
                 self.shop_filters = ShopFilters(
-                    series=selected["collection_key"], number=str(selected["series_number"]) if by_series else None,
+                    collection=selected["collection_key"],
+                    series_number=str(selected["series_number"]) if by_series else None,
                 )
             wallet_balance = (await db.wallet(self.owner))["balance"]
             self.text(f"**Wallet:** {amount_label(wallet_balance, settings)}")
@@ -1867,7 +1865,7 @@ class PanelView(ui.LayoutView):
                 label = "unique collectible" if unique_count == 1 else "unique collectibles"
                 self.text(f"{self.unique_badge_emoji()} {unique_count:,} {label}".lstrip())
             items = self.filter_shop_items(items)
-            if items and self.shop_filters.number is not None and not items[0]["unique_series"]:
+            if items and self.shop_filters.series_number is not None and not items[0]["unique_series"]:
                 collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
                 total = await db.published_series_size(collection_key, series_number)
                 owned = sum(not item["draft"] for item in items)
@@ -2001,30 +1999,13 @@ class PanelView(ui.LayoutView):
 
             purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
             purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
-            self.row(purchase)
+            self.row(purchase, self.share_collectible_button(db, item["item_id"]))
         else:
             controls = []
             if shop:
                 controls.append(self.link("collection", "View in my collection", collection_item_id=item["item_id"]))
             if own_collection:
-                async def share(event):
-                    if not await self.interaction_check(event):
-                        return
-
-                    async def submit(submission, channels, body):
-                        await self.share_collectible(submission, db, item["item_id"], channels[0].id, body)
-
-                    current = event.channel
-                    defaults = [discord.Object(id=current.id)] if current and current.type in MESSAGE_CHANNELS else []
-                    picker = ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)
-                    await event.response.send_modal(PanelForm(
-                        "Share collectible", [
-                            ("Share to channel", picker),
-                            ("Message (optional)", text_input(limit=2000, paragraph=True, required=False)),
-                        ], submit, self.interaction_check,
-                    ))
-
-                controls.append(self.button("Share to channel", share))
+                controls.append(self.share_collectible_button(db, item["item_id"]))
                 if item.get("unique_series"):
                     async def gift(event, members):
                         return await currency.gift_quote(event.user, item["item_id"], members[0].id)
@@ -2042,6 +2023,26 @@ class PanelView(ui.LayoutView):
                 controls.append(self.button("Claim role", claim_role))
             if controls:
                 self.row(*controls)
+
+    def share_collectible_button(self, db, item_id):
+        async def share(event):
+            if not await self.interaction_check(event):
+                return
+
+            async def submit(submission, channels, body):
+                await self.share_collectible(submission, db, item_id, channels[0].id, body)
+
+            current = event.channel
+            defaults = [discord.Object(id=current.id)] if current and current.type in MESSAGE_CHANNELS else []
+            picker = ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)
+            await event.response.send_modal(PanelForm(
+                "Share collectible", [
+                    ("Share to channel", picker),
+                    ("Message (optional)", text_input(limit=2000, paragraph=True, required=False)),
+                ], submit, self.interaction_check,
+            ))
+
+        return self.button("Share to channel", share)
 
     async def collectible_share_channel(self, member, channel_id):
         try:
@@ -2068,22 +2069,37 @@ class PanelView(ui.LayoutView):
         return channel
 
     async def share_collectible(self, event, db, item_id, channel_id, body):
-        if self.page != "collection" or not await self.interaction_check(event):
+        if self.page not in ("collection", "shop") or not await self.interaction_check(event):
             return
+        shop = self.page == "shop"
         await event.response.defer(ephemeral=True, thinking=True)
         try:
+            settings = {}
+            if shop:
+                currency = self.extension("currency")
+                if not currency or not currency.settings.get("enabled"):
+                    raise ValueError("The shop is disabled in this server.")
+                settings = currency.settings
             channel = await self.collectible_share_channel(event.user, channel_id)
-            items = await db.items(event.user.id, owned_only=True, item_id=item_id)
+            items = await db.items(event.user.id, owned_only=not shop, item_id=item_id)
+            if shop and (not items or not items[0]["listed"]):
+                raise ValueError("This collectible is no longer listed.")
             if not items:
                 raise ValueError("This collectible is no longer in your collection.")
             item = items[0]
+            if shop and item["owned"]:
+                raise ValueError("You own this collectible. Share it from My collection.")
+            owner = None if shop else collectible_owner(event.user)
             image = await self.load_collectible_image(
-                item, collectible_owner(event.user), budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
+                item, owner, budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
             )
             if not isinstance(image, discord.File):
+                if shop:
+                    raise ValueError("Leonof could not prepare the image for this collectible.")
                 raise ValueError("Leonof could not prepare a personalized image for this collectible.")
-            details = self.collectible_details(item, {})
-            text = f"{event.user.mention} shared an item from their collection."
+            details = self.collectible_details(item, settings)
+            origin = "the shop. They don’t own this collectible." if shop else "their collection."
+            text = f"{event.user.mention} shared an item from {origin}"
             if body := body.strip():
                 text += f"\n\n{body}"
             view = message_view(f"{text}\n{details}", image=image)
