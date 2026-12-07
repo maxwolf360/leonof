@@ -65,7 +65,7 @@ PAGES = {
     "shop": "Shop",
     "collection": "My collection",
     "status": "Ping bot",
-    "settings": "Server settings",
+    "settings": "Admin dashboard",
     "features": "Feature switches",
     "welcome": "Welcome messages",
     "points_settings": "Points",
@@ -295,7 +295,7 @@ def admin_dashboard_layout(container, features, button):
     ))
     container.add_item(ui.TextDisplay("**Dashboard posts**"))
     container.add_item(ui.ActionRow(
-        button("publish_dashboard", "Publish dashboard"), button("publish_settings", "Publish server settings"),
+        button("publish_dashboard", "Publish dashboard"), button("publish_settings", "Publish admin dashboard"),
     ))
     container.add_item(ui.TextDisplay("### Configure features"))
     for key, (page, description) in FEATURES.items():
@@ -336,7 +336,7 @@ class DashboardPost(ui.LayoutView):
                         button.callback = panel.claim_payday
                     else:
                         async def open_page(interaction, *, page=page):
-                            await panel.open_panel(interaction, page)
+                            await panel.open_panel(interaction, page, from_dashboard_post=True)
 
                         button = ui.Button(label=label, custom_id=f"leonof:dashboard:{page}")
                         button.callback = open_page
@@ -386,16 +386,16 @@ class Panel(commands.Cog):
     async def cog_load(self):
         sections = member_dashboard_sections(points=True, currency=True, payday=True)
         self.dashboard_post = DashboardPost(self, sections=sections)
-        self.settings_post = DashboardPost(self, "## Server settings", admin_features=FEATURES)
+        self.admin_dashboard_post = DashboardPost(self, "## Admin dashboard", admin_features=FEATURES)
         self.bot.add_view(self.dashboard_post)
-        self.bot.add_view(self.settings_post)
+        self.bot.add_view(self.admin_dashboard_post)
         self.bot.add_dynamic_items(ShopBrowseButton)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
 
     async def cog_unload(self):
         self.dashboard_post.stop()
-        self.settings_post.stop()
+        self.admin_dashboard_post.stop()
         self.bot.remove_dynamic_items(ShopBrowseButton)
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
@@ -413,7 +413,7 @@ class Panel(commands.Cog):
     async def dashboard(self, interaction: discord.Interaction):
         await self.open_panel(interaction, "home")
 
-    @app_commands.command(name="leonof", description="Open Leonof's server settings")
+    @app_commands.command(name="leonof", description="Open Leonof's admin dashboard")
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
     async def leonof(self, interaction: discord.Interaction):
@@ -440,17 +440,18 @@ class Panel(commands.Cog):
 
     async def open_admin_shortcut(self, interaction, action):
         if action in ADMIN_PAGES:
-            await self.open_panel(interaction, action)
+            await self.open_panel(interaction, action, from_dashboard_post=True)
         elif await self.panel_available(interaction, admin=True):
             panel = PanelView(self, interaction, "settings")
             button = panel.admin_dashboard_button(action, private_response=True)
             await button.callback(interaction)
 
-    async def open_panel(self, interaction: discord.Interaction, page, **state):
+    async def open_panel(self, interaction: discord.Interaction, page, *, from_dashboard_post=False, **state):
         if not await self.panel_available(interaction, admin=page in ADMIN_PAGES):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await PanelView(self, interaction, page, **state).render(interaction)
+        session = PanelSession(from_dashboard_post=from_dashboard_post)
+        await PanelView(self, interaction, page, session=session, **state).render(interaction)
 
     async def claim_payday(self, interaction: discord.Interaction):
         currency = self.bot.get_cog("Currency")
@@ -482,9 +483,10 @@ class PanelForm(ui.Modal):
 
 
 class PanelSession:
-    def __init__(self):
+    def __init__(self, *, from_dashboard_post=False):
         self.lock = asyncio.Lock()
         self.view_id = None
+        self.from_dashboard_post = from_dashboard_post
 
 
 @dataclass(frozen=True)
@@ -625,10 +627,10 @@ class PanelView(ui.LayoutView):
         if status:
             self.text(status)
         await getattr(self, f"show_{self.page}")(interaction)
-        if self.page != root:
+        if self.page != root and (parent != root or not self._session.from_dashboard_post):
             navigation = [self.link(parent, f"Back to {PAGES[parent].lower()}")]
             if self.page != "manage_shop":
-                if parent != root:
+                if parent != root and not self._session.from_dashboard_post:
                     navigation.append(self.link(root))
                 self.container.add_item(ui.Separator())
             self.row(*navigation)
@@ -662,6 +664,9 @@ class PanelView(ui.LayoutView):
         except Exception:
             logger.exception(f"Panel action failed in guild {self.guild.id}")
             status = "Leonof could not save that change."
+        if private_response:
+            await interaction.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
+            return
         purchase = status if isinstance(status, Purchase) else None
         gift = status if isinstance(status, (Gift, CurrencyGift)) else None
         await PanelView(
@@ -803,7 +808,7 @@ class PanelView(ui.LayoutView):
                         if feature not in ("showcase", "scheduled_messages"):
                             extension = self.extension("panel" if feature == "activity_log" else feature)
                             extension.settings = extension.settings | fields
-                status = "Settings imported. Reopen Server settings to see the changes."
+                status = "Settings imported. Reopen the admin dashboard to see the changes."
             except ValueError as error:
                 status = f"## Unable to import\n{error}"
             except Error:
@@ -898,7 +903,7 @@ class PanelView(ui.LayoutView):
             await self.cog.claim_payday(interaction)
 
     def dashboard_post_form(self, *, admin=False, private_response=False):
-        post_type = "server settings" if admin else "dashboard"
+        post_type = "admin dashboard" if admin else "dashboard"
 
         async def publish_dashboard(event, channels, body):
             channel = delivery_channel(self.guild, channels[0].id, ())
@@ -907,7 +912,7 @@ class PanelView(ui.LayoutView):
             sections = ()
             admin_features = None
             if admin:
-                heading = f"{name} Server Settings"
+                heading = f"{name} Admin Dashboard"
                 body = body or "Administrator permission is required."
                 admin_features = self.available_admin_features()
             else:
@@ -963,7 +968,7 @@ class PanelView(ui.LayoutView):
     async def show_activity_log(self, interaction):
         extension = self.extension("panel")
         if extension is None:
-            self.text("Activity log settings are still loading. Reopen the dashboard shortly.")
+            self.text("Activity log settings are still loading. Reopen the admin dashboard shortly.")
             return
         settings = extension.settings
         channel_id = settings["channel_id"]

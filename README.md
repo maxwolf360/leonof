@@ -125,9 +125,9 @@ The packaged baseline is `src/leonof/schema.sql` at version `1.0`. Add SQL files
 Once Leonof is online, the bot owner can run `$globalsync` to register `/dashboard`, `/leonof`, and `/payday`. Run it after upgrades that add, change, or retire commands. If you previously registered commands in an individual server, run `$localsync` there to update those registrations.
 
 - **`/dashboard`** opens the private shortcut menu for **Points and levels**, **Currency**, and **Collectibles**. Use **My points** to see your balances and level and **My wallet** for currency.
-- **`/leonof`** opens private **Server settings** for administrators. **Feature switches** and **Configure features** list the same features.
+- **`/leonof`** opens the private **Admin dashboard**. **Feature switches** and **Configure features** list the same features.
 - **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to update the shortcuts after settings change.
-- **Publish server settings** posts the admin shortcuts and server icon. Each button checks administrator permission when clicked and opens settings privately. Both publishing forms accept optional introductory text and their buttons work after a restart.
+- **Publish admin dashboard** posts the admin shortcuts and server icon. Each button checks administrator permission when clicked and opens its view privately. Dismiss the private view to return to the post. Both publishing forms accept optional introductory text, and the buttons work after a restart.
 
 Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and Showcase emoji IDs before importing into another server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, and Showcase history.
 
