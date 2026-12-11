@@ -32,16 +32,15 @@ class LeonofBot(commands.Bot):
         logger.info(f"Logged on as {self.user}")
 
     async def load_guild_settings(self, guild):
+        if guild.id in self.guild_settings:
+            return
         logger.debug(f"Loading all extension settings for guild {guild.id}")
-        if guild.id not in self.guild_settings:
-            self.guild_settings[guild.id] = {}
-            for extension in self.initial_extensions:
-                self.guild_settings[guild.id][extension["name"]] = LeonofExtensionSettings(
-                    db=self.db,
-                    guild=guild,
-                    extension=extension
-                )
-                await self.guild_settings[guild.id][extension["name"]].async_init()
+        settings = {}
+        for extension in self.initial_extensions:
+            entry = LeonofExtensionSettings(self.db, guild, extension)
+            await entry.async_init()
+            settings[extension["name"]] = entry
+        self.guild_settings.setdefault(guild.id, settings)
 
     async def on_guild_join(self, guild):
         logger.info(f"Guild {guild.id} joined")

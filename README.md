@@ -49,7 +49,7 @@ PGDATA=/var/lib/postgresql/data
 docker compose up -d database
 ```
 
-The example publishes port 5432, stores PostgreSQL data in `db/data`, and loads the baseline SQL on a fresh database. `PGDATA` matches the bind mount. Use a PostgreSQL image that matches your existing data directory’s major version. [PostgreSQL image storage layout](https://hub.docker.com/_/postgres#pgdata)
+The example runs PostgreSQL 19, publishes port 5432, stores PostgreSQL data in `db/data`, and loads the baseline SQL on a fresh database. `PGDATA` matches the bind mount. Use a PostgreSQL image that matches your existing data directory’s major version. [PostgreSQL image storage layout](https://hub.docker.com/_/postgres#pgdata)
 
 Leonof itself should run in a container. Running the bot in a container is currently untested and undocumented.
 

@@ -140,15 +140,15 @@ def round_bounds(settings, now, previous_end=None):
     return start, close.astimezone(UTC)
 
 
-def showcase_channel(guild, channel_id, *, source):
+def showcase_channel(guild, channel_id, *, action=None):
     channel = guild.get_channel(channel_id)
     if not isinstance(channel, discord.TextChannel) or guild.me is None:
         raise ValueError("Choose a text or announcement channel in this server.")
     permissions = channel.permissions_for(guild.me)
-    allowed = permissions.add_reactions if source else permissions.send_messages
-    if not (permissions.view_channel and permissions.read_message_history and allowed):
-        action = "add reactions" if source else "send messages"
-        raise ValueError(f"Leonof needs to view <#{channel.id}>, read its history, and {action} there.")
+    if not (permissions.view_channel and permissions.read_message_history):
+        raise ValueError(f"Leonof needs to view <#{channel.id}> and read its history.")
+    if action is not None and not getattr(permissions, action):
+        raise ValueError(f"Leonof needs to {action.replace('_', ' ')} in <#{channel.id}>.")
     return channel
 
 
@@ -200,9 +200,9 @@ class Showcase:
                 if emoji is None or not emoji.is_usable():
                     raise ValueError("Choose a custom emoji from this server that Leonof can use.")
             for channel_id in new["source_channels"]:
-                showcase_channel(guild, channel_id, source=True)
+                showcase_channel(guild, channel_id, action="add_reactions")
             if new["destination_id"]:
-                showcase_channel(guild, new["destination_id"], source=False)
+                showcase_channel(guild, new["destination_id"], action="send_messages")
 
         ready = new["enabled"] and new["source_channels"] and new["destination_id"] and vote_key
         now = discord.utils.utcnow()
@@ -294,7 +294,7 @@ class Showcase:
         moderation = self.bot.get_cog("Moderation")
         for channel_id in settings["source_channels"]:
             try:
-                channel = showcase_channel(guild, channel_id, source=True)
+                channel = showcase_channel(guild, channel_id, action="add_reactions")
                 async for message in channel.history(limit=None, after=start, before=now, oldest_first=False):
                     if discord.utils.utcnow() >= end:
                         return
@@ -324,24 +324,17 @@ class Showcase:
                     logger.exception(f"Could not close the showcase round in guild {guild_id}")
                 await self.publish_pending(guild)
 
-    async def close_round(self, guild, settings):
+    async def channel_winner(self, channel, settings, vote_key, moderation):
         minimum = settings["minimum_votes"]
-        per_channel = settings["winner_per_channel"]
-        vote_key = voting_emoji_key(settings)
-        moderation = self.bot.get_cog("Moderation")
-        winners = {}
-        for channel_id in settings["source_channels"]:
-            if guild.get_channel(channel_id) is None:
+        winner, votes = None, 0
+        async for message in channel.history(limit=None, after=settings["starts_at"], before=settings["ends_at"]):
+            if moderation is not None and (message.guild.id, message.id) in moderation.rejected:
                 continue
-            channel = showcase_channel(guild, channel_id, source=True)
-            key = channel_id if per_channel else None
-            async for message in channel.history(limit=None, after=settings["starts_at"], before=settings["ends_at"]):
-                if moderation is not None and (guild.id, message.id) in moderation.rejected:
-                    continue
-                reactions = [reaction for reaction in message.reactions if reaction_key(reaction.emoji) == vote_key]
-                if sum(reaction.count for reaction in reactions) < minimum or not is_entry(message):
-                    continue
-                voters = set()
+            reactions = [reaction for reaction in message.reactions if reaction_key(reaction.emoji) == vote_key]
+            if sum(reaction.count for reaction in reactions) < minimum or not is_entry(message):
+                continue
+            voters = set()
+            try:
                 for reaction in reactions:
                     for kind, count in ((discord.ReactionType.normal, reaction.normal_count),
                                         (discord.ReactionType.burst, reaction.burst_count)):
@@ -349,16 +342,37 @@ class Showcase:
                             voters.update({user.id async for user in reaction.users(limit=None, type=kind)
                                            if not user.bot and not user.system and user.id != message.author.id
                                            and (moderation is None or not moderation.reaction_rejected(
-                                               guild.id, message.id, user.id, reaction.emoji, kind))})
-                winner, votes = winners.get(key, (None, 0))
-                tally = len(voters)
-                if tally >= minimum and (winner is None or (tally, -message.id) > (votes, -winner.id)):
-                    winners[key] = message, tally
+                                               message.guild.id, message.id, user.id, reaction.emoji, kind))})
+            except discord.NotFound as error:
+                if error.code == 10008:  # The message was deleted while counting its votes.
+                    continue
+                raise
+            tally = len(voters)
+            if tally >= minimum and (winner is None or (tally, -message.id) > (votes, -winner.id)):
+                winner, votes = message, tally
+        return winner, votes
+
+    async def close_round(self, guild, settings):
+        per_channel = settings["winner_per_channel"]
+        vote_key = voting_emoji_key(settings)
+        moderation = self.bot.get_cog("Moderation")
+        winners = []
+        for channel_id in settings["source_channels"]:
+            try:
+                channel = showcase_channel(guild, channel_id)
+                winner, votes = await self.channel_winner(channel, settings, vote_key, moderation)
+            except (ValueError, discord.Forbidden, discord.NotFound) as error:
+                logger.warning(f"Skipping showcase source {channel_id} in guild {guild.id}: {error}")
+                continue
+            if winner is not None:
+                winners.append((winner, votes))
+        if winners and not per_channel:
+            winners = [max(winners, key=lambda entry: (entry[1], -entry[0].id))]
 
         start, end = round_bounds(settings, discord.utils.utcnow(), settings["ends_at"])
         selected = [
             {"source_id": message.channel.id, "message_id": message.id, "author_id": message.author.id, "votes": votes}
-            for message, votes in winners.values()
+            for message, votes in winners
         ]
         await self.db.execute(
             """WITH closed AS (
@@ -389,7 +403,7 @@ class Showcase:
                 logger.exception(f"Could not publish showcase winner {winner['message_id']} in guild {guild.id}")
 
     async def publish(self, guild, winner):
-        destination = showcase_channel(guild, winner["destination_id"], source=False)
+        destination = showcase_channel(guild, winner["destination_id"], action="send_messages")
         link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
         author = f"<@{winner['author_id']}>"
         source_mention = f"<#{winner['source_id']}>"

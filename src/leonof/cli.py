@@ -1,5 +1,4 @@
 import asyncio
-import copy
 import discord
 import json
 import psycopg
@@ -56,20 +55,19 @@ async def main(argv: list[str] = sys.argv) -> int:
     logger.debug(f"Got arguments: {json.dumps(vars(args))}")
     logger.debug(f"Loading config from {args.config}")
 
-    # Load config
-    config_handler.load(args.config)
-    config = config_handler.config
-    redacted_config = copy.deepcopy(config)
-    redacted_config["bot"]["db_connection_string"] = "REDACTED"
-    redacted_config["bot"]["token"] = "REDACTED"
-    logger.debug(f"Got config: {json.dumps(redacted_config)}")
+    try:
+        config = config_handler.load(args.config, require_token=args.command != "update-schema")
+    except (ValueError, OSError) as error:
+        reason = error.strerror if isinstance(error, OSError) else str(error)
+        logger.error(f"Could not load config from {args.config}. {reason}")
+        return 1
 
     if args.command == "update-schema":
-        return await update_schema(config["bot"]["db_connection_string"])
+        return await update_schema(config["db_connection_string"])
 
     try:
         connection = await psycopg.AsyncConnection.connect(
-            conninfo=config["bot"]["db_connection_string"], autocommit=True,
+            conninfo=config["db_connection_string"], autocommit=True,
         )
     except psycopg.Error as error:
         logger.error(f"Could not connect to the database: {error}")
@@ -83,14 +81,12 @@ async def main(argv: list[str] = sys.argv) -> int:
             logger.error(f"Could not prepare the database schema: {error}")
             return 1
 
-        extensions = config["bot"]["extensions"]
-
         # Always load the admin cog
-        extensions.append({ 
+        extensions = [*config["extensions"], {
             "name": "admin",
             "cog": "leonof.cogs.admin",
             "settings_table": None
-        })
+        }]
 
         intents = discord.Intents.default()
         intents.members = True
@@ -103,7 +99,7 @@ async def main(argv: list[str] = sys.argv) -> int:
             initial_extensions=extensions,
             db=db,
         ) as bot:
-            bot_task = asyncio.create_task(bot.start(config["bot"]["token"]))
+            bot_task = asyncio.create_task(bot.start(config["token"]))
             database_task = asyncio.create_task(monitor_database(db))
             try:
                 done, _ = await asyncio.wait({bot_task, database_task}, return_when=asyncio.FIRST_COMPLETED)

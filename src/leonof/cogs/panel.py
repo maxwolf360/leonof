@@ -1660,11 +1660,8 @@ class PanelView(ui.LayoutView):
         self.section("**Groups**\nAttach groups to Discord messages and assign roles to emoji.", self.link("reaction_groups", "Manage groups"))
         self.section("**Posts**\nPublish or edit messages for reaction role groups.", self.link("reaction_posts", "Manage posts"))
 
-    def disabled(self, interaction, message, *, accessory=None):
-        if accessory is None:
-            self.text(message)
-        else:
-            self.section(message, accessory)
+    def disabled(self, interaction, message):
+        self.text(message)
         if interaction.permissions.administrator:
             self.row(self.link("features", style=discord.ButtonStyle.primary))
 
@@ -1692,40 +1689,38 @@ class PanelView(ui.LayoutView):
 
         wallet = await db.wallet(self.owner)
         self.text(f"**{title(settings['name'])} balance:** {amount_label(wallet['balance'], settings)}")
-        if settings["enabled"]:
-            async def wallet_summary():
-                current = (await db.wallet(self.owner))["balance"]
-                return f"**Your wallet balance:** {amount_label(current, currency.settings(self.guild.id))}"
 
-            async def gift_quote(event, members, amount):
-                amount = integer(amount, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
-                return await currency.currency_gift_quote(event.user, members[0].id, amount)
+        async def wallet_summary():
+            current = (await db.wallet(self.owner))["balance"]
+            return f"**Your wallet balance:** {amount_label(current, currency.settings(self.guild.id))}"
 
-            gift = self.form("Gift currency", [
-                ("Recipient", ui.UserSelect()),
-                ("Amount", text_input(limit=19)),
-            ], gift_quote, summary=wallet_summary)
-            gift.disabled = wallet["balance"] == 0
-            controls = [gift]
-            if settings["payday_amount"]:
-                async def payday(event):
-                    await self.change(event, lambda: currency.claim_payday(event.user))
+        async def gift_quote(event, members, amount):
+            amount = integer(amount, "Amount", minimum=1, maximum=MAX_CURRENCY_BALANCE)
+            return await currency.currency_gift_quote(event.user, members[0].id, amount)
 
-                controls.append(self.button("Claim payday", payday, style=discord.ButtonStyle.primary))
-                _, reset = payday_window(
-                    settings["payday_reset_hour"], settings["payday_time_zone"], discord.utils.utcnow(),
-                )
-                self.text(
-                    f"**Payday:** {amount_label(settings['payday_amount'], settings)} daily\n"
-                    f"**Next reset:** {discord.utils.format_dt(reset, 'f')}"
-                )
-                if threshold := settings["payday_activity_threshold"]:
-                    self.text(f"**Activity bonus:** Up to {amount_label(PAYDAY_ACTIVITY_BONUS, settings)}, "
-                              "based on activity points earned between the last two payday resets. "
-                              f"Full bonus at {threshold:,} activity points.")
-            self.row(*controls)
-        else:
-            self.disabled(interaction, "Currency is disabled in this server.")
+        gift = self.form("Gift currency", [
+            ("Recipient", ui.UserSelect()),
+            ("Amount", text_input(limit=19)),
+        ], gift_quote, summary=wallet_summary)
+        gift.disabled = wallet["balance"] == 0
+        controls = [gift]
+        if settings["payday_amount"]:
+            async def payday(event):
+                await self.change(event, lambda: currency.claim_payday(event.user))
+
+            controls.append(self.button("Claim payday", payday, style=discord.ButtonStyle.primary))
+            _, reset = payday_window(
+                settings["payday_reset_hour"], settings["payday_time_zone"], discord.utils.utcnow(),
+            )
+            self.text(
+                f"**Payday:** {amount_label(settings['payday_amount'], settings)} daily\n"
+                f"**Next reset:** {discord.utils.format_dt(reset, 'f')}"
+            )
+            if threshold := settings["payday_activity_threshold"]:
+                self.text(f"**Activity bonus:** Up to {amount_label(PAYDAY_ACTIVITY_BONUS, settings)}, "
+                          "based on activity points earned between the last two payday resets. "
+                          f"Full bonus at {threshold:,} activity points.")
+        self.row(*controls)
 
         history = await db.history(self.owner, self.before)
         self.text("**Transaction history**")
@@ -1828,7 +1823,7 @@ class PanelView(ui.LayoutView):
     async def show_shop(self, interaction):
         quote = self.purchase
         if quote is None:
-            await self.show_items(interaction)
+            await self.show_items()
             return
 
         currency = self.bot.get_cog("Currency")
@@ -1906,7 +1901,7 @@ class PanelView(ui.LayoutView):
     async def show_collection(self, interaction):
         quote = self.gift
         if quote is None:
-            await self.show_items(interaction)
+            await self.show_items()
             return
 
         self.text(
@@ -1922,7 +1917,7 @@ class PanelView(ui.LayoutView):
                  self.link("collection", "Cancel", index=self.index, shop_filters=self.shop_filters))
 
     async def show_manage_shop(self, interaction):
-        await self.show_items(interaction)
+        await self.show_items()
 
     async def show_manage_collections(self, interaction):
         member_id = self.member_id
@@ -1992,7 +1987,7 @@ class PanelView(ui.LayoutView):
 
         self.select(ui.UserSelect(placeholder="Choose a member"), select_member)
 
-    async def show_items(self, interaction):
+    async def show_items(self):
         currency = self.bot.get_cog("Currency")
         if currency is None:
             self.text("The shop is unavailable right now.")
@@ -2002,9 +1997,6 @@ class PanelView(ui.LayoutView):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         storage_note = None
-        if shop and not settings["enabled"]:
-            self.disabled(interaction, "The shop is disabled in this server.")
-            return
         items = await db.items(None if admin else self.owner, owned_only=self.page == "collection", admin=admin)
         wallet_balance = 0
         items_per_page = COLLECTIBLES_PER_PAGE
@@ -2631,9 +2623,6 @@ class PanelView(ui.LayoutView):
 
     async def show_points(self, interaction):
         extension = self.extension("reputation")
-        if not extension or not extension.settings["enabled"]:
-            self.disabled(interaction, "Points are disabled in this server.", accessory=avatar_thumbnail(interaction.user))
-            return
         reputation = self.reputation_cog()
         member = await reputation.fetch_member(self.guild, self.member_id)
         if member:
@@ -2667,9 +2656,6 @@ class PanelView(ui.LayoutView):
 
     async def show_leaderboard(self, interaction):
         extension = self.extension("reputation")
-        if not extension or not extension.settings["enabled"]:
-            self.disabled(interaction, "Points are disabled in this server.")
-            return
         self.text(await self.leaderboard_text(extension.settings))
 
         async def set_limit(event, values):

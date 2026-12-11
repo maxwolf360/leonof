@@ -2,7 +2,6 @@ import argparse
 import discord
 import logging
 import psycopg
-import sys
 import tomllib
 
 from datetime import datetime, timezone
@@ -10,7 +9,6 @@ from discord.utils import setup_logging
 from pathlib import Path
 from psycopg import sql
 from psycopg.rows import dict_row
-from tomllib import TOMLDecodeError
 
 
 class Logger():
@@ -96,19 +94,21 @@ class ConfigHandler:
             },
         }
 
-    def load(self, path: str) -> None:
+    def load(self, path: str, *, require_token: bool) -> dict:
         try:
             with open(path, "rb") as f:
-                try:
-                    config = tomllib.load(f)
-                    for key in self.config:
-                        self.config[key] = {**self.config[key], **config[key]}
-                except TOMLDecodeError as e:
-                    logger.error(f"Could not decode config file at {path}: {e}")
-                    sys.exit(1)
-        except FileNotFoundError as e:
-            logger.error(f"Could not find config file at path {path}: {e}")
-            sys.exit(1)
+                bot = tomllib.load(f).get("bot")
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+            raise ValueError("The file must contain valid UTF-8 TOML.") from None
+
+        if not isinstance(bot, dict):
+            raise ValueError("Add a [bot] table.")
+        required = ("token", "db_connection_string") if require_token else ("db_connection_string",)
+        for key in required:
+            value = bot.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Set {key} in [bot] to a non-empty string.")
+        return self.config["bot"] | bot
 
 
 config_handler = ConfigHandler()

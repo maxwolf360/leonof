@@ -4,12 +4,13 @@ requires = [ "setuptools>=80.9.0" ]
 
 [project]
 name = "leonof"
-version = "0.0.1"
+version = "0.1.0"
 authors = [
     { name = "Max Wolf", email = "maxwolf360@proton.me" }
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "aiohttp>=3.9,<4",
     "discord.py>=2.7,<3",
     "emoji~=2.14",
     "Pillow>=10.1",
@@ -25,6 +26,9 @@ leonof = "leonof.cli:run"
 
 [dependency-groups]
 dev = ["ruff>=0.15,<1"]
+
+[tool.uv]
+exclude-newer = "1 week"
 
 [tool.ruff]
 line-length = 120
