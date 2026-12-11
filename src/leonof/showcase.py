@@ -49,7 +49,13 @@ def showcase_rules_view(guild, settings, *, channel_id, currency_bonus=None):
     emoji = guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
     if not (settings["source_channels"] and emoji):
         raise ValueError("Choose source channels and a voting emoji before publishing the showcase rules.")
-    sources = ", ".join(f"<#{channel_id}>" for channel_id in settings["source_channels"])
+
+    def source_sort_key(source_id):
+        channel = guild.get_channel(source_id)
+        return (channel is None, channel.name.casefold() if channel is not None else "")
+
+    source_ids = sorted(settings["source_channels"], key=source_sort_key)
+    sources = ", ".join(f"<#{source_id}>" for source_id in source_ids)
     winners = "One per eligible channel" if settings["winner_per_channel"] else "One overall"
     text = (
         "## ⭐ Showcase rules\n"
@@ -62,12 +68,20 @@ def showcase_rules_view(guild, settings, *, channel_id, currency_bonus=None):
         f"**Minimum votes to win:** {settings['minimum_votes']:,}\n"
         f"**Winners per round:** {winners}"
     )
+    closing = []
     if (destination := settings["destination_id"]) and destination != channel_id:
-        text += f"\n**Results channel:** <#{destination}>"
+        closing.append(f"Results will be posted in <#{destination}>.")
+    bonuses = []
     if award := settings["award"]:
-        text += f"\n**Bonus reputation points:** {award:,}"
+        unit = "point" if award == 1 else "points"
+        bonuses.append(f"{award:,} bonus reputation {unit}")
     if currency_bonus:
-        text += f"\n**Bonus currency:** {currency_bonus}"
+        bonuses.append(currency_bonus)
+    if bonuses:
+        rewards = " and ".join(bonuses)
+        closing.append(f"Members receive {rewards} for each of their winning posts.")
+    if closing:
+        text += "\n\n" + " ".join(closing)
     return message_view(text)
 
 
