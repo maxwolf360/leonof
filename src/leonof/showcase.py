@@ -45,24 +45,24 @@ def showcase_schedule_label(settings):
     return f"{schedule} at {settings['close_time']:%H:%M} {zone}"
 
 
-def showcase_rules_view(guild, settings, *, currency_bonus=None):
+def showcase_rules_view(guild, settings, *, channel_id, currency_bonus=None):
     emoji = guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
     if not (settings["source_channels"] and emoji):
         raise ValueError("Choose source channels and a voting emoji before publishing the showcase rules.")
     sources = ", ".join(f"<#{channel_id}>" for channel_id in settings["source_channels"])
-    winners = "One per source channel" if settings["winner_per_channel"] else "One overall"
+    winners = "One per eligible channel" if settings["winner_per_channel"] else "One overall"
     text = (
-        "## Showcase rules\n"
-        "Post an image or video in an eligible channel during the round. Attachments, direct media links with "
-        "a Discord preview, and animated media previews can qualify.\n\n"
-        f"Vote on someone else’s post with the {emoji} reaction Leonof adds. Each member gets one vote per post. "
-        "The post with the most votes wins. Ties go to the earlier post.\n\n"
+        "## ⭐ Showcase rules\n"
+        "Post an image or video in an eligible channel during the round. "
+        "Attachments and links with Discord previews can qualify.\n\n"
+        f"Vote on someone else’s post with the {emoji} reaction that Leonof adds. You get one vote per post. "
+        "The post with the most votes wins, with ties going to the earlier post.\n\n"
         f"**Eligible channels:** {sources}\n"
         f"**Round closes:** {showcase_schedule_label(settings)}\n"
-        f"**Minimum votes per post:** {settings['minimum_votes']:,}\n"
+        f"**Minimum votes to win:** {settings['minimum_votes']:,}\n"
         f"**Winners per round:** {winners}"
     )
-    if destination := settings["destination_id"]:
+    if (destination := settings["destination_id"]) and destination != channel_id:
         text += f"\n**Results channel:** <#{destination}>"
     if award := settings["award"]:
         text += f"\n**Bonus reputation points:** {award:,}"

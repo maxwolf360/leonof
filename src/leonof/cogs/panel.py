@@ -1423,7 +1423,7 @@ class PanelView(ui.LayoutView):
         destination = self.guild.get_channel(destination_id) if destination_id else None
         default_destination = [destination] if destination else []
         sources = ", ".join(f"<#{channel_id}>" for channel_id in source_ids) or "None selected"
-        winner_options = {"overall": "One overall", "per_channel": "One per source channel"}
+        winner_options = {"overall": "One overall", "per_channel": "One per eligible channel"}
         winner_mode = "per_channel" if settings["winner_per_channel"] else "overall"
         currency = self.extension("currency")
         currency_award = showcase.currency_label(self.guild.id, settings["currency_award"])
@@ -1570,7 +1570,7 @@ class PanelView(ui.LayoutView):
         bonus = None
         if settings["currency_award"] and currency and currency.settings["enabled"]:
             bonus = showcase.currency_label(self.guild.id, settings["currency_award"])
-        view = showcase_rules_view(self.guild, settings, currency_bonus=bonus)
+        view = showcase_rules_view(self.guild, settings, channel_id=channel.id, currency_bonus=bonus)
         post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
         status = f"Published the [showcase rules]({post.jump_url})."
         if pin:
