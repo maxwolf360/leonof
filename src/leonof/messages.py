@@ -5,6 +5,13 @@ import discord
 from discord import ui
 
 
+ACTIVITY_CHANNEL_TYPES = [
+    discord.ChannelType.text,
+    discord.ChannelType.news,
+    discord.ChannelType.public_thread,
+    discord.ChannelType.private_thread,
+    discord.ChannelType.news_thread,
+]
 LINK = re.compile(r'(?<![\w.@])(?:https?://|www\.|discord\.gg/|discord(?:app)?\.com/invite/)[^\s<>"`|]+', re.I)
 DISCORD_MESSAGE_URL = re.compile(r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?")
 DISCORD_ATTACHMENT_URL = re.compile(

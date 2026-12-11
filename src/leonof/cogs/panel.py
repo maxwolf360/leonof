@@ -39,7 +39,7 @@ from leonof.collectibles import (
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.emojis import matching_emoji, parse_unicode_emoji
-from leonof.messages import media_urls, message_from_link, message_view
+from leonof.messages import ACTIVITY_CHANNEL_TYPES, media_urls, message_from_link, message_view
 from leonof.scheduled_messages import (
     FREQUENCIES, SKIPPED_WHILE_DISABLED, ScheduledMessages, delivery_channel, next_send, parse_schedule_time,
     scheduled_enabled_settings, scheduled_post_text,
@@ -52,7 +52,7 @@ from leonof.settings_transfer import (
     preview_settings,
     read_settings,
 )
-from leonof.showcase import Showcase, voting_emoji_key, winner_view
+from leonof.showcase import Showcase, showcase_rules_view, showcase_schedule_label, voting_emoji_key, winner_view
 from leonof.util import logger
 
 
@@ -70,6 +70,7 @@ PAGES = {
     "welcome": "Welcome messages",
     "points_settings": "Points",
     "reputation": "Reputation reactions",
+    "point_rules_preview": "Point rules",
     "activity": "Activity awards",
     "leveling": "Levels and roles",
     "announcements": "Reputation announcements",
@@ -86,7 +87,7 @@ PAGES = {
     "manage_collections": "Manage collections",
     "scheduled_messages": "Scheduled messages",
     "scheduled_message": "Scheduled message",
-    "showcase": "Showcase",
+    "showcase": "showcase",
     "moderation": "Moderation",
     "activity_log": "Leonof activity log",
 }
@@ -96,6 +97,7 @@ SETTINGS_PARENTS = {
     "welcome": "settings",
     "points_settings": "settings",
     "reputation": "points_settings",
+    "point_rules_preview": "reputation",
     "activity": "points_settings",
     "leveling": "points_settings",
     "announcements": "points_settings",
@@ -117,6 +119,10 @@ SETTINGS_PARENTS = {
     "activity_log": "settings",
 }
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"settings"}
+MEMBER_FEATURES = {
+    "points": "reputation", "leaderboard": "reputation", "rules": "reputation",
+    "wallet": "currency", "shop": "currency", "collection": "currency",
+}
 FEATURES = {
     "moderation": ("moderation", "Set spam limits, filter links and content, and manage moderation actions."),
     "welcome": ("welcome", "Greet new members and remove their welcome messages when they leave."),
@@ -129,10 +135,7 @@ FEATURES = {
 }
 TEXT_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
 MESSAGE_CHANNELS = [
-    *TEXT_CHANNELS,
-    discord.ChannelType.public_thread,
-    discord.ChannelType.private_thread,
-    discord.ChannelType.news_thread,
+    *ACTIVITY_CHANNEL_TYPES,
     discord.ChannelType.voice,
     discord.ChannelType.stage_voice,
 ]
@@ -246,7 +249,7 @@ def scheduled_status(message):
         if message["last_error"] == SKIPPED_WHILE_DISABLED:
             return "Skipped"
         return "Delivery unconfirmed" if message["last_error"] else "Sent"
-    return discord.utils.format_dt(message["next_at"], "f")
+    return "Scheduled"
 
 
 def validated_scheduled_post_text(body, role_ids):
@@ -272,19 +275,25 @@ def member_dashboard_sections(*, points, currency, payday):
         sections.append((
             "Points",
             "Earn reputation from reactions to your posts and activity points "
-            "by posting, sharing media, or reacting in eligible channels.",
+            "by posting, sharing media, or reacting in eligible channels.\n"
+            "You can also use `/points`, `/leaderboard`, and `/pointrules`.",
             [("points", "My points"), ("leaderboard", PAGES["leaderboard"]), ("rules", PAGES["rules"])],
         ))
     if currency:
         wallet_text = "Use your wallet to check your balance, see transactions, or gift currency."
         wallet_buttons = [("wallet", PAGES["wallet"])]
         if payday:
-            wallet_text = f"Claim your daily allowance. {wallet_text}"
+            wallet_text = f"Claim your daily allowance. {wallet_text}\nYou can also use `/wallet` and `/payday`."
             wallet_buttons.append(("payday", "Claim payday"))
+        else:
+            wallet_text += "\nYou can also use `/wallet`."
         sections.extend([
             ("Currency", wallet_text, wallet_buttons),
-            ("Collectibles", "Buy items with server currency and see what you own.",
-             [("collection", PAGES["collection"]), ("shop", PAGES["shop"])]),
+            (
+                "Collectibles",
+                "Buy items with server currency and see what you own.\nYou can also use `/collection` and `/shop`.",
+                [("collection", PAGES["collection"]), ("shop", PAGES["shop"])],
+            ),
         ])
     return sections
 
@@ -623,9 +632,21 @@ class PanelView(ui.LayoutView):
     async def interaction_check(self, interaction):
         if not await self.allowed(interaction, admin=self.page in ADMIN_PAGES):
             return False
+        if reason := self.member_feature_disabled():
+            await ephemeral(interaction, reason)
+            return False
         # Opening a form or downloading settings doesn't refresh the panel's edit token.
         self.timeout = self.remaining_timeout()
         return True
+
+    def member_feature_disabled(self):
+        feature = MEMBER_FEATURES.get(self.page)
+        if feature:
+            extension = self.extension(feature)
+            if not (extension and extension.settings.get("enabled")):
+                label = PAGES[FEATURES[feature][0]]
+                return f"{label} are disabled in this server."
+        return None
 
     def remaining_timeout(self):
         elapsed = (discord.utils.utcnow() - self._interaction.created_at).total_seconds()
@@ -644,6 +665,12 @@ class PanelView(ui.LayoutView):
                 logger.debug(f"Could not mark the dashboard expired in guild {self.guild.id}: {error}")
 
     async def render(self, interaction, status=None):
+        if reason := self.member_feature_disabled():
+            async with self._session.lock:
+                await interaction.edit_original_response(view=message_view(reason), attachments=[],
+                                                         allowed_mentions=NO_MENTIONS)
+                self._session.view_id = None
+            return
         admin = self.page in ADMIN_PAGES
         root = "settings" if admin else "home"
         parent = SETTINGS_PARENTS.get(self.page, root)
@@ -695,6 +722,8 @@ class PanelView(ui.LayoutView):
             await interaction.response.defer()
         try:
             async with self.cog.guild_locks[self.guild.id]:
+                if reason := self.member_feature_disabled():
+                    raise ValueError(reason)
                 status = await action()
         except ValueError as error:
             status = f"**Unable to save**\n{error}"
@@ -723,7 +752,7 @@ class PanelView(ui.LayoutView):
             async def submit(event, *values):
                 await self.change(event, lambda: action(event, *values), private_response=private_response)
 
-            text = await summary() if summary else None
+            text = await summary() if callable(summary) else summary
             modal = PanelForm(label, deepcopy(fields), submit, self.interaction_check, summary=text)
             await interaction.response.send_modal(modal)
 
@@ -744,12 +773,12 @@ class PanelView(ui.LayoutView):
             defaults = [discord.Object(id=current.id)] if current and current.type in MESSAGE_CHANNELS else []
             await event.response.send_modal(PanelForm(
                 heading, [
-                    ("Share to channel", ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)),
+                    ("Channel", ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)),
                     ("Message (optional)", text_input(limit=2000, paragraph=True, required=False)),
                 ], submit_form, self.interaction_check,
             ))
 
-        return (self.button("Share to this channel", share_here), self.button("Share to channel", open_form))
+        return (self.button("Share to this channel", share_here), self.button("Choose channel and message", open_form))
 
     async def share_channel(self, member, channel_id, *, attach_files):
         try:
@@ -784,6 +813,10 @@ class PanelView(ui.LayoutView):
         try:
             channel = await self.share_channel(event.user, channel_id, attach_files=attach_files)
             subject, view, file = await prepare(body.strip())
+            if reason := self.member_feature_disabled():
+                if file is not None:
+                    file.close()
+                raise ValueError(reason)
             post = await channel.send(view=view, file=file, allowed_mentions=NO_MENTIONS, nonce=event.id)
             if log_feature:
                 await log_activity(
@@ -970,6 +1003,8 @@ class PanelView(ui.LayoutView):
 
         async def update(interaction, channels, *, remove):
             async def action():
+                if not remove and any(channel.type not in channel_types for channel in channels):
+                    raise ValueError("Choose a supported channel type.")
                 current = self.extension("reputation").settings[field]
                 selected = {channel.id for channel in channels}
                 edited = [channel_id for channel_id in current if channel_id not in selected] if remove else sorted(set(current) | selected)
@@ -1104,13 +1139,13 @@ class PanelView(ui.LayoutView):
             async def action():
                 if set(features) - LOG_FEATURES.keys():
                     raise ValueError("Choose features from the list.")
-                return await self.save("panel", {"features": features}, "Log features saved.")
+                return await self.save("panel", {"features": features}, "Log actions saved.")
 
             await self.change(event, action)
 
         self.select(ui.ChannelSelect(placeholder="Choose a log channel", channel_types=TEXT_CHANNELS, min_values=0,
                                      default_values=[channel] if isinstance(channel, discord.TextChannel) else []), set_channel)
-        self.select(ui.Select(placeholder="Choose features to log", min_values=0, max_values=len(LOG_FEATURES), options=[
+        self.select(ui.Select(placeholder="Choose actions to log", min_values=0, max_values=len(LOG_FEATURES), options=[
             discord.SelectOption(label=label, value=feature, default=feature in settings["features"])
             for feature, label in LOG_FEATURES.items()
         ]), set_features)
@@ -1121,7 +1156,9 @@ class PanelView(ui.LayoutView):
             self.text("Scheduled messages are off. Turn them on in Feature switches to send posts.")
         messages = await self.cog.scheduled.list(self.guild.id)
         start = self.list_page([
-            f"**{title(message['body'].splitlines()[0][:50])}** · <#{message['channel_id']}> · {scheduled_status(message)}"
+            f"**{title(message['body'].splitlines()[0][:50])}** · <#{message['channel_id']}> · "
+            + (discord.utils.format_dt(message["next_at"], "f") if scheduled_status(message) == "Scheduled"
+               else scheduled_status(message))
             for message in messages
         ])
         if messages:
@@ -1166,11 +1203,16 @@ class PanelView(ui.LayoutView):
             return
 
         roles = " ".join(f"<@&{role_id}>" for role_id in message["role_ids"]) or "None"
+        next_at = message["next_at"]
+        when = discord.utils.format_dt(next_at, "f") if next_at else "—"
+        send_label = "Scheduled send" if message["paused"] else "Next send"
+        zone = title(message["time_zone"])
         self.text(
             f"**Channel:** <#{message['channel_id']}>\n"
-            f"**Schedule:** {FREQUENCIES[message['frequency']]} · {message['time_zone']}\n"
-            f"**Starts:** {message['starts_at']:%Y-%m-%d %H:%M}\n"
-            f"**Next send:** {scheduled_status(message)}\n"
+            f"**Schedule:** {FREQUENCIES[message['frequency']]}\n"
+            f"**Starts ({zone}):** {message['starts_at']:%Y-%m-%d %H:%M}\n"
+            f"**{send_label} (your time):** {when}\n"
+            f"**Status:** {scheduled_status(message)}\n"
             f"**Roles to ping:** {roles}"
         )
         if message["last_error"]:
@@ -1345,7 +1387,7 @@ class PanelView(ui.LayoutView):
                                                               paragraph=True, required=False)),
                          ("Regular expressions, one per line", text_input("\n".join(settings["link_patterns"]), limit=2000,
                                                                           paragraph=True, required=False)),
-                     ], links))
+                     ], links, summary="Links to messages in this server are exempt from the link policy."))
         async def content(event, value, selection, minutes):
             terms = list(dict.fromkeys(line.strip() for line in value.splitlines() if line.strip()))
             return await self.save("moderation", {"content_terms": terms} | action_changes("content", selection, minutes))
@@ -1363,10 +1405,11 @@ class PanelView(ui.LayoutView):
             await self.bot.get_cog("Moderation").pre_ban(self.guild, event.user, user_id, reason.strip())
             return f"Banned Discord user `{user_id}`."
 
-        self.section("**Pre-ban by ID**\nBan a Discord user even if they haven’t joined this server.", self.form("Ban by Discord ID", [
-            ("Discord user ID to ban", text_input(limit=20)),
-            ("Reason (optional)", text_input(limit=400, required=False)),
-        ], pre_ban))
+        self.section("**Ban by Discord ID**\nBan a Discord user even if they haven’t joined this server.",
+                     self.form("Ban by Discord ID", [
+                         ("Discord user ID to ban", text_input(limit=20)),
+                         ("Reason (optional)", text_input(limit=400, required=False)),
+                     ], pre_ban))
 
     async def show_showcase(self, interaction):
         showcase = self.cog.showcase
@@ -1377,29 +1420,26 @@ class PanelView(ui.LayoutView):
         source_ids = settings["source_channels"]
         destination_id = settings["destination_id"]
         destination = self.guild.get_channel(destination_id) if destination_id else None
+        default_destination = [destination] if destination else []
         sources = ", ".join(f"<#{channel_id}>" for channel_id in source_ids) or "None selected"
         winner_options = {"overall": "One overall", "per_channel": "One per source channel"}
         winner_mode = "per_channel" if settings["winner_per_channel"] else "overall"
         currency = self.extension("currency")
         currency_award = showcase.currency_label(self.guild.id, settings["currency_award"])
-        days, weekday = settings["round_days"], settings["round_weekday"]
-        schedule = "Daily" if days == 1 else "Weekly" if days == 7 else f"Every {days} days"
-        if weekday is not None and days % 7 == 0:
-            schedule += f" on {day_name[weekday]}"
+        weekday = settings["round_weekday"]
         self.text(
             f"**Status:** {toggle_status(settings['enabled'])}\n"
             f"**Source channels:** {sources}\n"
-            f"**Showcase channel:** {channel_name(destination_id)}\n"
+            f"**Results channel:** {channel_name(destination_id)}\n"
             f"**Voting emoji:** {emoji_label or 'None selected'}\n"
             f"**Winners per round:** {winner_options[winner_mode]}\n"
             f"**Minimum votes:** {settings['minimum_votes']:,}\n"
             f"**Reputation points per winner:** {settings['award']:,}\n"
             f"**Currency per winner:** {currency_award}\n"
-            f"**Round schedule:** {schedule} at {settings['close_time']:%H:%M} "
-            f"{title(settings['time_zone'])}"
+            f"**Round schedule:** {showcase_schedule_label(settings)}"
         )
         if settings["currency_award"] and not (currency and currency.settings["enabled"]):
-            self.text("Enable Currency and shop in Feature switches to pay Showcase currency awards.")
+            self.text("Enable Currency and shop in Feature switches to pay showcase currency awards.")
         if settings["starts_at"] is not None:
             now = discord.utils.utcnow()
             current = settings["starts_at"] <= now
@@ -1414,25 +1454,26 @@ class PanelView(ui.LayoutView):
                 async def start_now(event):
                     async def action():
                         await showcase.save(self.guild, {}, start_now=True)
-                        return "Showcase eligibility updated."
+                        return "Updated eligibility for the showcase."
 
                     await self.change(event, action)
 
                 label = "Include earlier posts" if current else "Start round now"
                 self.row(self.button(label, start_now, style=discord.ButtonStyle.primary))
         elif settings["enabled"]:
-            self.text("Choose source channels, a showcase channel, and a voting emoji to start the first round.")
+            self.text("Choose source channels, a results channel, and a voting emoji to start the first round.")
         if vote_key:
             self.text("-# Changing the voting emoji voids the current round. Only newer posts can enter with the new emoji.")
         if not settings["enabled"]:
-            self.text("Set the channels and emoji and turn on Showcase in Feature switches to start the first round.")
+            self.text("Set the channels and emoji, then enable the showcase in Feature switches "
+                      "to start the first round.")
 
         async def update_channels(event, sources, destinations):
             await showcase.save(self.guild, {
                 "source_channels": [channel.id for channel in sources],
                 "destination_id": destinations[0].id,
             })
-            return "Showcase channels saved."
+            return "Saved showcase channels."
 
         async def update_voting(event, vote_emoji, minimum, award, currency_award, confirmation=""):
             key = reputation_emoji_key(vote_emoji)
@@ -1450,7 +1491,7 @@ class PanelView(ui.LayoutView):
                 "award": integer(award, "Winner’s reputation points"),
                 "currency_award": integer(currency_award, "Currency per winner"),
             })
-            return "Showcase voting settings saved."
+            return "Saved showcase voting settings."
 
         async def update_schedule(event, days, closing, time_zone, weekdays):
             try:
@@ -1466,11 +1507,11 @@ class PanelView(ui.LayoutView):
                 "round_weekday": None if weekdays[0] == "none" else int(weekdays[0]),
                 "close_time": close_time, "time_zone": zone.key,
             })
-            return "Showcase schedule saved. Changes apply starting with the next round."
+            return "Saved the showcase schedule. Changes apply starting with the next round."
 
         async def update_winners(event, modes):
             await showcase.save(self.guild, {"winner_per_channel": modes[0] == "per_channel"})
-            return "Showcase winner selection saved."
+            return "Saved showcase winner selection."
 
         async def preview_winner(event):
             if not await self.interaction_check(event):
@@ -1487,7 +1528,7 @@ class PanelView(ui.LayoutView):
             ("Source channels", ui.ChannelSelect(channel_types=TEXT_CHANNELS, max_values=25, default_values=[
                 channel for channel_id in source_ids if (channel := self.guild.get_channel(channel_id))
             ])),
-            ("Showcase channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, default_values=[destination] if destination else [])),
+            ("Results channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, default_values=default_destination)),
         ], update_channels)
         voting_fields = [
             ("Voting emoji or custom emoji ID", text_input(emoji_label)),
@@ -1511,6 +1552,37 @@ class PanelView(ui.LayoutView):
         ], update_winners)
         self.row(channel_form, self.form("Edit voting", voting_fields, update_voting), schedule_form, winners_form,
                  self.button("Preview winner", preview_winner))
+        pin_options = choices({"post": "Publish only", "pin": "Publish and pin"}, "post")
+        self.row(self.form("Publish showcase rules", [
+            ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, default_values=default_destination)),
+            ("Pin the rules post", ui.Select(options=pin_options)),
+        ], self.publish_showcase_rules))
+
+    async def publish_showcase_rules(self, event, channels, after_publish):
+        channel = delivery_channel(self.guild, channels[0].id, ())
+        pin = after_publish[0] == "pin"
+        if pin and not channel.permissions_for(self.guild.me).pin_messages:
+            raise ValueError("Leonof needs Pin Messages in the selected channel to pin the rules.")
+        showcase = self.cog.showcase
+        settings = await showcase.settings(self.guild.id)
+        currency = self.extension("currency")
+        bonus = None
+        if settings["currency_award"] and currency and currency.settings["enabled"]:
+            bonus = showcase.currency_label(self.guild.id, settings["currency_award"])
+        view = showcase_rules_view(self.guild, settings, currency_bonus=bonus)
+        post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
+        status = f"Published the [showcase rules]({post.jump_url})."
+        if pin:
+            try:
+                await post.pin(reason="Published showcase rules")
+            except discord.HTTPException as error:
+                logger.warning(f"Could not pin showcase rules in guild {self.guild.id}, channel {channel.id}: {error}")
+                status += " Discord could not pin the post."
+            else:
+                status += " Pinned the post."
+        await log_activity(self.bot, self.guild, "showcase",
+                           f"{event.user.mention} published the [showcase rules]({post.jump_url}) in <#{channel.id}>.")
+        return status
 
     async def preview_showcase_winner(self, event, link, votes):
         if not await self.allowed(event, admin=True):
@@ -1523,7 +1595,7 @@ class PanelView(ui.LayoutView):
             if not (permissions.view_channel and permissions.read_message_history):
                 raise ValueError("Choose a message you can read.")
             if not (urls := media_urls(message)):
-                raise ValueError("Choose a message with an image or video that Showcase supports.")
+                raise ValueError("Choose a message with an image or video supported by the showcase.")
             showcase = self.cog.showcase
             settings = await showcase.settings(self.guild.id)
             currency = self.extension("currency")
@@ -1647,8 +1719,9 @@ class PanelView(ui.LayoutView):
                     f"**Next reset:** {discord.utils.format_dt(reset, 'f')}"
                 )
                 if threshold := settings["payday_activity_threshold"]:
-                    self.text(f"**Activity bonus:** Up to {amount_label(PAYDAY_ACTIVITY_BONUS, settings)} "
-                              f"for {threshold:,} activity points earned in the previous payday window.")
+                    self.text(f"**Activity bonus:** Up to {amount_label(PAYDAY_ACTIVITY_BONUS, settings)}, "
+                              "based on activity points earned between the last two payday resets. "
+                              f"Full bonus at {threshold:,} activity points.")
             self.row(*controls)
         else:
             self.disabled(interaction, "Currency is disabled in this server.")
@@ -1670,7 +1743,7 @@ class PanelView(ui.LayoutView):
             elif kind == "adjustment":
                 label = "Admin adjustment"
             elif kind == "showcase":
-                label = "Showcase win"
+                label = "showcase win"
             else:
                 label = f"Exchanged {entry['points_spent']:,} {kind} points"
             sign = "+" if entry["amount"] > 0 else "−"
@@ -1990,7 +2063,7 @@ class PanelView(ui.LayoutView):
         pages = [[]]
         page_length = 0
         for item in items:
-            details = self.collectible_details(item, settings)
+            details = self.collectible_details(item, settings, wallet_balance=wallet_balance)
             length = len(details) + (len(COLLECTIBLE_ARTWORK_NOTICE) if admin else 0)
             if pages[-1] and (
                 len(pages[-1]) == items_per_page or page_length + length > COLLECTIBLE_PAGE_TEXT_BUDGET
@@ -2029,7 +2102,7 @@ class PanelView(ui.LayoutView):
         settings = currency.settings if currency else {}
         return settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
 
-    def collectible_details(self, item, settings):
+    def collectible_details(self, item, settings, *, wallet_balance=None):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         heading = title(item["title"])
@@ -2050,7 +2123,9 @@ class PanelView(ui.LayoutView):
         if shop and item["owned"]:
             details.append("*Owned*")
         elif shop and item.get("sold"):
-            details.append("*Sold*")
+            details.append("*Sold.* Another member owns this unique collectible, so it’s unavailable to buy.")
+        elif shop and wallet_balance is not None and wallet_balance < item["price"]:
+            details.append(f"*You need {amount_label(item['price'] - wallet_balance, settings)} more.*")
         if admin:
             status = "Draft" if item["draft"] else "Listed" if item["listed"] else "Unlisted"
             details.append(f"**{status}**")
@@ -2212,7 +2287,7 @@ class PanelView(ui.LayoutView):
             options = {selected: labels[selected]} if selected is not None else labels
             await event.response.send_modal(PanelForm(
                 "Share series preview", [
-                    ("Share to channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
+                    ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
                     ("Collection and series", ui.Select(options=choices(options, selected))),
                     ("Layout (includes drafts and unlisted items)", ui.Select(options=choices({
                         "fan": "Fanned layout", "grid": "Grid",
@@ -2586,7 +2661,8 @@ class PanelView(ui.LayoutView):
             name = f"<@{row['member_id']}>" if self.guild.get_member(row["member_id"]) else "Unknown member"
             level = bisect.bisect(settings["levels"], level_points(settings, row))
             lines.append(f"{i}. {name} · {row['points_received']:,} points · Level {level}")
-        return "\n".join(lines) or "No reputation points yet."
+        rankings = "\n".join(lines) or "No reputation points yet."
+        return f"Ranked by reputation points.\n\n{rankings}"
 
     async def show_leaderboard(self, interaction):
         extension = self.extension("reputation")
@@ -2642,6 +2718,8 @@ class PanelView(ui.LayoutView):
             help_text.append("This server has no channels configured for reputation reactions.")
         if cap := settings["reputation_per_message_cap"]:
             help_text.append(f"You can give up to {cap:,} reputation points per post across all emoji reactions.")
+        if any(points < 0 for points in settings["reactions"].values()):
+            help_text.append("Some emoji deduct reputation points.")
         if not settings["enabled"]:
             help_text.append("Points are disabled in this server.")
         self.text("\n\n".join(help_text))
@@ -2652,7 +2730,7 @@ class PanelView(ui.LayoutView):
         }
 
         async def select_rule(event, values):
-            await self.open_page(event, "rules", rule=values[0])
+            await self.open_page(event, self.page, rule=values[0])
 
         self.select(ui.Select(placeholder="Choose point rules", options=choices(rules, self.rule)), select_rule)
         if self.rule == "activity":
@@ -2669,8 +2747,15 @@ class PanelView(ui.LayoutView):
                      for role_id, level in sorted(settings["roles"].items(), key=lambda entry: entry[1])]
         self.list_page(lines, rule=self.rule)
 
+    async def show_point_rules_preview(self, interaction):
+        await self.show_rules(interaction)
+
     def show_activity_rules(self, settings):
-        channels = settings["activity_channels"]
+        channels = [
+            channel_id for channel_id in settings["activity_channels"]
+            if (channel := self.guild.get_channel_or_thread(channel_id)) is None
+            or channel.type in ACTIVITY_CHANNEL_TYPES
+        ]
         message = settings["activity_message_points"]
         media = settings["activity_media_points"]
         reaction_cap = settings["activity_reaction_cap"]
@@ -2776,7 +2861,7 @@ class PanelView(ui.LayoutView):
             self.form("Remove emoji points", [("Emoji or custom emoji ID", text_input())], remove_reaction),
         ]
         if len(awards) > 10:
-            buttons.append(self.link("rules", "View all emoji awards"))
+            buttons.append(self.link("point_rules_preview", "View all emoji awards"))
         self.row(*buttons)
 
     async def show_announcements(self, interaction):
@@ -2848,7 +2933,7 @@ class PanelView(ui.LayoutView):
             ("activity_reaction_cap", "Reaction points cap per message", 0),
         ]
         self.text("### Awards and limits\n" + "\n".join(f"**{label}:** {settings[key]}" for key, label, _ in fields))
-        self.channel_list("activity_channels", MESSAGE_CHANNELS)
+        self.channel_list("activity_channels", ACTIVITY_CHANNEL_TYPES)
 
         async def awards(event, *values):
             changes = {
@@ -3190,7 +3275,11 @@ class PanelView(ui.LayoutView):
         self.row(
             self.form("Set reaction role", [("Emoji", text_input()), ("Role", ui.RoleSelect())], set_reaction),
             self.form("Remove reaction role", [("Emoji", text_input())], remove_reaction),
-            self.form("Remove group", [("Type REMOVE to confirm", text_input())], remove_group, style=discord.ButtonStyle.danger),
+            self.form(
+                "Remove group", [("Type REMOVE to confirm", text_input())], remove_group,
+                style=discord.ButtonStyle.danger,
+                summary="This removes the group’s configuration. Members keep the roles they already received.",
+            ),
             self.link("reaction_post_edit", "Edit group post", group=self.group),
         )
 

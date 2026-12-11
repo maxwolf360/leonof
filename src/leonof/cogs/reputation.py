@@ -7,7 +7,7 @@ from discord.ext import commands
 from leonof.activity_log import log_activity
 from leonof.db import DbActivityHistory, DbReputationPoints, DbReputationReactionHistory
 from leonof.emojis import matching_emoji
-from leonof.messages import embed_media_urls, media_urls, message_view
+from leonof.messages import ACTIVITY_CHANNEL_TYPES, embed_media_urls, media_urls, message_view
 from leonof.util import LeonofGuildMember, logger
 from weakref import WeakValueDictionary
 
@@ -67,6 +67,7 @@ class Reputation(commands.Cog):
         if (
             message.guild is None or message.webhook_id is not None
             or message.author.bot or message.author.system or message.is_system()
+            or message.channel.type not in ACTIVITY_CHANNEL_TYPES
         ):
             return
         settings = self.settings_for(message.guild.id)
@@ -147,7 +148,7 @@ class Reputation(commands.Cog):
                             points=settings["reactions"][award_key], label=label,
                         )
 
-            if activity:
+            if activity and message.channel.type in ACTIVITY_CHANNEL_TYPES:
                 user = self.points_user(settings, member)
                 await user.award_reaction_activity(message, reaction_key)
 
@@ -250,8 +251,8 @@ class ReputationUser:
         else:
             heading, change = "📉 Level Lost", "lost a level."
         text = f"## {heading}\n{self.member.mention} {change}\n**Level:** {old_level} → {self.level}"
-        if self.points_for_next_level is not None:
-            text += f"\n\n*{self.points_for_next_level:,} points until next level.*"
+        if progress := self.next_level_text():
+            text += f"\n\n*{progress}*"
         await self.send_notice("announcements_channel_id", text, thumbnail=True)
 
     async def send_notice(self, setting, text, *, thumbnail=False, details=None):
@@ -374,7 +375,7 @@ class ReputationUser:
                 self.member.id, reacter_id, message.id, self.guild.id, reaction_key, points, deadline,
                 cap=self.settings["reputation_per_message_cap"],
             )
-            if awarded is not None:
+            if awarded:
                 await self.log_award(message, "reputation", awarded, f"Reaction by <@{reacter_id}>")
                 await self.refresh_progress()
                 await self.announce_reaction(message, label, reacter_id, awarded, removed=False)
@@ -385,8 +386,8 @@ class ReputationUser:
             points = await self.db_reaction_history.revoke(
                 self.member.id, reacter_id, message.id, self.guild.id, reaction_key
             )
-            if points is not None:
-                await self.log_award(message, "reputation", -points, f"Reaction removed by <@{reacter_id}>")
+            if points:
+                await self.log_award(message, "reputation", points, f"Reaction removed by <@{reacter_id}>")
                 await self.refresh_progress()
                 await self.announce_reaction(message, label, reacter_id, points, removed=True)
 
@@ -398,13 +399,14 @@ class ReputationUser:
         if not self.settings["verbose_messages"]:
             return
 
-        if removed:
-            description = f"<@{reacter_id}> took away reputation points from {self.member.mention}."
+        if points > 0:
+            change = "restored" if removed else "gave"
+            punctuation = "." if removed else "!"
+            description = f"<@{reacter_id}> {change} reputation points to {self.member.mention}{punctuation}"
         else:
-            description = f"<@{reacter_id}> gave reputation points to {self.member.mention}!"
+            description = f"<@{reacter_id}> took away reputation points from {self.member.mention}."
         outcome = "Removed" if removed else "Reaction"
-        amount = -points if removed else points
-        details = f"**{outcome}:** {emoji}\n**Points:** {amount:,}\n**Message:** {message.jump_url}"
+        details = f"**{outcome}:** {emoji}\n**Points:** {points:+,}\n**Message:** {message.jump_url}"
         if progress := self.next_level_text():
             details += f"\n\n*{progress}*"
         if removed:

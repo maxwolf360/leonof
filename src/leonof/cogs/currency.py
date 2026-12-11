@@ -320,6 +320,8 @@ class Currency(commands.Cog):
         return f"Gifted **{amount_label(quote.amount, settings)}** to {recipient.mention}."
 
     async def gift_quote(self, member, item_id, recipient_id):
+        if not self.settings(member.guild.id).get("enabled"):
+            raise ValueError("Currency and shop are disabled in this server.")
         recipient = await self.gift_recipient(member, recipient_id)
         purchases = await self.db(member.guild.id).refundable_purchases(member.id)
         for purchase in purchases:
@@ -328,6 +330,8 @@ class Currency(commands.Cog):
         raise ValueError("Choose a unique collectible you still own.")
 
     async def confirm_gift(self, member, quote):
+        if not self.settings(member.guild.id).get("enabled"):
+            raise ValueError("Currency and shop are disabled in this server.")
         recipient = await self.gift_recipient(member, quote.recipient_id)
         db = self.db(member.guild.id)
         await self.ensure_wallet(recipient, db)

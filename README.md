@@ -9,7 +9,7 @@ Create a bot in the Discord Developer Portal. Enable **Server Members Intent** a
 Grant the permissions needed by the features you enable. Check channel overrides where Leonof reads or posts messages.
 
 - **View Channel**, **Send Messages**, and **Read Message History** for posts and message lookups.
-- **Add Reactions** in reaction role and Showcase channels. **Manage Messages** lets Leonof clear reactions or remove other members’ messages and reactions.
+- **Add Reactions** in reaction role and showcase channels. **Manage Messages** lets Leonof clear reactions or remove other members’ messages and reactions.
 - **Manage Roles** for reaction roles, level roles, or roles granted by collectibles. Place Leonof’s role above the roles it manages.
 - **Attach Files** in the media storage channel and where Leonof uploads collectible artwork or series previews. Grant **Send Messages in Threads** if members share collectibles in threads.
 - **Kick Members**, **Moderate Members**, or **Ban Members** for the moderation actions you enable. Give Leonof a role above the members it moderates.
@@ -125,13 +125,13 @@ The packaged baseline is `src/leonof/schema.sql` at version `1.0`. Add SQL files
 Once Leonof is online, the bot owner can run `$globalsync` to register slash commands. Run it after upgrades that add, change, or retire commands. If you previously registered commands in an individual server, run `$localsync` there to update those registrations.
 
 - **`/dashboard`** opens the private shortcut menu for **Points**, **Currency**, and **Collectibles**.
-- **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share to this channel** to post your own points or the current leaderboard immediately. **Share to channel** lets you choose where to post and add a message.
+- **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share to this channel** to post your own points or the current leaderboard immediately. **Choose channel and message** lets you pick a destination and add an optional message.
 - **`/wallet`**, **`/shop`**, and **`/collection`** open the wallet, shop, and personal collection privately.
 - **`/leonof`** opens the private **Admin dashboard**. **Feature switches** and **Configure features** list the same features.
 - **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to update the shortcuts after settings change.
 - **Publish admin dashboard** posts the admin shortcuts and server icon. Each button checks administrator permission when clicked and opens its view privately. Dismiss the private view to return to the post. Both publishing forms accept optional introductory text, and the buttons work after a restart.
 
-Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and Showcase emoji IDs before importing into another server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, and Showcase history.
+Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and showcase emoji IDs before importing into another server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, and showcase history.
 
 ### Welcome
 
@@ -142,7 +142,7 @@ Choose a channel in **Welcome messages** and enable the feature. **Edit welcome 
 Enable **Points** in **Feature switches** and select its **Settings** button to configure it. Members can check activity rates and limits under **Point rules → Activity awards**.
 
 - **Reputation reactions** award points to the author of someone else’s eligible post. Set the channels, maximum post age, and points per Unicode emoji, custom emoji, or custom emoji ID. A post needs an attachment or an embed. **Set reputation cap** limits the total positive points one person can give per post across all reactions. Zero removes the cap. Removing a reaction within the award’s time limit reverses its points.
-- In **Activity awards**, set points for posting, sharing images or videos, and reacting to other members’ posts in configured channels. A media post can earn both the message and media awards, which share a cooldown per member. Reactions have a separate cap per post and each emoji earns points once. Activity and Showcase use the same media rules.
+- In **Activity awards**, set points for posting, sharing images or videos, and reacting to other members’ posts in configured text channels, announcement channels, and threads. A media post can earn both the message and media awards, which share a cooldown per member. Reactions have a separate cap per post and each emoji earns points once. Activity awards and the showcase use the same media rules.
 - **Levels and roles** sets thresholds, the point types that count, and the roles for each level. Both point types count by default. With stacking off, members keep the role for the highest qualifying level that has one. Use **Recalculate roles** after changing the rules. The leaderboard ranks members by reputation.
 - **Reputation announcements** configures level and role notices from reputation changes and detailed reaction award posts. Activity awards update levels and roles silently.
 - **Adjust points** shows a member’s two balances and sets the selected one.
@@ -151,44 +151,48 @@ Enable **Points** in **Feature switches** and select its **Settings** button to 
 
 Under **Reaction roles → Manage posts**, choose **Publish post** to create a message or **Edit post** to select and edit one Leonof sent. You can also use **Edit group post** from a group. Saving an older embed updates it in place to Components V2 and keeps its groups.
 
-Under **Manage groups → Create group**, select the channel and post. Choose whether members can keep one or several roles and whether removing a reaction removes its role. Open the group to assign a role to each Unicode emoji. An emoji can belong to one group per post.
+Under **Manage groups → Create group**, select the channel and post. Choose whether members can keep one or several roles and whether removing a reaction removes its role. Open the group to assign a role to each Unicode emoji. An emoji can belong to one group per post. Removing a group deletes its configuration. Members keep the roles they already received.
 
 ### Moderation
 
-Set rules in **Moderation** and enable the feature. Administrators, bots, and webhook messages are exempt from automatic moderation. Blocked content and reactions are excluded from Leonof’s points, reaction roles, and Showcase handling. If several rules match, Leonof uses the strongest action.
+Set rules in **Moderation** and enable the feature. Administrators, bots, and webhook messages are exempt from automatic moderation. Blocked content and reactions are excluded from Leonof’s points, reaction roles, and showcase handling. If several rules match, Leonof uses the strongest action.
 
 - **Message spam** blocks the next message after a member reaches the limit in a rolling window. **Channel spam** triggers when the member reaches the configured number of distinct channels. **Reaction spam** blocks the next reaction after the limit is reached. Set a limit to zero to turn the rule off.
 - **Content blocklist** checks messages and edits for case-insensitive terms or phrases, one per line. Set one action for the whole list.
-- For spam and blocked content, choose **Block**, **Kick**, or **Timeout**. All three remove the offending message or reaction. Set the duration for timeouts.
+- For spam and blocked content, choose **Remove only**, **Kick**, or **Timeout**. All three remove the offending message or reaction. Set the duration for timeouts.
 - **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invites, including edits. Links to messages in the same server are exempt. For other links, allowlist mode requires each link to match a rule, and blocklist mode blocks a message if any link matches. Enter domains or Python regular expressions, one per line. Domain rules include subdomains. Expressions match the extracted URL. Link violations delete the message.
 
 Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation** in the activity log settings to record actions.
 
 ### Leonof activity log
 
-Enable **Leonof activity log** and select a text or announcement channel hidden from `@everyone`. Leonof needs permission to view the channel and send messages there. Use Discord’s channel permissions to grant access to staff and other bots. Choose which features to record. Each entry starts with the feature name and sends no pings. Turn the switch off to pause logging and keep the channel and selected features. Previously configured logs are enabled on upgrade.
+Enable **Leonof activity log** and select a text or announcement channel hidden from `@everyone`. Leonof needs permission to view the channel and send messages there. Use Discord’s channel permissions to grant access to staff and other bots. Use **Choose actions to log** to select what Leonof records. Each entry starts with the feature name and sends no pings. Turn the switch off to pause logging and keep the channel and selected actions. Previously configured logs are enabled on upgrade.
 
 ### Scheduled messages
 
-Enable **Scheduled messages** in **Feature switches** to send posts. Open its settings to create, edit, pause, or delete a post. Pick a text or announcement channel and a one-time, daily, or weekly schedule. Enter the date and 24-hour time, for example `2027-01-15 18:30 America/New_York`. Omit the time zone for UTC. Repeating posts keep their local time across daylight-saving changes.
+Enable **Scheduled messages** in **Feature switches** to send posts. Open its settings to create, edit, pause, or delete a post. Pick a text or announcement channel and a one-time, daily, or weekly schedule. Enter the date and 24-hour time, for example `2027-01-15 18:30 America/New_York`. Omit the time zone for UTC. Repeating posts keep their local time across daylight-saving changes. The schedule shows **Starts** in the configured time zone and the next send in your time.
 
 **Roles to ping** appends the selected roles to the end of the message on the same line. Roles must be mentionable or Leonof needs **Mention Everyone** in that channel. **Preview message** shows a draft or saved post privately without sending pings.
 
 Turning the feature off pauses delivery across the server. On re-enable, recurring posts resume at the next scheduled time and missed one-time posts show as **Skipped**. Servers with existing schedules keep the feature enabled on upgrade. While the feature is on, Leonof sends at most one overdue post per schedule after downtime. A failed send pauses that schedule and shows the reason in its settings.
 
-### Showcase
+### showcase
 
-Enable **Showcase**, then choose source channels, a destination, and a Unicode or server emoji. The first round opens after setup. The default schedule resets Monday at 00:00 UTC, with a minimum of three votes. **Edit schedule** sets the interval in days, time, time zone, and weekday for whole-week intervals. Schedule edits take effect after the current round.
+Enable the **showcase**, then choose source channels, a results channel, and a Unicode or server emoji. The first round opens after setup. The default schedule resets Monday at 00:00 UTC, with a minimum of three votes. **Edit schedule** sets the interval in days, time, time zone, and weekday for whole-week intervals. Schedule edits take effect after the current round.
 
 Leonof adds the voting emoji to posts with image or video attachments, direct media links that Discord recognizes, or animated `gifv` embeds with a video URL. At round close, Leonof counts one vote per member per post and ignores votes from bots and the author. The highest count wins, with earlier posts breaking ties. **Edit winners** can choose one winner per source channel. Each winner gets a separate announcement in the same destination, with media and a link to the original post.
 
-**Start round now** opens a waiting round, and **Include earlier posts** extends a shortened round back toward the scheduled start. Neither goes before the end of the latest round with a recorded winner. Members can vote on those earlier posts by adding the emoji. Changing the voting emoji requires `RESET` and voids the current round. Disabling Showcase also ends the round. After downtime, Leonof closes the overdue round and adds its emoji to eligible posts it missed in the current round.
+**Start round now** opens a waiting round, and **Include earlier posts** extends a shortened round back toward the scheduled start. Neither goes before the end of the latest round with a recorded winner. Members can vote on those earlier posts by adding the emoji. Changing the voting emoji requires `RESET` and voids the current round. Disabling the showcase also ends the round. After downtime, Leonof closes the overdue round and adds its emoji to eligible posts it missed in the current round.
 
 In **Edit voting**, set the minimum votes and optional reputation and currency awards. Currency must be enabled when the round closes. Leonof credits the award after publishing the announcement and records the currency in wallet history. To award reputation for votes as well, configure the same emoji under **Reputation reactions**. Use **Preview winner** with a message link and sample vote count to preview the announcement privately.
+
+Use **Publish showcase rules** to post the current rules in the results channel or another text or announcement channel. Select **Publish and pin** to pin the post. Leonof needs **Pin Messages** in that channel. Publish an updated post after changing the rules.
 
 ### Currency and shop
 
 Enable **Currency and shop** and set the name and symbol in **Currency settings**. The default is Double Dollars (`$$`). Members can claim payday from **My wallet**, `/payday`, or a published dashboard with a claim button.
+
+Turning off **Currency and shop** hides its sections on the private dashboard and blocks member access through slash commands, published buttons, and existing views. Leonof keeps wallet balances and collectible ownership so members can use them again when the feature is enabled.
 
 - **Edit payday** sets the base amount, reset hour (0–23), and time zone. The default reset is midnight UTC. A base amount of zero turns off payday.
 - **Activity points for full bonus** adds up to five currency units based on points earned in the previous payday window. Leonof rounds down to whole units. With a threshold of 50, 30 points earn three units and 50 or more earn five. A threshold of zero turns off the bonus.
@@ -206,7 +210,7 @@ A member can buy one copy of a listed item. The purchase confirmation shows the 
 
 In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **My collection**, select a non-unique series to see how many published items you own. A separate count appears if you own any unique collectibles.
 
-**Share to this channel** posts the collectible immediately. **Share to channel** lets you choose a channel and add a message. The post includes buttons for the collection and series when available. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork.
+**Share to this channel** posts the collectible immediately. **Choose channel and message** lets you pick a destination and add an optional message. The post includes buttons for the collection and series when available. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork.
 
 Under **Edit series**, **5:7 portrait crop** gives the series a consistent aspect ratio. The default uses the original proportions. Set horizontal alignment to left, center, or right and vertical alignment to top, center, or bottom when uploading or in **Edit artwork**. Cropping uses the stored original and renders animated artwork as a still image.
 

@@ -127,7 +127,8 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             view.load_collectible_image = AsyncMock(side_effect=artwork)
             await view.show_item(item, view.collectible_details(item, settings), None, db, 10)
             self.assertIsNone(view.load_collectible_image.await_args.args[1])
-            self.assertFalse(any(isinstance(child, discord.ui.Button) and child.label == "Share to channel"
+            self.assertFalse(any(isinstance(child, discord.ui.Button)
+                                 and child.label in ("Share to this channel", "Choose channel and message")
                                  for child in view.walk_children()))
             for image in view.image_files:
                 image.close()
@@ -184,7 +185,9 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         event = SimpleNamespace(
             id=50, guild=guild, guild_id=guild.id, user=member, channel=channel, channel_id=channel.id,
             created_at=discord.utils.utcnow(),
-            response=SimpleNamespace(defer=AsyncMock(), send_modal=AsyncMock()), edit_original_response=AsyncMock(),
+            response=SimpleNamespace(
+                defer=AsyncMock(), send_modal=AsyncMock(), send_message=AsyncMock(), is_done=Mock(return_value=False),
+            ), edit_original_response=AsyncMock(),
         )
         settings = {"enabled": True, "symbol": "$$"}
         bot = SimpleNamespace(guild_settings={guild.id: {"currency": SimpleNamespace(settings=settings)}})
@@ -198,7 +201,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         view.load_collectible_image = AsyncMock(return_value=None)
         await view.show_item(item, view.collectible_details(item, settings), None, db, 0)
         share = next(child for child in view.walk_children()
-                     if isinstance(child, discord.ui.Button) and child.label == "Share to channel")
+                     if isinstance(child, discord.ui.Button) and child.label == "Choose channel and message")
         await share.callback(event)
         modal = event.response.send_modal.await_args.args[0]
 
@@ -239,3 +242,9 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         channel.send.assert_awaited_once()
         self.assertIs(channel.send.await_args.kwargs["file"], artwork)
         event.response.send_modal.assert_not_called()
+
+        settings["enabled"] = False
+        channel.send.reset_mock()
+        await share_here.callback(event)
+        await modal.submit(event, [channel], "")
+        channel.send.assert_not_awaited()

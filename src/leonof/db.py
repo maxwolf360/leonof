@@ -135,11 +135,17 @@ class DbReputationReactionHistory:
         async with self.db.cursor() as cur:
             await cur.execute(
                 """WITH amount AS (
-                       SELECT CASE WHEN %(cap)s > 0 AND %(points)s > 0 THEN LEAST(%(points)s, GREATEST(0, %(cap)s - (
-                           SELECT COALESCE(SUM(points), 0) FROM reputation_reaction_history
-                           WHERE guild_id = %(guild)s AND author_id = %(author)s AND reacter_id = %(reacter)s
-                             AND message_id = %(message)s AND points > 0
-                       ))) ELSE %(points)s END AS points
+                       SELECT GREATEST(-COALESCE(balance.points_received, 0), LEAST(
+                           2147483647 - COALESCE(balance.points_received, 0),
+                           CASE WHEN %(cap)s > 0 AND %(points)s > 0 THEN LEAST(%(points)s, GREATEST(0, %(cap)s - (
+                               SELECT COALESCE(SUM(points), 0) FROM reputation_reaction_history
+                               WHERE guild_id = %(guild)s AND author_id = %(author)s AND reacter_id = %(reacter)s
+                                 AND message_id = %(message)s AND points > 0
+                           ))) ELSE %(points)s END
+                       )) AS points
+                       FROM reputation_points AS balance
+                       WHERE balance.guild_id = %(guild)s AND balance.member_id = %(author)s
+                       FOR NO KEY UPDATE
                    ), award AS (
                        INSERT INTO reputation_reaction_history
                            (author_id, reacter_id, message_id, guild_id, emoji, points, date, reversible_until)
@@ -152,7 +158,7 @@ class DbReputationReactionHistory:
                        RETURNING guild_id, author_id, points
                    )
                    UPDATE reputation_points AS balance
-                   SET points_received = balance.points_received + award.points
+                   SET points_received = COALESCE(balance.points_received, 0) + award.points
                    FROM award
                    WHERE balance.guild_id = award.guild_id AND balance.member_id = award.author_id
                    RETURNING award.points""",
@@ -165,20 +171,25 @@ class DbReputationReactionHistory:
     async def revoke(self, author_id: int, reacter_id: int, message_id: int, guild_id: int, emoji: str) -> int | None:
         async with self.db.cursor() as cur:
             await cur.execute(
-                """WITH removed AS (
-                       DELETE FROM reputation_reaction_history
-                       WHERE author_id = %s AND reacter_id = %s AND message_id = %s AND guild_id = %s AND emoji = %s
+                """WITH balance_before AS (
+                       SELECT COALESCE(points_received, 0) AS points FROM reputation_points
+                       WHERE guild_id = %(guild)s AND member_id = %(author)s FOR NO KEY UPDATE
+                   ), removed AS (
+                       DELETE FROM reputation_reaction_history AS history
+                       USING balance_before
+                       WHERE author_id = %(author)s AND reacter_id = %(reacter)s AND message_id = %(message)s
+                         AND guild_id = %(guild)s AND emoji = %(emoji)s
                          AND reversible_until > now()
-                       RETURNING guild_id, author_id, points, date, reaction_id
+                       RETURNING guild_id, author_id, history.points, date, reaction_id
                    ), award AS (
                        SELECT guild_id, author_id, points FROM removed ORDER BY date DESC, reaction_id DESC LIMIT 1
                    )
                    UPDATE reputation_points AS balance
-                   SET points_received = GREATEST(0, balance.points_received - award.points)
-                   FROM award
+                   SET points_received = LEAST(2147483647, GREATEST(0, balance_before.points::bigint - award.points))
+                   FROM award CROSS JOIN balance_before
                    WHERE balance.guild_id = award.guild_id AND balance.member_id = award.author_id
-                   RETURNING award.points""",
-                (author_id, reacter_id, message_id, guild_id, emoji)
+                   RETURNING balance.points_received - balance_before.points""",
+                {"author": author_id, "reacter": reacter_id, "message": message_id, "guild": guild_id, "emoji": emoji},
             )
             row = await cur.fetchone()
             return row[0] if row else None

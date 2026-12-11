@@ -18,7 +18,7 @@ MAX_LIMIT = 100
 MAX_WINDOW_SECONDS = 300
 MAX_REACTION_WINDOW_MINUTES = 60
 MAX_TIMEOUT_MINUTES = 28 * 24 * 60
-ACTIONS = {"block": "Block", "kick": "Kick", "timeout": "Timeout"}
+ACTIONS = {"block": "Remove only", "kick": "Kick", "timeout": "Timeout"}
 ACTION_PRIORITY = {"block": 0, "timeout": 1, "kick": 2}
 DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 

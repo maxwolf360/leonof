@@ -17,6 +17,7 @@ from leonof.cogs.welcome import WELCOME_MESSAGE_LIMIT
 from leonof.collectibles import supports_badge_emoji
 from leonof.currency_db import DbCurrency
 from leonof.emojis import parse_unicode_emoji
+from leonof.messages import ACTIVITY_CHANNEL_TYPES
 from leonof.showcase import voting_emoji_key
 
 
@@ -24,7 +25,7 @@ MAX_SETTINGS_BYTES = 1024 * 1024
 SETTINGS_VERSION = 1
 FEATURES = {
     "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
-    "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
+    "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "showcase",
     "activity_log": "Leonof activity log", "scheduled_messages": "Scheduled messages",
 }
 
@@ -239,9 +240,9 @@ def reference_names(guild, key, value):
     names = []
     for channel_id in ids:
         target = guild.get_channel_or_thread(channel_id)
-        if not isinstance(target, discord.TextChannel) and not (
-            key == "activity_channels" and isinstance(target, discord.Thread)
-        ):
+        if key == "activity_channels" and target is not None and target.type not in ACTIVITY_CHANNEL_TYPES:
+            raise ValueError(f"Activity channel {channel_id} must be a text channel, announcement channel, or thread.")
+        if target is None or (key != "activity_channels" and not isinstance(target, discord.TextChannel)):
             raise ValueError(f"Channel {channel_id} is missing or has the wrong type in this server.")
         names.append(f"#{target.name}")
     return names
@@ -328,7 +329,7 @@ async def preview_settings(db, guild, snapshots, document, selected):
                     not updated["enabled"] or voting_emoji_key(updated) != voting_emoji_key(old)
                     or not (updated["source_channels"] and updated["destination_id"])
                 ):
-                    preview.notes.append("These Showcase settings reset or end the current round.")
+                    preview.notes.append("These showcase settings reset or end the current round.")
             if feature == "reputation" and changes.keys() & LEVEL_FIELDS:
                 if changes.get("curve_type") not in (None, "manual") and "levels" not in section:
                     raise ValueError("Include levels when changing to a preset level curve.")

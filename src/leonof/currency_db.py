@@ -312,11 +312,11 @@ class DbCurrency:
             """WITH moved AS (
                    UPDATE shop_purchases AS purchase SET member_id = %s, purchase_transaction_id = receipt.transaction_id,
                        role_pending = purchase.role_id IS NOT NULL
-                   FROM shop_purchase_receipts AS receipt
+                   FROM shop_purchase_receipts AS receipt JOIN currency_settings AS settings USING (guild_id)
                    WHERE (purchase.guild_id, purchase.member_id, purchase.item_id) =
                          (receipt.guild_id, receipt.member_id, receipt.item_id)
                      AND purchase.guild_id = %s AND purchase.member_id = %s AND purchase.item_id = %s
-                     AND receipt.transaction_id = %s AND purchase.unique_copy
+                     AND receipt.transaction_id = %s AND purchase.unique_copy AND settings.enabled
                    RETURNING purchase.guild_id, purchase.member_id, purchase.role_id
                ), pending AS (
                    INSERT INTO shop_role_updates (guild_id, member_id, role_id)

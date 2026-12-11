@@ -1,3 +1,4 @@
+from calendar import day_name
 from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
 from zoneinfo import ZoneInfo
@@ -35,8 +36,43 @@ def is_entry(message):
             and not message.is_system() and bool(media_urls(message)))
 
 
+def showcase_schedule_label(settings):
+    days, weekday = settings["round_days"], settings["round_weekday"]
+    schedule = "Daily" if days == 1 else "Weekly" if days == 7 else f"Every {days} days"
+    if weekday is not None and days % 7 == 0:
+        schedule += f" on {day_name[weekday]}"
+    zone = discord.utils.escape_markdown(settings["time_zone"])
+    return f"{schedule} at {settings['close_time']:%H:%M} {zone}"
+
+
+def showcase_rules_view(guild, settings, *, currency_bonus=None):
+    emoji = guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
+    if not (settings["source_channels"] and emoji):
+        raise ValueError("Choose source channels and a voting emoji before publishing the showcase rules.")
+    sources = ", ".join(f"<#{channel_id}>" for channel_id in settings["source_channels"])
+    winners = "One per source channel" if settings["winner_per_channel"] else "One overall"
+    text = (
+        "## showcase rules\n"
+        "Post an image or video in an eligible channel during the round. Attachments, direct media links with "
+        "a Discord preview, and animated media previews can qualify.\n\n"
+        f"Vote on someone else’s post with the {emoji} reaction Leonof adds. Each member gets one vote per post. "
+        "The post with the most votes wins. Ties go to the earlier post.\n\n"
+        f"**Eligible channels:** {sources}\n"
+        f"**Round closes:** {showcase_schedule_label(settings)}\n"
+        f"**Minimum votes per post:** {settings['minimum_votes']:,}\n"
+        f"**Winners per round:** {winners}"
+    )
+    if destination := settings["destination_id"]:
+        text += f"\n**Results channel:** <#{destination}>"
+    if award := settings["award"]:
+        text += f"\n**Bonus reputation points:** {award:,}"
+    if currency_bonus:
+        text += f"\n**Bonus currency:** {currency_bonus}"
+    return message_view(text)
+
+
 def winner_heading(source_id, per_channel):
-    return f"Showcase winner in <#{source_id}>" if per_channel else "Showcase winner"
+    return f"showcase winner in <#{source_id}>" if per_channel else "showcase winner"
 
 
 def winner_view(message, settings, urls, *, votes, award, per_channel, currency_bonus=None):
