@@ -270,7 +270,8 @@ def member_dashboard_sections(*, points, currency, payday):
     sections = []
     if points:
         sections.append((
-            "### Points and levels\nEarn reputation from reactions to your posts and activity points "
+            "Points",
+            "Earn reputation from reactions to your posts and activity points "
             "by posting, sharing media, or reacting in eligible channels.",
             [("points", "My points"), ("leaderboard", PAGES["leaderboard"]), ("rules", PAGES["rules"])],
         ))
@@ -281,11 +282,20 @@ def member_dashboard_sections(*, points, currency, payday):
             wallet_text = f"Claim your daily allowance. {wallet_text}"
             wallet_buttons.append(("payday", "Claim payday"))
         sections.extend([
-            (f"### Currency\n{wallet_text}", wallet_buttons),
-            ("### Collectibles\nBuy items with server currency and see what you own.",
+            ("Currency", wallet_text, wallet_buttons),
+            ("Collectibles", "Buy items with server currency and see what you own.",
              [("collection", PAGES["collection"]), ("shop", PAGES["shop"])]),
         ])
     return sections
+
+
+def member_dashboard_intro(guild_name, sections):
+    welcome = f"Welcome to your personal dashboard for **{title(guild_name)}**."
+    if not sections:
+        return welcome
+    names = [heading.lower() for heading, _, _ in sections]
+    features = " and ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])}, and {names[-1]}"
+    return f"{welcome} Use the buttons below to privately manage your {features}."
 
 
 def admin_dashboard_layout(container, features, button):
@@ -327,8 +337,8 @@ class DashboardPost(ui.LayoutView):
 
             admin_dashboard_layout(container, admin_features, admin_button)
         elif sections:
-            for description, entries in sections:
-                container.add_item(ui.TextDisplay(description))
+            for heading, description, entries in sections:
+                container.add_item(ui.TextDisplay(f"### {heading}\n{description}"))
                 actions = ui.ActionRow()
                 for page, label in entries:
                     if page == "payday":
@@ -412,6 +422,36 @@ class Panel(commands.Cog):
     @app_commands.guild_only()
     async def dashboard(self, interaction: discord.Interaction):
         await self.open_panel(interaction, "home")
+
+    @app_commands.command(name="wallet", description="Open your wallet for this server")
+    @app_commands.guild_only()
+    async def wallet(self, interaction: discord.Interaction):
+        await self.open_panel(interaction, "wallet")
+
+    @app_commands.command(name="shop", description="Browse collectibles in the shop")
+    @app_commands.guild_only()
+    async def shop(self, interaction: discord.Interaction):
+        await self.open_panel(interaction, "shop")
+
+    @app_commands.command(name="collection", description="View the collectibles you own")
+    @app_commands.guild_only()
+    async def collection(self, interaction: discord.Interaction):
+        await self.open_panel(interaction, "collection")
+
+    @app_commands.command(name="points", description="View your points and level")
+    @app_commands.guild_only()
+    async def points(self, interaction: discord.Interaction):
+        await self.open_panel(interaction, "points")
+
+    @app_commands.command(name="leaderboard", description="View this server's points leaderboard")
+    @app_commands.guild_only()
+    async def leaderboard(self, interaction: discord.Interaction):
+        await self.open_panel(interaction, "leaderboard")
+
+    @app_commands.command(name="pointrules", description="See how points and levels work in this server")
+    @app_commands.guild_only()
+    async def pointrules(self, interaction: discord.Interaction):
+        await self.open_panel(interaction, "rules")
 
     @app_commands.command(name="leonof", description="Open Leonof's admin dashboard")
     @app_commands.guild_only()
@@ -689,6 +729,75 @@ class PanelView(ui.LayoutView):
 
         return self.button(label, open_form, style=style)
 
+    def share_buttons(self, heading, submit):
+        async def share_here(event):
+            await submit(event, event.channel_id, "")
+
+        async def open_form(event):
+            if not await self.interaction_check(event):
+                return
+
+            async def submit_form(submission, channels, body):
+                await submit(submission, channels[0].id, body)
+
+            current = event.channel
+            defaults = [discord.Object(id=current.id)] if current and current.type in MESSAGE_CHANNELS else []
+            await event.response.send_modal(PanelForm(
+                heading, [
+                    ("Share to channel", ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)),
+                    ("Message (optional)", text_input(limit=2000, paragraph=True, required=False)),
+                ], submit_form, self.interaction_check,
+            ))
+
+        return (self.button("Share to this channel", share_here), self.button("Share to channel", open_form))
+
+    async def share_channel(self, member, channel_id, *, attach_files):
+        try:
+            channel = self.guild.get_channel_or_thread(channel_id) or await self.guild.fetch_channel(channel_id)
+        except (discord.Forbidden, discord.NotFound, discord.InvalidData):
+            raise ValueError("Choose an accessible channel in this server.") from None
+        if not isinstance(channel, discord.abc.Messageable) or channel.type not in MESSAGE_CHANNELS:
+            raise ValueError("Choose a channel that supports messages.")
+
+        in_thread = isinstance(channel, discord.Thread)
+        permission = "send_messages_in_threads" if in_thread else "send_messages"
+        member_permissions = channel.permissions_for(member)
+        if (not member_permissions.view_channel or not getattr(member_permissions, permission)
+                or (in_thread and channel.locked and not member_permissions.manage_threads)):
+            raise ValueError("Choose a channel where you can post.")
+        if in_thread and channel.type == discord.ChannelType.private_thread and not member_permissions.manage_threads:
+            try:
+                await channel.fetch_member(member.id)
+            except (discord.Forbidden, discord.NotFound):
+                raise ValueError("Choose a private thread you’ve joined.") from None
+        bot_permissions = channel.permissions_for(self.guild.me)
+        if not (bot_permissions.view_channel and getattr(bot_permissions, permission)):
+            raise ValueError("Leonof needs permission to view and send messages in the selected channel.")
+        if attach_files and not bot_permissions.attach_files:
+            raise ValueError("Leonof needs permission to attach files in the selected channel.")
+        return channel
+
+    async def share_to_channel(self, event, channel_id, body, prepare, *, attach_files=False, log_feature=None):
+        if not await self.interaction_check(event):
+            return
+        await event.response.defer(ephemeral=True, thinking=True)
+        try:
+            channel = await self.share_channel(event.user, channel_id, attach_files=attach_files)
+            subject, view, file = await prepare(body.strip())
+            post = await channel.send(view=view, file=file, allowed_mentions=NO_MENTIONS, nonce=event.id)
+            if log_feature:
+                await log_activity(
+                    self.bot, self.guild, log_feature,
+                    f"{event.user.mention} shared {subject} in <#{channel.id}> · [Message]({post.jump_url})",
+                )
+            status = f"Shared **{subject}**.\n{post.jump_url}"
+        except ValueError as error:
+            status = str(error)
+        except Exception:
+            logger.exception(f"Could not share content in guild {self.guild.id}")
+            status = "Leonof could not share this post."
+        await event.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
+
     async def save(self, extension, changes, status="Settings saved."):
         await self.extension(extension).update(changes)
         return status
@@ -889,10 +998,11 @@ class PanelView(ui.LayoutView):
 
     async def show_home(self, interaction):
         sections = self.cog.dashboard_sections(self.guild.id)
+        self.text(member_dashboard_intro(self.guild.name, sections))
         if not sections:
             self.text(NO_DASHBOARD_FEATURES)
-        for description, entries in sections:
-            self.text(description)
+        for heading, description, entries in sections:
+            self.text(f"### {heading}\n{description}")
             self.row(*(
                 self.button(label, self.claim_dashboard_payday) if page == "payday" else self.link(page, label)
                 for page, label in entries
@@ -918,6 +1028,7 @@ class PanelView(ui.LayoutView):
             else:
                 heading = f"{name} Dashboard"
                 sections = self.cog.dashboard_sections(self.guild.id)
+                body = body or member_dashboard_intro(self.guild.name, sections)
             text = f"## {heading}\n{body}" if body else f"## {heading}"
             icon = self.guild.icon
             view = DashboardPost(
@@ -1894,7 +2005,8 @@ class PanelView(ui.LayoutView):
         final = len(pages) - 1
         self.index = min(self.index, final)
         for item, details in pages[self.index]:
-            if not admin:
+            # Collection pages use the space for gift and role controls.
+            if shop:
                 self.container.add_item(ui.Separator())
             await self.show_item(item, details, currency, db, wallet_balance)
 
@@ -1999,13 +2111,13 @@ class PanelView(ui.LayoutView):
 
             purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
             purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
-            self.row(purchase, self.share_collectible_button(db, item["item_id"]))
+            self.row(purchase, *self.collectible_share_buttons(db, item["item_id"]))
         else:
             controls = []
             if shop:
                 controls.append(self.link("collection", "View in my collection", collection_item_id=item["item_id"]))
             if own_collection:
-                controls.append(self.share_collectible_button(db, item["item_id"]))
+                controls.extend(self.collectible_share_buttons(db, item["item_id"]))
                 if item.get("unique_series"):
                     async def gift(event, members):
                         return await currency.gift_quote(event.user, item["item_id"], members[0].id)
@@ -2024,63 +2136,24 @@ class PanelView(ui.LayoutView):
             if controls:
                 self.row(*controls)
 
-    def share_collectible_button(self, db, item_id):
-        async def share(event):
-            if not await self.interaction_check(event):
-                return
+    def collectible_share_buttons(self, db, item_id):
+        async def submit(event, channel_id, body):
+            await self.share_collectible(event, db, item_id, channel_id, body)
 
-            async def submit(submission, channels, body):
-                await self.share_collectible(submission, db, item_id, channels[0].id, body)
-
-            current = event.channel
-            defaults = [discord.Object(id=current.id)] if current and current.type in MESSAGE_CHANNELS else []
-            picker = ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)
-            await event.response.send_modal(PanelForm(
-                "Share collectible", [
-                    ("Share to channel", picker),
-                    ("Message (optional)", text_input(limit=2000, paragraph=True, required=False)),
-                ], submit, self.interaction_check,
-            ))
-
-        return self.button("Share to channel", share)
-
-    async def collectible_share_channel(self, member, channel_id):
-        try:
-            channel = self.guild.get_channel_or_thread(channel_id) or await self.guild.fetch_channel(channel_id)
-        except (discord.Forbidden, discord.NotFound, discord.InvalidData):
-            raise ValueError("Choose an accessible channel in this server.") from None
-        if not isinstance(channel, discord.abc.Messageable) or channel.type not in MESSAGE_CHANNELS:
-            raise ValueError("Choose a channel that supports messages.")
-
-        in_thread = isinstance(channel, discord.Thread)
-        permission = "send_messages_in_threads" if in_thread else "send_messages"
-        member_permissions = channel.permissions_for(member)
-        if (not member_permissions.view_channel or not getattr(member_permissions, permission)
-                or (in_thread and channel.locked and not member_permissions.manage_threads)):
-            raise ValueError("You can share collectibles in channels where you can post.")
-        if in_thread and channel.type == discord.ChannelType.private_thread and not member_permissions.manage_threads:
-            try:
-                await channel.fetch_member(member.id)
-            except (discord.Forbidden, discord.NotFound):
-                raise ValueError("You can share collectibles in private threads you’ve joined.") from None
-        bot_permissions = channel.permissions_for(self.guild.me)
-        if not (bot_permissions.view_channel and getattr(bot_permissions, permission) and bot_permissions.attach_files):
-            raise ValueError("Leonof needs permission to send messages and attach files in the selected channel.")
-        return channel
+        return self.share_buttons("Share collectible", submit)
 
     async def share_collectible(self, event, db, item_id, channel_id, body):
-        if self.page not in ("collection", "shop") or not await self.interaction_check(event):
+        if self.page not in ("collection", "shop"):
             return
         shop = self.page == "shop"
-        await event.response.defer(ephemeral=True, thinking=True)
-        try:
+
+        async def prepare(caption):
             settings = {}
             if shop:
                 currency = self.extension("currency")
                 if not currency or not currency.settings.get("enabled"):
                     raise ValueError("The shop is disabled in this server.")
                 settings = currency.settings
-            channel = await self.collectible_share_channel(event.user, channel_id)
             items = await db.items(event.user.id, owned_only=not shop, item_id=item_id)
             if shop and (not items or not items[0]["listed"]):
                 raise ValueError("This collectible is no longer listed.")
@@ -2100,8 +2173,8 @@ class PanelView(ui.LayoutView):
             details = self.collectible_details(item, settings)
             origin = "the shop. They don’t own this collectible." if shop else "their collection."
             text = f"{event.user.mention} shared an item from {origin}"
-            if body := body.strip():
-                text += f"\n\n{body}"
+            if caption:
+                text += f"\n\n{caption}"
             view = message_view(f"{text}\n{details}", image=image)
             actions = ui.ActionRow()
             if collection := item["collection_key"]:
@@ -2112,16 +2185,9 @@ class PanelView(ui.LayoutView):
             else:
                 actions.add_item(ShopBrowseButton())
             view.children[0].add_item(actions)
-            post = await channel.send(view=view, file=image, allowed_mentions=NO_MENTIONS, nonce=event.id)
-            await log_activity(self.bot, self.guild, "collectibles",
-                               f"{event.user.mention} shared {title(item['title'])} in <#{channel.id}> · [Message]({post.jump_url})")
-            status = f"Shared **{title(item['title'])}**.\n{post.jump_url}"
-        except ValueError as error:
-            status = str(error)
-        except Exception:
-            logger.exception(f"Could not share collectible {item_id} in guild {self.guild.id}")
-            status = "Leonof could not share this collectible."
-        await event.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
+            return title(item["title"]), view, image
+
+        await self.share_to_channel(event, channel_id, body, prepare, attach_files=True, log_feature="collectibles")
 
     async def load_collectible_image(self, item, owner=None, *, budget=COLLECTIBLE_UPLOAD_BUDGET):
         unique = item.get("unique_series", False) and (owner is not None or self.page == "shop")
@@ -2478,6 +2544,15 @@ class PanelView(ui.LayoutView):
     async def show_status(self, interaction):
         self.text("Pong 🏓")
 
+    async def member_points_text(self, reputation, settings, member):
+        user = reputation.points_user(settings, member)
+        await user.async_init()
+        text = (f"**Reputation points:** {user.points_received:,}\n"
+                f"**Activity points:** {user.activity_points:,}\n**Level:** {user.level}")
+        if progress := user.next_level_text():
+            text += f"\n\n*{progress}*"
+        return text
+
     async def show_points(self, interaction):
         extension = self.extension("reputation")
         if not extension or not extension.settings["enabled"]:
@@ -2486,13 +2561,10 @@ class PanelView(ui.LayoutView):
         reputation = self.reputation_cog()
         member = await reputation.fetch_member(self.guild, self.member_id)
         if member:
-            user = reputation.points_user(extension.settings, member)
-            await user.async_init()
-            text = (f"**Reputation points:** {user.points_received:,}\n"
-                    f"**Activity points:** {user.activity_points:,}\n**Level:** {user.level}")
-            if progress := user.next_level_text():
-                text += f"\n\n*{progress}*"
+            text = await self.member_points_text(reputation, extension.settings, member)
             self.section(text, avatar_thumbnail(member))
+            if self.member_id == self.owner:
+                self.row(*self.share_buttons("Share my points", self.share_points_view))
         else:
             self.text("That member is no longer in this server.")
 
@@ -2506,12 +2578,7 @@ class PanelView(ui.LayoutView):
 
             self.row(self.button("My points", my_points))
 
-    async def show_leaderboard(self, interaction):
-        extension = self.extension("reputation")
-        if not extension or not extension.settings["enabled"]:
-            self.disabled(interaction, "Points are disabled in this server.")
-            return
-        settings = extension.settings
+    async def leaderboard_text(self, settings):
         points = DbReputationPoints(self.bot.db, self.guild.id)
         leaders = (await points.read_top_25())[:self.limit]
         lines = []
@@ -2519,13 +2586,44 @@ class PanelView(ui.LayoutView):
             name = f"<@{row['member_id']}>" if self.guild.get_member(row["member_id"]) else "Unknown member"
             level = bisect.bisect(settings["levels"], level_points(settings, row))
             lines.append(f"{i}. {name} · {row['points_received']:,} points · Level {level}")
-        self.text("\n".join(lines) or "No reputation points yet.")
+        return "\n".join(lines) or "No reputation points yet."
+
+    async def show_leaderboard(self, interaction):
+        extension = self.extension("reputation")
+        if not extension or not extension.settings["enabled"]:
+            self.disabled(interaction, "Points are disabled in this server.")
+            return
+        self.text(await self.leaderboard_text(extension.settings))
 
         async def set_limit(event, values):
             await self.open_page(event, "leaderboard", limit=int(values[0]))
 
         sizes = {str(size): f"Top {size}" for size in range(1, 26)}
         self.select(ui.Select(placeholder="Choose leaderboard size", options=choices(sizes, str(self.limit))), set_limit)
+        self.row(*self.share_buttons("Share leaderboard", self.share_points_view))
+
+    async def share_points_view(self, event, channel_id, body):
+        if self.page != "leaderboard" and (self.page != "points" or self.member_id != self.owner):
+            return
+
+        async def prepare(caption):
+            extension = self.extension("reputation")
+            if not extension or not extension.settings["enabled"]:
+                raise ValueError("Points are disabled in this server.")
+            mention = event.user.mention
+            if self.page == "points":
+                subject, heading = "your points", f"{mention}’s points"
+                text = await self.member_points_text(self.reputation_cog(), extension.settings, event.user)
+                thumbnail = event.user.display_avatar.url
+            else:
+                subject, heading = "the leaderboard", "Leaderboard"
+                text = f"-# Shared by {mention}\n\n{await self.leaderboard_text(extension.settings)}"
+                thumbnail = None
+            if caption:
+                text += f"\n\n{caption}"
+            return subject, message_view(f"## {heading}\n{text}", thumbnail=thumbnail), None
+
+        await self.share_to_channel(event, channel_id, body, prepare)
 
     async def show_rules(self, interaction):
         extension = self.extension("reputation")

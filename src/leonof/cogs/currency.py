@@ -182,21 +182,22 @@ class Currency(commands.Cog):
         previous_start, _ = payday_window(hour, zone, starts_at - timedelta(microseconds=1))
         payment = await db.payday(member.id, hour, zone, previous_start, starts_at, ends_at)
         if payment is not None:
-            amount, bonus = payment
+            amount, bonus, balance = payment
             await log_activity(self.bot, member.guild, "currency",
                                f"{member.mention} claimed payday of {amount_label(amount, settings)}.")
             await self.announce_activity(member, amount, activity_bonus=bonus)
             result = f"💰 Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
             if bonus:
                 result += f"\n**Activity bonus:** {amount_label(bonus, settings)}"
-            return result
+            return f"{result}\n**Wallet balance:** {amount_label(balance, settings)}"
         wallet = await db.wallet(member.id)
         settings = self.settings(member.guild.id)
         if not settings.get("enabled") or not settings["payday_amount"]:
             return "Payday is disabled in this server."
         starts_at, ends_at = payday_window(settings["payday_reset_hour"], settings["payday_time_zone"], discord.utils.utcnow())
         if wallet["last_payday"] is not None and wallet["last_payday"] >= starts_at:
-            return f"💰 You can claim your next payday {discord.utils.format_dt(ends_at, 'R')}."
+            return (f"💰 You can claim your next payday {discord.utils.format_dt(ends_at, 'R')}.\n"
+                    f"**Wallet balance:** {amount_label(wallet['balance'], settings)}")
         return "Payday availability changed. Check your wallet and try again."
 
     @app_commands.command(name="payday", description="Claim your server's currency allowance")

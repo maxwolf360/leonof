@@ -3,6 +3,7 @@ from importlib.resources import as_file, files
 from io import BytesIO
 from xml.sax.saxutils import escape
 
+from emoji import emoji_list
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 from resvg_py import svg_to_bytes
 
@@ -61,18 +62,59 @@ def supports_badge_emoji(value):
     return icon is not None and (missing is None or (icon.size, icon.tobytes()) != (missing.size, missing.tobytes()))
 
 
+def badge_text_parts(label):
+    parts = []
+    offset = 0
+    for match in emoji_list(label):
+        start, end = match["match_start"], match["match_end"]
+        if label[end:end + 1] == "\ufe0e":
+            continue
+        if label[end:end + 1] == "\ufe0f":
+            end += 1
+        if offset < start:
+            parts.append(label[offset:start])
+        value = label[start:end]
+        parts.append(badge_emoji_image(value) if supports_badge_emoji(value) else "?")
+        offset = end
+    if offset < len(label) or not parts:
+        parts.append(label[offset:])
+    return parts
+
+
+def layout_badge_row(parts, font, size):
+    runs, bounds = [], []
+    advance = 0
+    for part in parts:
+        x = round(advance)
+        if isinstance(part, str):
+            y = 0
+            left, top, right, bottom = font.getbbox(part, anchor="ls")
+            advance += font.getlength(part)
+        else:
+            part = part.copy()
+            part.thumbnail((size, size), Image.Resampling.LANCZOS)
+            y = (font.getbbox("H", anchor="ls")[1] - part.height) // 2
+            left, top, right, bottom = 0, y, part.width, y + part.height
+            advance += part.width
+        runs.append((part, x, y))
+        bounds.append((x + left, top, x + right, bottom))
+    left, top, right, bottom = zip(*bounds)
+    return runs, (min(left), min(top), max(right), max(bottom))
+
+
 def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, area_width=None, icon=None):
     margin = round(min(overlay.size) * 0.035)
     area_width = overlay.width if area_width is None else area_width
     font_data = INTER_FONT.read_bytes()
+    lines = [badge_text_parts(label) for label in labels]
     while True:
         rows = []
-        for label, scale in zip(labels, (1, 0.72, 0.53)):
+        for parts, scale in zip(lines, (1, 0.72, 0.53)):
             size = max(1, int(font_size * scale))
             font = ImageFont.truetype(BytesIO(font_data), size=size)
             font.set_variation_by_axes([14, 400 if top else 200])  # Optical size, weight
-            bounds = font.getbbox(label)
-            rows.append((label, font, bounds))
+            runs, bounds = layout_badge_row(parts, font, size)
+            rows.append((runs, font, bounds))
         pad_x, pad_y = round(font_size * 0.55), round(font_size * 0.35)
         gap = round(font_size * 0.2)
         icon_width = font_size + gap if icon else 0
@@ -90,8 +132,13 @@ def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, are
     badge.putalpha(rounded_mask(badge.size, round(height * 0.3), opacity=175))
     draw = ImageDraw.Draw(badge)
     line_y = (height - text_height) // 2
-    for label, font, (_, upper, right, bottom) in rows:
-        draw.text((width - pad_x - right, line_y - upper), label, font=font, fill="white")
+    for runs, font, (_, upper, right, bottom) in rows:
+        for part, x_offset, y_offset in runs:
+            position = (width - pad_x - right + x_offset, line_y - upper + y_offset)
+            if isinstance(part, str):
+                draw.text(position, part, font=font, anchor="ls", fill="white")
+            else:
+                badge.alpha_composite(part, position)
         line_y += bottom - upper + gap
     if icon:
         symbol = icon.copy()

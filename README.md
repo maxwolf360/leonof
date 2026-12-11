@@ -122,9 +122,11 @@ The packaged baseline is `src/leonof/schema.sql` at version `1.0`. Add SQL files
 
 ## Discord panel
 
-Once Leonof is online, the bot owner can run `$globalsync` to register `/dashboard`, `/leonof`, and `/payday`. Run it after upgrades that add, change, or retire commands. If you previously registered commands in an individual server, run `$localsync` there to update those registrations.
+Once Leonof is online, the bot owner can run `$globalsync` to register slash commands. Run it after upgrades that add, change, or retire commands. If you previously registered commands in an individual server, run `$localsync` there to update those registrations.
 
-- **`/dashboard`** opens the private shortcut menu for **Points and levels**, **Currency**, and **Collectibles**. Use **My points** to see your balances and level and **My wallet** for currency.
+- **`/dashboard`** opens the private shortcut menu for **Points**, **Currency**, and **Collectibles**.
+- **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share to this channel** to post your own points or the current leaderboard immediately. **Share to channel** lets you choose where to post and add a message.
+- **`/wallet`**, **`/shop`**, and **`/collection`** open the wallet, shop, and personal collection privately.
 - **`/leonof`** opens the private **Admin dashboard**. **Feature switches** and **Configure features** list the same features.
 - **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to update the shortcuts after settings change.
 - **Publish admin dashboard** posts the admin shortcuts and server icon. Each button checks administrator permission when clicked and opens its view privately. Dismiss the private view to return to the post. Both publishing forms accept optional introductory text, and the buttons work after a restart.
@@ -191,7 +193,7 @@ Enable **Currency and shop** and set the name and symbol in **Currency settings*
 - **Edit payday** sets the base amount, reset hour (0–23), and time zone. The default reset is midnight UTC. A base amount of zero turns off payday.
 - **Activity points for full bonus** adds up to five currency units based on points earned in the previous payday window. Leonof rounds down to whole units. With a threshold of 50, 30 points earn three units and 50 or more earn five. A threshold of zero turns off the bonus.
 - **Payday announcements** and **Shop announcements** are optional channel settings for claims and purchases. Purchase posts show the collectible with its owner badge when Leonof can attach the artwork.
-- **My wallet** shows your balance and transactions. **Gift currency** sends a whole amount to another member after confirmation. Administrators can use **Adjust currency** to add or remove currency.
+- Open **My wallet** with `/wallet` or from the dashboard to see your balance and transactions. **Gift currency** sends a whole amount to another member after confirmation. Administrators can use **Adjust currency** to add or remove currency.
 
 #### Collectibles
 
@@ -204,7 +206,7 @@ A member can buy one copy of a listed item. The purchase confirmation shows the 
 
 In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **My collection**, select a non-unique series to see how many published items you own. A separate count appears if you own any unique collectibles.
 
-**Share to channel** posts the collectible with an optional message and buttons for its collection and series in the shop, when available. Use it in **Shop** to share a listed item you don’t own. Use it in **My collection** to share an owned item with the member’s display name, Discord username, and user ID on the artwork.
+**Share to this channel** posts the collectible immediately. **Share to channel** lets you choose a channel and add a message. The post includes buttons for the collection and series when available. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork.
 
 Under **Edit series**, **5:7 portrait crop** gives the series a consistent aspect ratio. The default uses the original proportions. Set horizontal alignment to left, center, or right and vertical alignment to top, center, or bottom when uploading or in **Edit artwork**. Cropping uses the stored original and renders animated artwork as a still image.
 

@@ -11,9 +11,22 @@ from PIL import Image, features
 
 from leonof.cogs.panel import PanelView, ShopBrowseButton
 from leonof.collectible_media import collectible_owner
+from leonof.collectibles import render_collectible_artwork
 
 
 class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
+    def test_owner_badge_renders_display_name_emoji_in_color(self):
+        source = io.BytesIO()
+        Image.new("RGB", (850, 1024), "#555555").save(source, "PNG")
+        member = SimpleNamespace(id=11, display_name="Luna 🌙", name="luna")
+
+        artwork = render_collectible_artwork(source.getvalue(), owner=collectible_owner(member))
+
+        with Image.open(io.BytesIO(artwork)) as rendered:
+            badge = rendered.crop((rendered.width // 2, 0, rendered.width, rendered.height // 4)).convert("RGB")
+            colors = badge.getcolors(badge.width * badge.height)
+            self.assertTrue(any(red > 180 and green > 100 and blue < 90 for _, (red, green, blue) in colors))
+
     async def test_storage_gallery_works_with_an_empty_attachments_list(self):
         artwork = io.BytesIO()
         Image.new("RGB", (120, 180), "gold").save(artwork, format="JPEG")
@@ -169,7 +182,8 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             id=30, filesize_limit=10 * 1024 * 1024, me=object(), get_channel_or_thread=Mock(return_value=channel),
         )
         event = SimpleNamespace(
-            id=50, guild=guild, guild_id=guild.id, user=member, channel=channel, created_at=discord.utils.utcnow(),
+            id=50, guild=guild, guild_id=guild.id, user=member, channel=channel, channel_id=channel.id,
+            created_at=discord.utils.utcnow(),
             response=SimpleNamespace(defer=AsyncMock(), send_modal=AsyncMock()), edit_original_response=AsyncMock(),
         )
         settings = {"enabled": True, "symbol": "$$"}
@@ -213,3 +227,15 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             },
         )
         artwork.close()
+
+        channel.send.reset_mock()
+        event.response.send_modal.reset_mock()
+        share_here = next(child for child in view.walk_children()
+                          if isinstance(child, discord.ui.Button) and child.label == "Share to this channel")
+        artwork = discord.File(io.BytesIO(b"artwork"), filename="collectible.webp")
+        self.addCleanup(artwork.close)
+        view.load_collectible_image.return_value = artwork
+        await share_here.callback(event)
+        channel.send.assert_awaited_once()
+        self.assertIs(channel.send.await_args.kwargs["file"], artwork)
+        event.response.send_modal.assert_not_called()

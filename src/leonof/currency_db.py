@@ -110,11 +110,11 @@ class DbCurrency:
                      AND now() >= %(starts_at)s AND now() < %(ends_at)s
                      AND (wallet.last_payday IS NULL OR wallet.last_payday < %(starts_at)s)
                    RETURNING wallet.guild_id, wallet.member_id, allowance.payday_amount + allowance.bonus AS amount,
-                             allowance.bonus
+                             allowance.bonus, wallet.balance
                ), logged AS (
                    INSERT INTO currency_transactions (guild_id, member_id, amount, kind)
                    SELECT guild_id, member_id, amount, 'payday' FROM paid
-               ) SELECT amount, bonus FROM paid""",
+               ) SELECT amount, bonus, balance FROM paid""",
             {"guild_id": self.guild_id, "member_id": member_id, "reset_hour": reset_hour, "time_zone": time_zone,
              "previous_start": previous_start, "starts_at": starts_at, "ends_at": ends_at,
              "bonus_limit": PAYDAY_ACTIVITY_BONUS},
