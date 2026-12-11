@@ -81,7 +81,7 @@ class Reputation(commands.Cog):
             if not media_points:
                 return
             moderation = self.bot.get_cog("Moderation")
-            if moderation is not None and moderation.blocks_message_content(message):
+            if moderation is not None and await moderation.blocks_message_content(message):
                 return
 
         points = settings["activity_message_points"] + media_points
@@ -125,6 +125,10 @@ class Reputation(commands.Cog):
         key = (payload.message_id, payload.user_id, reaction_key)
         lock = self.reaction_locks.setdefault(key, asyncio.Lock())
         async with lock:
+            if removed and not await DbReputationReactionHistory(self.bot.db).has_reversible_award(
+                payload.guild_id, payload.user_id, payload.message_id, reaction_key,
+            ):
+                return
             message = await self.fetch_reacted_message(payload)
             if (
                 message is None or message.guild is None or message.author.bot or message.author.system

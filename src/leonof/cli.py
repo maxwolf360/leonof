@@ -20,10 +20,10 @@ async def monitor_database(db: psycopg.AsyncConnection) -> None:
         try:
             done, _ = await asyncio.wait({query}, timeout=DATABASE_CHECK_TIMEOUT)
             if not done:
-                raise TimeoutError(f"No response within {DATABASE_CHECK_TIMEOUT} seconds")
+                raise TimeoutError
             query.result()
         except (psycopg.Error, TimeoutError) as error:
-            logger.error(f"PostgreSQL connection check failed ({type(error).__name__}). Shutting down. {error}")
+            logger.error(f"PostgreSQL connection check failed ({type(error).__name__}). Shutting down.")
             return
         finally:
             if not query.done():
@@ -37,8 +37,12 @@ async def update_schema(connection_string: str) -> int:
     try:
         async with await psycopg.AsyncConnection.connect(conninfo=connection_string, autocommit=True) as db:
             await prepare_schema(db, manual=True)
-    except (OSError, psycopg.Error, SchemaError) as error:
+    except SchemaError as error:
         logger.error(f"Could not update the database schema: {error}")
+        return 1
+    except (OSError, psycopg.Error) as error:
+        logger.error(f"Could not update the database schema ({type(error).__name__}). "
+                     "Check db_connection_string in [bot].")
         return 1
     return 0
 
@@ -69,16 +73,19 @@ async def main(argv: list[str] = sys.argv) -> int:
         connection = await psycopg.AsyncConnection.connect(
             conninfo=config["db_connection_string"], autocommit=True,
         )
-    except psycopg.Error as error:
-        logger.error(f"Could not connect to the database: {error}")
+    except (OSError, psycopg.Error) as error:
+        logger.error(f"Could not connect to PostgreSQL ({type(error).__name__}). Check db_connection_string in [bot].")
         return 1
 
     async with connection as db:
         try:
             await lock_runtime(db)
             await prepare_schema(db)
-        except (OSError, psycopg.Error, SchemaError) as error:
+        except SchemaError as error:
             logger.error(f"Could not prepare the database schema: {error}")
+            return 1
+        except (OSError, psycopg.Error) as error:
+            logger.error(f"Could not prepare the database schema ({type(error).__name__}).")
             return 1
 
         # Always load the admin cog

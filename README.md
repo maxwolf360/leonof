@@ -1,6 +1,6 @@
 # Leonof
 
-Leonof is a Discord bot for moderation, reaction roles, points and levels, scheduled posts, media showcases, and collectibles. One instance can serve multiple servers with separate settings and data.
+Leonof is a general-purpose Discord bot with reaction roles, welcome messages, moderation tools, points and levels, scheduled messages, media showcases, and a collectible shop. One instance can serve multiple servers with separate settings and data.
 
 ## Contents
 
@@ -49,7 +49,7 @@ PGDATA=/var/lib/postgresql/data
 docker compose up -d database
 ```
 
-The example runs PostgreSQL 19, publishes port 5432, stores PostgreSQL data in `db/data`, and loads the baseline SQL on a fresh database. `PGDATA` matches the bind mount. Use a PostgreSQL image that matches your existing data directory’s major version. [PostgreSQL image storage layout](https://hub.docker.com/_/postgres#pgdata)
+The example runs PostgreSQL 19 on `127.0.0.1:5432`, stores PostgreSQL data in `db/data`, and loads the baseline SQL on a fresh database. `PGDATA` matches the bind mount. Use a PostgreSQL image that matches your existing data directory’s major version. [PostgreSQL image storage layout](https://hub.docker.com/_/postgres#pgdata)
 
 Leonof itself should run in a container. Running the bot in a container is currently untested and undocumented.
 
@@ -67,7 +67,7 @@ Create `~/.config/leonof.toml` with your bot token and database connection.
 ```toml
 [bot]
 token = "<bot token>"
-db_connection_string = "host=localhost dbname=leonof user=leonof password=example-password"
+db_connection_string = "host=127.0.0.1 dbname=leonof user=leonof password=example-password"
 ```
 
 Initialize the schema and start Leonof. Use `-c PATH` for a different configuration file and `-v` for verbose logs.
@@ -103,7 +103,7 @@ sudo -H -u leonof /bin/bash
 cd ~
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install git+https://github.com/maxwolf360/leonof.git
+python -m pip install git+https://github.com/maxwolf360/leonof.git@v0.1.0
 mkdir -p ~/.config
 ```
 
@@ -156,6 +156,8 @@ Once Leonof is online, the bot owner can run `$globalsync` to register slash com
 
 Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and showcase emoji IDs before importing into another server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, and showcase history.
 
+If a moderation list exceeds the dashboard’s field limit, the export names the omitted field. If either link-rule list is incomplete, the destination keeps its link policy and moderation switch. Copy omitted rules manually in the destination server’s admin dashboard and shorten each list to fit.
+
 ### Welcome messages
 
 Choose a channel in **Welcome messages** and enable the feature. **Edit welcome message** accepts Markdown, `{member}` for the newcomer, `{server}` for the server name, and `<#CHANNEL_ID>` for channel mentions. Clear the field to restore the default. The post includes the member’s avatar. **Welcome message cleanup** removes the welcome post when that member leaves.
@@ -184,6 +186,7 @@ Set rules in **Moderation** and enable the feature. Administrators, bots, and we
 - **Content blocklist** checks messages and edits for case-insensitive terms or phrases, one per line. Set one action for the whole list.
 - For spam and blocked content, choose **Remove only**, **Kick**, or **Timeout**. All three remove the offending message or reaction. Set the duration for timeouts.
 - **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invites, including edits. Links to messages in the same server are exempt. For other links, allowlist mode requires each link to match a rule, and blocklist mode blocks a message if any link matches. Enter domains or Python regular expressions, one per line. Domain rules include subdomains. Expressions match the extracted URL. Link violations delete the message.
+- Regex checks time out after half a second. If a check times out, Leonof applies the domain rules and treats URLs that needed regex evaluation as unmatched.
 
 Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation** in the activity log settings to record actions.
 
@@ -208,6 +211,8 @@ Leonof adds the voting emoji to posts with image or video attachments, direct me
 **Start round now** opens a waiting round, and **Include earlier posts** extends a shortened round back toward the scheduled start. Neither goes before the end of the latest round with a recorded winner. Members can vote on those earlier posts by adding the emoji. Changing the voting emoji requires `RESET` and voids the current round. Disabling the showcase also ends the round. After downtime, Leonof closes the overdue round and adds its emoji to eligible posts it missed in the current round.
 
 In **Edit voting**, set the minimum votes and optional reputation and currency awards. Currency must be enabled when the round closes. Leonof credits the award after publishing the announcement and records the currency in wallet history. To award reputation for votes as well, configure the same emoji under **Reputation reactions**. Use **Preview winner** with a message link and sample vote count to preview the announcement privately.
+
+If a results channel is removed, select a new one in the showcase settings. Pending announcements go to the new channel. If Leonof can still read the old channel, it checks for an earlier announcement first.
 
 Use **Publish showcase rules** to post the current rules in the results channel or another text or announcement channel. Select **Publish and pin** to pin the post. Leonof needs **Pin Messages** in that channel. Publish an updated post after changing the rules.
 

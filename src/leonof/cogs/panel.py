@@ -22,7 +22,8 @@ from psycopg.types.json import Jsonb
 from leonof.activity_log import LOG_FEATURES, log_activity, log_channel
 from leonof.cogs.currency import CurrencyGift, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.moderation import (
-    ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS, parse_link_rules,
+    ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
+    MODERATION_LIST_LIMIT, moderation_list_fits, parse_link_rules,
 )
 from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
@@ -865,10 +866,15 @@ class PanelView(ui.LayoutView):
                 return
             await interaction.response.defer(ephemeral=True, thinking=True)
             filename = "leonof-settings.json"
-            data = io.BytesIO(export_settings(await self.settings_snapshot()))
+            data, notes = export_settings(await self.settings_snapshot())
+            text = "## Settings export"
+            if notes:
+                text += "\n" + "\n".join(notes)
+                text += ("\n\nCopy these settings manually in the destination server’s admin dashboard. "
+                         "Shorten each field to fit before saving.")
             await interaction.edit_original_response(
-                view=message_view("## Settings export", filename=filename),
-                attachments=[discord.File(data, filename=filename)],
+                view=message_view(text, filename=filename),
+                attachments=[discord.File(io.BytesIO(data), filename=filename)],
                 allowed_mentions=NO_MENTIONS,
             )
 
@@ -906,8 +912,10 @@ class PanelView(ui.LayoutView):
             )
             return
         if not preview.changes:
-            await interaction.edit_original_response(view=message_view("These settings already match this server."),
-                                                     allowed_mentions=NO_MENTIONS)
+            status = "\n".join(["No settings to apply.", *preview.notes]) if preview.notes else (
+                "These settings already match this server."
+            )
+            await interaction.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
             return
         await self.show_import_preview(interaction, document, selected, preview)
 
@@ -1384,20 +1392,24 @@ class PanelView(ui.LayoutView):
                      f"{len(settings['link_domains'])} domain rules · {len(settings['link_patterns'])} regular expressions",
                      self.form("Edit link policy", [
                          ("Policy", ui.Select(options=choices(modes, settings["link_mode"]))),
-                         ("Domains, one per line", text_input("\n".join(settings["link_domains"]), limit=2000,
+                         ("Domains, one per line", text_input("\n".join(settings["link_domains"]),
+                                                              limit=MODERATION_LIST_LIMIT,
                                                               paragraph=True, required=False)),
-                         ("Regular expressions, one per line", text_input("\n".join(settings["link_patterns"]), limit=2000,
+                         ("Regular expressions, one per line", text_input("\n".join(settings["link_patterns"]),
+                                                                          limit=MODERATION_LIST_LIMIT,
                                                                           paragraph=True, required=False)),
                      ], links, summary="Links to messages in this server are exempt from the link policy."))
         async def content(event, value, selection, minutes):
             terms = list(dict.fromkeys(line.strip() for line in value.splitlines() if line.strip()))
+            if not moderation_list_fits(terms):
+                raise ValueError(f"Use up to {MODERATION_LIST_LIMIT:,} characters for the content blocklist.")
             return await self.save("moderation", {"content_terms": terms} | action_changes("content", selection, minutes))
 
         count = len(settings["content_terms"])
         content_status = f"{count} terms · {action_label('content')}" if count else "Off"
         self.section(f"**Content blocklist:** {content_status}", self.form("Edit content blocklist", [
-            ("Terms or phrases, one per line", text_input("\n".join(settings["content_terms"]), limit=2000,
-                                                          paragraph=True, required=False)),
+            ("Terms or phrases, one per line", text_input("\n".join(settings["content_terms"]),
+                                                          limit=MODERATION_LIST_LIMIT, paragraph=True, required=False)),
             *action_fields("content"),
         ], content))
 

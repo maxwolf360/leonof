@@ -12,6 +12,7 @@ SCHEMA_UPDATES = {
     (1, 13): "migrations/1.13.sql", (1, 14): "migrations/1.14.sql", (1, 15): "migrations/1.15.sql",
     (1, 16): "migrations/1.16.sql", (1, 17): "migrations/1.17.sql",
     (1, 18): "migrations/1.18.sql", (1, 19): "migrations/1.19.sql",
+    (1, 20): "migrations/1.20.sql",
 }
 SCHEMA_LOCK = (0x4C454F4E, 1)
 RUNTIME_LOCK = (0x4C454F4E, 2)

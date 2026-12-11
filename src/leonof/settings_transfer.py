@@ -11,7 +11,8 @@ from psycopg.types.json import Jsonb
 
 from leonof.activity_log import LOG_FEATURES, log_channel
 from leonof.cogs.moderation import (
-    ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS, parse_link_rules,
+    ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
+    MODERATION_LIST_LIMIT, moderation_list_fits, parse_link_rules,
 )
 from leonof.cogs.welcome import WELCOME_MESSAGE_LIMIT
 from leonof.collectibles import supports_badge_emoji
@@ -23,6 +24,13 @@ from leonof.showcase import voting_emoji_key
 
 MAX_SETTINGS_BYTES = 1024 * 1024
 SETTINGS_VERSION = 1
+MODERATION_LIST_LABELS = {
+    "link_domains": "Link policy domains",
+    "link_patterns": "Link policy regular expressions",
+    "content_terms": "Content blocklist terms",
+}
+LINK_POLICY_FIELDS = {"link_mode", "link_domains", "link_patterns"}
+LINK_POLICY_AND_SWITCH = LINK_POLICY_FIELDS | {"enabled"}
 FEATURES = {
     "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
     "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
@@ -132,9 +140,16 @@ def reaction_awards(value):
 
 
 def link_rules(value, *, patterns=False):
-    lines = "\n".join(array(text(2000), maximum=25)(value))
+    lines = "\n".join(array(text(MODERATION_LIST_LIMIT), maximum=25)(value))
     domains, regexes = parse_link_rules("" if patterns else lines, lines if patterns else "")
     return regexes if patterns else domains
+
+
+def content_terms(value):
+    terms = array(text(MODERATION_LIST_LIMIT))(value)
+    if not moderation_list_fits(terms):
+        raise ValueError(f"Use up to {MODERATION_LIST_LIMIT:,} characters for the content blocklist.")
+    return terms
 
 
 CHANNEL_IDS = {"channel_id", "announcements_channel_id", "verbose_messages_channel_id", "media_channel_id",
@@ -149,7 +164,7 @@ RULES = {
     "moderation": {
         "enabled": boolean, "link_mode": one_of("off", "allowlist", "blocklist"),
         "link_domains": link_rules, "link_patterns": lambda value: link_rules(value, patterns=True),
-        "content_terms": array(text(2000)),
+        "content_terms": content_terms,
         "message_window_seconds": number(1, MAX_WINDOW_SECONDS),
         "channel_window_seconds": number(1, MAX_WINDOW_SECONDS),
         "reaction_window_minutes": number(1, MAX_REACTION_WINDOW_MINUTES),
@@ -195,9 +210,22 @@ RULES = {
 
 def export_settings(snapshots):
     features = {}
+    notes = []
     for feature, settings in snapshots.items():
+        skipped = set()
+        if feature == "moderation":
+            oversized = [key for key in MODERATION_LIST_LABELS if not moderation_list_fits(settings[key])]
+            if oversized:
+                fields = ", ".join(MODERATION_LIST_LABELS[key] for key in oversized)
+                notes.append(f"Omitted fields over the {MODERATION_LIST_LIMIT:,}-character limit. {fields}.")
+                skipped.update(oversized)
+            if skipped & LINK_POLICY_FIELDS:
+                skipped.update(LINK_POLICY_AND_SWITCH)
+                notes.append("The export also omits the rest of the link policy and the moderation switch.")
         section = {}
         for key in RULES[feature]:
+            if key in skipped:
+                continue
             value = settings[key]
             if key in SINGLE_IDS and value is not None:
                 value = str(value)
@@ -208,7 +236,7 @@ def export_settings(snapshots):
             section[key] = value
         features[feature] = section
     document = {"version": SETTINGS_VERSION, "features": features}
-    return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
+    return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode(), notes
 
 
 def read_settings(data):
@@ -290,6 +318,13 @@ async def preview_settings(db, guild, snapshots, document, selected):
         old = snapshots[feature]
         if not isinstance(section, dict) or not section:
             raise ValueError(f"Include a settings object for {feature_name}.")
+        if feature == "moderation" and (link_fields := LINK_POLICY_FIELDS & section.keys()):
+            if link_fields != LINK_POLICY_FIELDS:
+                section = {key: value for key, value in section.items() if key not in LINK_POLICY_AND_SWITCH}
+                preview.notes.append(
+                    "The file contains an incomplete link policy. The destination keeps its link policy "
+                    "and moderation switch. Copy the rules manually in the admin dashboard."
+                )
         changes, references = {}, {}
         for key, value in section.items():
             if feature == "currency" and key == "points_per_currency":

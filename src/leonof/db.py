@@ -130,6 +130,15 @@ class DbReputationReactionHistory:
     def __init__(self, db: psycopg.AsyncConnection):
         self.db = db
 
+    async def has_reversible_award(self, guild_id: int, reacter_id: int, message_id: int, emoji: str) -> bool:
+        cur = await self.db.execute(
+            """SELECT EXISTS (SELECT 1 FROM reputation_reaction_history
+               WHERE guild_id = %s AND reacter_id = %s AND message_id = %s AND emoji = %s
+                 AND reversible_until > now())""",
+            (guild_id, reacter_id, message_id, emoji),
+        )
+        return (await cur.fetchone())[0]
+
     async def award(self, author_id: int, reacter_id: int, message_id: int, guild_id: int,
                     emoji: str, points: int, reversible_until: datetime, cap: int = 0) -> int | None:
         async with self.db.cursor() as cur:

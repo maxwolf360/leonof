@@ -18,8 +18,8 @@ dependencies = [
     "resvg-py>=0.5,<1"
 ]
 
-# [project.urls]
-# Homepage = "https://github.com/maxwolf360/leonof"
+[project.urls]
+Homepage = "https://github.com/maxwolf360/leonof"
 
 [project.scripts]
 leonof = "leonof.cli:run"

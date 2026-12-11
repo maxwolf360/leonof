@@ -256,7 +256,7 @@ class Showcase:
         if message.guild is None or not any(embed_media_urls(message)):
             return
         moderation = self.bot.get_cog("Moderation")
-        if moderation is None or not moderation.blocks_message_content(message):
+        if moderation is None or not await moderation.blocks_message_content(message):
             await self.seed(message)
 
     @tasks.loop(seconds=30)
@@ -298,11 +298,12 @@ class Showcase:
                 async for message in channel.history(limit=None, after=start, before=now, oldest_first=False):
                     if discord.utils.utcnow() >= end:
                         return
-                    if is_entry(message) and (moderation is None or not moderation.blocks_message_content(message)):
-                        try:
-                            await self.add_voting_reaction(message, settings)
-                        except discord.NotFound:
-                            continue
+                    if not is_entry(message) or (moderation and await moderation.blocks_message_content(message)):
+                        continue
+                    try:
+                        await self.add_voting_reaction(message, settings)
+                    except discord.NotFound:
+                        continue
             except (ValueError, discord.HTTPException) as error:
                 logger.warning(f"Could not add showcase reactions in guild {guild.id}, channel {channel_id}: {error}")
 
@@ -403,27 +404,16 @@ class Showcase:
                 logger.exception(f"Could not publish showcase winner {winner['message_id']} in guild {guild.id}")
 
     async def publish(self, guild, winner):
-        destination = showcase_channel(guild, winner["destination_id"], action="send_messages")
+        settings = await self.settings(guild.id)
         link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
         author = f"<@{winner['author_id']}>"
         source_mention = f"<#{winner['source_id']}>"
         award, currency_award = winner["award"], winner["currency_award"]
-        if winner["attempted_at"]:
-            heading = winner_heading(winner["source_id"], winner["winner_per_channel"])
-            after = winner["attempted_at"] - timedelta(minutes=1)
-            async for post in destination.history(limit=None, after=after):
-                if post.author.id == self.bot.user.id:
-                    if any(
-                        isinstance(child, discord.TextDisplay)
-                        and child.content.startswith("## ")
-                        and child.content.partition("\n")[0].endswith((heading, f"{heading}!"))
-                        and child.content.endswith(f"\n{link}")
-                        for component in post.components if isinstance(component, discord.Container)
-                        for child in component.children
-                    ):
-                        await self.finish(guild, winner, award=award, currency_award=currency_award)
-                        return
+        if winner["attempted_at"] and await self.announcement_exists(guild, winner, link):
+            await self.finish(guild, winner, award=award, currency_award=currency_award)
+            return
 
+        destination = showcase_channel(guild, settings["destination_id"], action="send_messages")
         source = guild.get_channel(winner["source_id"])
         try:
             message = await source.fetch_message(winner["message_id"]) if source else None
@@ -433,14 +423,15 @@ class Showcase:
             await self.finish(guild, winner, award=0, currency_award=0)
             return
 
-        settings = await self.settings(guild.id)
         currency_bonus = self.currency_label(guild.id, currency_award) if currency_award else None
         view = winner_view(message, settings, urls, votes=winner["votes"], award=award,
                            per_channel=winner["winner_per_channel"], currency_bonus=currency_bonus)
         await self.db.execute(
-            """UPDATE showcase_winners SET attempted_at = COALESCE(attempted_at, now())
+            """UPDATE showcase_winners
+               SET destination_id = %s,
+                   attempted_at = CASE WHEN destination_id <> %s THEN now() ELSE COALESCE(attempted_at, now()) END
                WHERE guild_id = %s AND round_end = %s AND source_id = %s""",
-            (guild.id, winner["round_end"], winner["source_id"]),
+            (destination.id, destination.id, guild.id, winner["round_end"], winner["source_id"]),
         )
         nonce = sha256(f"showcase/{guild.id}/{winner['message_id']}".encode()).hexdigest()[:25]
         post = await destination.send(view=view, allowed_mentions=discord.AllowedMentions.none(), nonce=nonce)
@@ -448,6 +439,26 @@ class Showcase:
                            f"Published {author}’s win from {source_mention} in {destination.mention} "
                            f"· {winner['votes']:,} votes · [Announcement]({post.jump_url})")
         await self.finish(guild, winner, award=award, currency_award=currency_award)
+
+    async def announcement_exists(self, guild, winner, link):
+        heading = winner_heading(winner["source_id"], winner["winner_per_channel"])
+        after = winner["attempted_at"] - timedelta(minutes=1)
+        try:
+            destination = showcase_channel(guild, winner["destination_id"])
+            async for post in destination.history(limit=None, after=after):
+                if post.author.id == self.bot.user.id and any(
+                    isinstance(child, discord.TextDisplay)
+                    and child.content.startswith("## ")
+                    and child.content.partition("\n")[0].endswith((heading, f"{heading}!"))
+                    and child.content.endswith(f"\n{link}")
+                    for component in post.components if isinstance(component, discord.Container)
+                    for child in component.children
+                ):
+                    return True
+        except (ValueError, discord.Forbidden, discord.NotFound):
+            # The old channel may have been deleted. A configured replacement can receive the announcement.
+            pass
+        return False
 
     async def finish(self, guild, winner, *, award, currency_award):
         key = (guild.id, winner["round_end"], winner["source_id"])

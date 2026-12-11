@@ -1,4 +1,7 @@
+import asyncio
+import json
 import re
+import sys
 
 from collections import deque
 from datetime import timedelta
@@ -21,6 +24,23 @@ MAX_TIMEOUT_MINUTES = 28 * 24 * 60
 ACTIONS = {"block": "Remove only", "kick": "Kick", "timeout": "Timeout"}
 ACTION_PRIORITY = {"block": 0, "timeout": 1, "kick": 2}
 DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+MODERATION_LIST_LIMIT = 2000
+REGEX_TIMEOUT = 0.5
+REGEX_WORKERS = asyncio.Semaphore(4)
+REGEX_MATCH = """
+import json
+import re
+import sys
+
+urls, patterns, require_all = json.load(sys.stdin)
+patterns = [re.compile(pattern) for pattern in patterns]
+matches = (any(pattern.search(url) for pattern in patterns) for url in urls)
+sys.exit(0 if (all(matches) if require_all else any(matches)) else 1)
+"""
+
+
+def moderation_list_fits(values):
+    return len("\n".join(values).encode("utf-16-le")) <= 2 * MODERATION_LIST_LIMIT
 
 
 def normalize_domain(value):
@@ -44,6 +64,8 @@ def parse_link_rules(domains, patterns):
     regex_rules = [line.strip() for line in patterns.splitlines() if line.strip()]
     if len(domain_rules) > 25 or len(regex_rules) > 25:
         raise ValueError("Use up to 25 domain rules and 25 regular expressions.")
+    if not moderation_list_fits(domain_rules) or not moderation_list_fits(regex_rules):
+        raise ValueError(f"Use up to {MODERATION_LIST_LIMIT:,} characters each for domains and regular expressions.")
     for index, pattern in enumerate(regex_rules, 1):
         try:
             re.compile(pattern)
@@ -52,8 +74,35 @@ def parse_link_rules(domains, patterns):
     return domain_rules, regex_rules
 
 
-def blocked_link(content, settings, guild_id):
+async def regex_matches(urls, patterns, *, require_all, guild_id):
+    # A separate process can be killed even while Python's regex engine is matching.
+    try:
+        async with asyncio.timeout(REGEX_TIMEOUT):
+            async with REGEX_WORKERS:
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable, "-I", "-c", REGEX_MATCH, stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                )
+                try:
+                    await process.communicate(json.dumps((urls, patterns, require_all)).encode())
+                finally:
+                    if process.returncode is None:
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                        await process.wait()
+                if process.returncode in (0, 1):
+                    return process.returncode == 0
+    except (OSError, TimeoutError):
+        pass
+    logger.warning(f"Moderation regex check failed or exceeded its time limit in guild {guild_id}.")
+    return False
+
+
+async def blocked_link(content, settings, guild_id):
     allowlist = settings["link_mode"] == "allowlist"
+    unmatched = []
     for url in hyperlinks(content):
         if (message := DISCORD_MESSAGE_URL.fullmatch(url)) and message[1] == str(guild_id):
             continue
@@ -62,19 +111,23 @@ def blocked_link(content, settings, guild_id):
         except (ValueError, UnicodeError):
             host = ""
         matches = any(host == domain or host.endswith(f".{domain}") for domain in settings["link_domains"])
-        if not matches:
-            matches = any(re.search(pattern, url) for pattern in settings["link_patterns"])
-        if matches != allowlist:
+        if matches and not allowlist:
             return True
-    return False
+        if not matches:
+            unmatched.append(url)
+    if not unmatched:
+        return False
+    patterns = settings["link_patterns"]
+    matched = bool(patterns) and await regex_matches(unmatched, patterns, require_all=allowlist, guild_id=guild_id)
+    return matched != allowlist
 
 
-def content_rules(content, settings, guild_id):
+async def content_rules(content, settings, guild_id):
     folded = content.casefold()
     rules = []
     if any(term.casefold() in folded for term in settings["content_terms"]):
         rules.append(("content", "Blocked content"))
-    if settings["link_mode"] != "off" and blocked_link(content, settings, guild_id):
+    if settings["link_mode"] != "off" and await blocked_link(content, settings, guild_id):
         rules.append(("link", "Blocked link"))
     return rules
 
@@ -201,20 +254,21 @@ class Moderation(commands.Cog):
             return {}
         return self.settings(message.guild.id)
 
-    def blocks_message_content(self, message):
+    async def blocks_message_content(self, message):
         if message.guild is not None and (message.guild.id, message.id) in self.rejected:
             return True
         settings = self.message_settings(message)
-        return settings.get("enabled", False) and bool(content_rules(message.content, settings, message.guild.id))
+        return settings.get("enabled", False) and bool(await content_rules(message.content, settings, message.guild.id))
 
-    async def moderate(self, message, *, edited=False):
+    async def moderate(self, message, *, edited=False, checked_rules=None):
         settings = self.message_settings(message)
         if not settings.get("enabled"):
             return False
         member = message.author
         key = (message.guild.id, member.id)
         rules = [] if edited else self.spam_rules(key, message.channel.id, settings)
-        rules.extend(content_rules(message.content, settings, message.guild.id))
+        rules.extend(checked_rules if checked_rules is not None
+                     else await content_rules(message.content, settings, message.guild.id))
         if not rules:
             return False
         action, minutes, rule = max((self.action(settings, prefix, reason) for prefix, reason in rules),
@@ -274,7 +328,8 @@ class Moderation(commands.Cog):
         settings = self.settings(payload.guild_id)
         if not settings.get("enabled") or "content" not in payload.data:
             return
-        if not content_rules(payload.data["content"], settings, payload.guild_id):
+        checked_rules = await content_rules(payload.data["content"], settings, payload.guild_id)
+        if not checked_rules:
             return
         try:
             channel = self.bot.get_channel(payload.channel_id) or await self.bot.fetch_channel(payload.channel_id)
@@ -284,7 +339,9 @@ class Moderation(commands.Cog):
         except discord.HTTPException as error:
             logger.warning(f"Could not check edited message {payload.message_id} in guild {payload.guild_id}. {error}")
             return
-        await self.moderate(message, edited=True)
+        if message.content != payload.data["content"] or self.settings(payload.guild_id) is not settings:
+            checked_rules = None
+        await self.moderate(message, edited=True, checked_rules=checked_rules)
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
