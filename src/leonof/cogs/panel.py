@@ -275,7 +275,7 @@ def member_dashboard_sections(*, points, currency, payday):
         sections.append((
             "Points",
             "Earn reputation from reactions to your posts and activity points "
-            "by posting, sharing media, or reacting in eligible channels.\n"
+            "by posting, sharing media, or reacting in eligible channels. "
             "You can also use `/points`, `/leaderboard`, and `/pointrules`.",
             [("points", "My points"), ("leaderboard", PAGES["leaderboard"]), ("rules", PAGES["rules"])],
         ))
@@ -283,15 +283,16 @@ def member_dashboard_sections(*, points, currency, payday):
         wallet_text = "Use your wallet to check your balance, see transactions, or gift currency."
         wallet_buttons = [("wallet", PAGES["wallet"])]
         if payday:
-            wallet_text = f"Claim your daily allowance. {wallet_text}\nYou can also use `/wallet` and `/payday`."
+            wallet_text = f"Claim your daily allowance. {wallet_text} You can also use `/wallet` and `/payday`."
             wallet_buttons.append(("payday", "Claim payday"))
         else:
-            wallet_text += "\nYou can also use `/wallet`."
+            wallet_text += " You can also use `/wallet`."
         sections.extend([
             ("Currency", wallet_text, wallet_buttons),
             (
                 "Collectibles",
-                "Buy items with server currency and see what you own.\nYou can also use `/collection` and `/shop`.",
+                "Buy items with server currency and see what you own. "
+                "You can also use `/collection` and `/shop`.",
                 [("collection", PAGES["collection"]), ("shop", PAGES["shop"])],
             ),
         ])
