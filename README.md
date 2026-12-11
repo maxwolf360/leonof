@@ -2,6 +2,27 @@
 
 Leonof is a Discord bot for moderation, reaction roles, points and levels, scheduled posts, media showcases, and collectibles. One instance can serve multiple servers with separate settings and data.
 
+## Contents
+
+- [Discord setup](#discord-setup)
+- [Running locally](#running-locally)
+- [Production installation](#production-installation)
+- [Database schema](#database-schema)
+- [Register slash commands](#register-slash-commands)
+- [Admin dashboard](#admin-dashboard)
+  - [Welcome messages](#welcome-messages)
+  - [Points and levels](#points-and-levels)
+  - [Reaction roles](#reaction-roles)
+  - [Moderation](#moderation)
+  - [Leonof activity log](#leonof-activity-log)
+  - [Scheduled messages](#scheduled-messages)
+  - [Showcase](#showcase)
+  - [Currency and shop](#currency-and-shop)
+    - [Collectibles](#collectibles)
+    - [Import a series](#import-a-series)
+
+See [AGENTS.md](AGENTS.md) for development setup and a code map.
+
 ## Discord setup
 
 Create a bot in the Discord Developer Portal. Enable **Server Members Intent** and **Message Content Intent** under **Bot**. For **Guild Install**, select the `bot` and `applications.commands` scopes. [Discord bot setup](https://docs.discord.com/developers/quick-start/getting-started)
@@ -29,6 +50,8 @@ docker compose up -d database
 ```
 
 The example publishes port 5432, stores PostgreSQL data in `db/data`, and loads the baseline SQL on a fresh database. `PGDATA` matches the bind mount. Use a PostgreSQL image that matches your existing data directory’s major version. [PostgreSQL image storage layout](https://hub.docker.com/_/postgres#pgdata)
+
+Leonof itself should run in a container. Running the bot in a container is currently untested and undocumented.
 
 Install Leonof in a virtual environment from the repo root.
 
@@ -110,7 +133,7 @@ sudo journalctl -fu leonof
 
 Leonof checks its PostgreSQL connection and exits with an error if the check fails. The unit restarts the service.
 
-## SQL
+## Database schema
 
 Run `leonof update-schema` for a new or unversioned database, including one started with the Compose example. This command uses the same configuration file as the bot.
 
@@ -118,11 +141,11 @@ Back up the database before updating. Startup applies pending minor updates befo
 
 The updater commits the migration and version together. It uses PostgreSQL advisory locks to serialize updates and keep major updates offline. Use a direct connection or a pool in session mode so Leonof’s runtime lock stays on its connection.
 
-The packaged baseline is `src/leonof/schema.sql` at version `1.0`. Add SQL files under `src/leonof/migrations/` and register them in `src/leonof/schema.py`. Leave transaction control to the updater. Use a minor version for compatible changes suitable for startup and a major version for changes requiring an offline update.
-
-## Discord panel
+## Register slash commands
 
 Once Leonof is online, the bot owner can run `$globalsync` to register slash commands. Run it after upgrades that add, change, or retire commands. If you previously registered commands in an individual server, run `$localsync` there to update those registrations.
+
+## Admin dashboard
 
 - **`/dashboard`** opens the private shortcut menu for **Points**, **Currency**, and **Collectibles**.
 - **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share to this channel** to post your own points or the current leaderboard immediately. **Choose channel and message** lets you pick a destination and add an optional message.
@@ -133,7 +156,7 @@ Once Leonof is online, the bot owner can run `$globalsync` to register slash com
 
 Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and showcase emoji IDs before importing into another server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, and showcase history.
 
-### Welcome
+### Welcome messages
 
 Choose a channel in **Welcome messages** and enable the feature. **Edit welcome message** accepts Markdown, `{member}` for the newcomer, `{server}` for the server name, and `<#CHANNEL_ID>` for channel mentions. Clear the field to restore the default. The post includes the member’s avatar. **Welcome message cleanup** removes the welcome post when that member leaves.
 
@@ -231,13 +254,3 @@ number,title,description,price,image,horizontal_alignment,vertical_alignment
 Required headers are `number`, `title`, `price`, and `image`. Headers are case-insensitive and allow spaces in place of underscores. Description and alignment columns may be blank or omitted. Alignment defaults to center.
 
 Use JPEG, PNG, WebP, or GIF. Each ZIP can contain up to 50 items, with limits of 32 MiB each for the ZIP and total image size, and 256 KiB for the CSV. Individual uploads also follow Discord’s file size limit. Imported items start as drafts. If the import stops partway through, remove the rows Leonof reports as imported before retrying.
-
-## Development
-
-Install from the repo in a virtual environment. Use pip 25.1 or newer for dependency groups. [pip dependency groups](https://pip.pypa.io/en/stable/user_guide/#dependency-groups)
-
-```sh
-python -m pip install -e . --group dev
-ruff check path/to/edited.py
-python -m unittest discover -s tests -v
-```
