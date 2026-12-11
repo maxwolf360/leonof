@@ -29,8 +29,10 @@ MODERATION_LIST_LABELS = {
     "link_patterns": "Link policy regular expressions",
     "content_terms": "Content blocklist terms",
 }
-LINK_POLICY_FIELDS = {"link_mode", "link_domains", "link_patterns"}
-LINK_POLICY_AND_SWITCH = LINK_POLICY_FIELDS | {"enabled"}
+MODERATION_RULE_GROUPS = {
+    "link policy": {"link_mode", "link_domains", "link_patterns"},
+    "content blocklist": {"content_terms", "content_action", "content_timeout_minutes"},
+}
 FEATURES = {
     "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
     "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
@@ -218,10 +220,11 @@ def export_settings(snapshots):
             if oversized:
                 fields = ", ".join(MODERATION_LIST_LABELS[key] for key in oversized)
                 notes.append(f"Omitted fields over the {MODERATION_LIST_LIMIT:,}-character limit. {fields}.")
-                skipped.update(oversized)
-            if skipped & LINK_POLICY_FIELDS:
-                skipped.update(LINK_POLICY_AND_SWITCH)
-                notes.append("The export also omits the rest of the link policy and the moderation switch.")
+                skipped.add("enabled")
+                for label, group in MODERATION_RULE_GROUPS.items():
+                    if group.intersection(oversized):
+                        skipped.update(group)
+                        notes.append(f"The export also omits the rest of the {label} and the moderation switch.")
         section = {}
         for key in RULES[feature]:
             if key in skipped:
@@ -318,13 +321,16 @@ async def preview_settings(db, guild, snapshots, document, selected):
         old = snapshots[feature]
         if not isinstance(section, dict) or not section:
             raise ValueError(f"Include a settings object for {feature_name}.")
-        if feature == "moderation" and (link_fields := LINK_POLICY_FIELDS & section.keys()):
-            if link_fields != LINK_POLICY_FIELDS:
-                section = {key: value for key, value in section.items() if key not in LINK_POLICY_AND_SWITCH}
-                preview.notes.append(
-                    "The file contains an incomplete link policy. The destination keeps its link policy "
-                    "and moderation switch. Copy the rules manually in the admin dashboard."
-                )
+        if feature == "moderation":
+            for label, group in MODERATION_RULE_GROUPS.items():
+                present = group & section.keys()
+                if present and present != group:
+                    skipped = group | {"enabled"}
+                    section = {key: value for key, value in section.items() if key not in skipped}
+                    preview.notes.append(
+                        f"The file contains an incomplete {label}. The destination keeps its {label} "
+                        "and moderation switch. Copy the rules manually in the admin dashboard."
+                    )
         changes, references = {}, {}
         for key, value in section.items():
             if feature == "currency" and key == "points_per_currency":

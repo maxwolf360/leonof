@@ -147,14 +147,16 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
-    async def published_series_size(self, collection_key, series_number):
+    async def series_progress(self, member_id, collection_key, series_number):
         cur = await self.db.execute(
-            """SELECT count(*) FROM shop_items
-               WHERE guild_id = %s AND lower(replace(collection_name, ' ', '')) = %s
-                 AND series_number = %s AND NOT draft""",
-            (self.guild_id, collection_key, series_number),
+            """SELECT min(item.collection_name), count(purchase.item_id), count(*)
+               FROM shop_items AS item LEFT JOIN shop_purchases AS purchase
+                 ON (purchase.guild_id, purchase.item_id) = (item.guild_id, item.item_id) AND purchase.member_id = %s
+               WHERE item.guild_id = %s AND lower(replace(item.collection_name, ' ', '')) = %s
+                 AND item.series_number = %s AND NOT item.draft""",
+            (member_id, self.guild_id, collection_key, series_number),
         )
-        return (await cur.fetchone())[0]
+        return await cur.fetchone()
 
     async def save_item(self, item_id, title, description, image, price, role_id, *, alignment=("center", "center")):
         if item_id is None:

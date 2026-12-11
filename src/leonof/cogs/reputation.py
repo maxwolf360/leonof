@@ -8,6 +8,7 @@ from leonof.activity_log import log_activity
 from leonof.db import DbActivityHistory, DbReputationPoints, DbReputationReactionHistory
 from leonof.emojis import matching_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, embed_media_urls, media_urls, message_view
+from leonof.milestones import MilestoneButton
 from leonof.util import LeonofGuildMember, logger
 from weakref import WeakValueDictionary
 
@@ -257,9 +258,11 @@ class ReputationUser:
         text = f"## {heading}\n{self.member.mention} {change}\n**Level:** {old_level} → {self.level}"
         if progress := self.next_level_text():
             text += f"\n\n*{progress}*"
-        await self.send_notice("announcements_channel_id", text, thumbnail=True)
+        milestone = (MilestoneButton(self.guild.id, self.member.id, "level", self.level)
+                     if self.level > old_level else None)
+        await self.send_notice("announcements_channel_id", text, thumbnail=True, button=milestone)
 
-    async def send_notice(self, setting, text, *, thumbnail=False, details=None):
+    async def send_notice(self, setting, text, *, thumbnail=False, details=None, button=None):
         channel_id = self.settings[setting]
         if channel_id is None:
             return
@@ -272,6 +275,8 @@ class ReputationUser:
             if details is not None:
                 view.children[0].add_item(discord.ui.Separator(visible=False))
                 view.children[0].add_item(discord.ui.TextDisplay(details))
+            if button is not None:
+                view.children[0].add_item(discord.ui.ActionRow(button))
             await channel.send(
                 view=view,
                 allowed_mentions=discord.AllowedMentions.none(),

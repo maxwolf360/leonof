@@ -148,7 +148,7 @@ Once Leonof is online, the bot owner can run `$globalsync` to register slash com
 ## Admin dashboard
 
 - **`/dashboard`** opens the private shortcut menu for **Points**, **Currency**, and **Collectibles**.
-- **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share to this channel** to post your own points or the current leaderboard immediately. **Choose channel and message** lets you pick a destination and add an optional message.
+- **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share** to post your points or the leaderboard in a channel you choose, with an optional message. **Share to this channel** posts immediately and appears when you and Leonof can post there.
 - **`/wallet`**, **`/shop`**, and **`/collection`** open the wallet, shop, and personal collection privately.
 - **`/leonof`** opens the private **Admin dashboard**. **Feature switches** and **Configure features** list the same features.
 - **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to update the shortcuts after settings change.
@@ -156,7 +156,7 @@ Once Leonof is online, the bot owner can run `$globalsync` to register slash com
 
 Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and showcase emoji IDs before importing into another server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, and showcase history.
 
-If a moderation list exceeds the dashboard’s field limit, the export names the omitted field. If either link-rule list is incomplete, the destination keeps its link policy and moderation switch. Copy omitted rules manually in the destination server’s admin dashboard and shorten each list to fit.
+If a moderation list exceeds the dashboard’s field limit, the export names the omitted field. When the link policy or content blocklist is incomplete, the destination keeps all settings for those rules and keeps its moderation switch. Copy omitted rules manually in the destination server’s admin dashboard and shorten each list to fit.
 
 ### Welcome messages
 
@@ -170,6 +170,7 @@ Enable **Points** in **Feature switches** and select its **Settings** button to 
 - In **Activity awards**, set points for posting, sharing images or videos, and reacting to other members’ posts in configured text channels, announcement channels, and threads. A media post can earn both the message and media awards, which share a cooldown per member. Reactions have a separate cap per post and each emoji earns points once. Activity awards and the showcase use the same media rules.
 - **Levels and roles** sets thresholds, the point types that count, and the roles for each level. Both point types count by default. With stacking off, members keep the role for the highest qualifying level that has one. Use **Recalculate roles** after changing the rules. The leaderboard ranks members by reputation.
 - **Reputation announcements** configures level and role notices from reputation changes and detailed reaction award posts. Activity awards update levels and roles silently.
+- Share your current level from **My points**, or use **Share milestone** on your level-up announcement.
 - **Adjust points** shows a member’s two balances and sets the selected one.
 
 ### Reaction roles
@@ -206,7 +207,7 @@ Turning the feature off pauses delivery across the server. On re-enable, recurri
 
 Enable the showcase in **Feature switches**, then choose source channels, a results channel, and a Unicode or server emoji. The first round opens after setup. The default schedule resets Monday at 00:00 UTC, with a minimum of three votes. **Edit schedule** sets the interval in days, time, time zone, and weekday for whole-week intervals. Schedule edits take effect after the current round.
 
-Leonof adds the voting emoji to posts with image or video attachments, direct media links that Discord recognizes, or animated `gifv` embeds with a video URL. At round close, Leonof counts one vote per member per post and ignores votes from bots and the author. The highest count wins, with earlier posts breaking ties. **Edit winners** can choose one winner per source channel. Each winner gets a separate announcement in the same destination, with media and a link to the original post.
+Leonof adds the voting emoji to posts with image or video attachments, direct media links that Discord recognizes, or animated `gifv` embeds with a video URL. At round close, Leonof counts one vote per member per post and ignores votes from bots and the author. The highest count wins, with earlier posts breaking ties. **Edit winners** can choose one winner per source channel. Each winner gets a separate announcement in the same destination, with media and a link to the original post. The winner can use **Share milestone** to share the result and a link to their post.
 
 **Start round now** opens a waiting round, and **Include earlier posts** extends a shortened round back toward the scheduled start. Neither goes before the end of the latest round with a recorded winner. Members can vote on those earlier posts by adding the emoji. Changing the voting emoji requires `RESET` and voids the current round. Disabling the showcase also ends the round. After downtime, Leonof closes the overdue round and adds its emoji to eligible posts it missed in the current round.
 
@@ -238,7 +239,7 @@ A member can buy one copy of a listed item. The purchase confirmation shows the 
 
 In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **My collection**, select a non-unique series to see how many published items you own. A separate count appears if you own any unique collectibles.
 
-**Share to this channel** posts the collectible immediately. **Choose channel and message** lets you pick a destination and add an optional message. The post includes buttons for the collection and series when available. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork.
+**Share** lets you pick a destination and add an optional message. **Share to this channel** posts the collectible immediately when available. The post includes buttons for the collection and series when available. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork. If you own every published item in a series, use **Share series milestone** when viewing that series in **My collection**.
 
 Under **Edit series**, **5:7 portrait crop** gives the series a consistent aspect ratio. The default uses the original proportions. Set horizontal alignment to left, center, or right and vertical alignment to top, center, or bottom when uploading or in **Edit artwork**. Cropping uses the stored original and renders animated artwork as a still image.
 

@@ -57,7 +57,8 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         channel.fetch_message = AsyncMock(return_value=stored)
         settings = SimpleNamespace(settings={"media_channel_id": channel.id})
         bot = SimpleNamespace(user=author, http=state.http, guild_settings={guild.id: {"currency": settings}})
-        view = PanelView(SimpleNamespace(bot=bot), SimpleNamespace(guild=guild, user=viewer), "collection")
+        interaction = SimpleNamespace(guild=guild, user=viewer, channel_id=None)
+        view = PanelView(SimpleNamespace(bot=bot), interaction, "collection")
         upload = SimpleNamespace(
             filename="Original artwork.jpg", content_type="image/jpeg",
             to_file=AsyncMock(return_value=discord.File(io.BytesIO(image_bytes), filename="collectible-image.jpg")),
@@ -200,10 +201,12 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         view = PanelView(SimpleNamespace(bot=bot), event, "shop")
         view.load_collectible_image = AsyncMock(return_value=None)
         await view.show_item(item, view.collectible_details(item, settings), None, db, 0)
-        share = next(child for child in view.walk_children()
-                     if isinstance(child, discord.ui.Button) and child.label == "Choose channel and message")
+        share, share_here = [child for child in view.walk_children()
+                            if isinstance(child, discord.ui.Button) and child.label.startswith("Share")]
+        self.assertEqual((share.label, share_here.label), ("Share", "Share to this channel"))
         await share.callback(event)
         modal = event.response.send_modal.await_args.args[0]
+        self.assertEqual(modal.fields[0][1].default_values[0].id, channel.id)
 
         view.load_collectible_image.reset_mock()
         for stale_item in (dict(item, listed=False), dict(item, owned=True)):
@@ -233,8 +236,6 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
 
         channel.send.reset_mock()
         event.response.send_modal.reset_mock()
-        share_here = next(child for child in view.walk_children()
-                          if isinstance(child, discord.ui.Button) and child.label == "Share to this channel")
         artwork = discord.File(io.BytesIO(b"artwork"), filename="collectible.webp")
         self.addCleanup(artwork.close)
         view.load_collectible_image.return_value = artwork
@@ -242,6 +243,21 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         channel.send.assert_awaited_once()
         self.assertIs(channel.send.await_args.kwargs["file"], artwork)
         event.response.send_modal.assert_not_called()
+
+        writable = channel.permissions_for.return_value
+        channel.permissions_for.side_effect = lambda member: (
+            writable if member is guild.me else discord.Permissions(view_channel=True)
+        )
+        channel.send.reset_mock()
+        await share_here.callback(event)
+        channel.send.assert_not_awaited()
+        readonly_view = PanelView(SimpleNamespace(bot=bot), event, "shop")
+        buttons = await readonly_view.collectible_share_buttons(db, item["item_id"])
+        self.assertEqual([button.label for button in buttons], ["Share"])
+        await buttons[0].callback(event)
+        modal = event.response.send_modal.await_args.args[0]
+        self.assertFalse(modal.fields[0][1].default_values)
+        channel.permissions_for.side_effect = None
 
         settings["enabled"] = False
         channel.send.reset_mock()

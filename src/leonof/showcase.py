@@ -13,6 +13,7 @@ from leonof.activity_log import log_activity
 from leonof.cogs.currency import amount_label
 from leonof.emojis import unicode_reaction_key
 from leonof.messages import embed_media_urls, media_urls, message_view
+from leonof.milestones import MilestoneButton
 from leonof.util import logger
 
 
@@ -403,6 +404,14 @@ class Showcase:
             except Exception:
                 logger.exception(f"Could not publish showcase winner {winner['message_id']} in guild {guild.id}")
 
+    async def winning_post(self, guild_id, member_id, message_id):
+        cur = await self.db.execute(
+            """SELECT source_id, votes FROM showcase_winners
+               WHERE guild_id = %s AND author_id = %s AND message_id = %s ORDER BY round_end DESC LIMIT 1""",
+            (guild_id, member_id, message_id),
+        )
+        return await cur.fetchone()
+
     async def publish(self, guild, winner):
         settings = await self.settings(guild.id)
         link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
@@ -426,6 +435,8 @@ class Showcase:
         currency_bonus = self.currency_label(guild.id, currency_award) if currency_award else None
         view = winner_view(message, settings, urls, votes=winner["votes"], award=award,
                            per_channel=winner["winner_per_channel"], currency_bonus=currency_bonus)
+        milestone = MilestoneButton(guild.id, winner["author_id"], "showcase", message.id)
+        view.children[0].add_item(discord.ui.ActionRow(milestone))
         await self.db.execute(
             """UPDATE showcase_winners
                SET destination_id = %s,

@@ -41,6 +41,7 @@ from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, media_urls, message_from_link, message_view
+from leonof.milestones import MilestoneButton
 from leonof.scheduled_messages import (
     FREQUENCIES, SKIPPED_WHILE_DISABLED, ScheduledMessages, delivery_channel, next_send, parse_schedule_time,
     scheduled_enabled_settings, scheduled_post_text,
@@ -65,6 +66,7 @@ PAGES = {
     "wallet": "My wallet",
     "shop": "Shop",
     "collection": "My collection",
+    "milestone": "Milestone",
     "status": "Ping bot",
     "settings": "Admin dashboard",
     "features": "Feature switches",
@@ -124,6 +126,7 @@ MEMBER_FEATURES = {
     "points": "reputation", "leaderboard": "reputation", "rules": "reputation",
     "wallet": "currency", "shop": "currency", "collection": "currency",
 }
+MILESTONE_FEATURES = {"level": "reputation", "series": "currency"}
 FEATURES = {
     "moderation": ("moderation", "Set spam limits, filter links and content, and manage moderation actions."),
     "welcome": ("welcome", "Greet new members and remove their welcome messages when they leave."),
@@ -410,14 +413,14 @@ class Panel(commands.Cog):
         self.admin_dashboard_post = DashboardPost(self, "## Admin dashboard", admin_features=FEATURES)
         self.bot.add_view(self.dashboard_post)
         self.bot.add_view(self.admin_dashboard_post)
-        self.bot.add_dynamic_items(ShopBrowseButton)
+        self.bot.add_dynamic_items(ShopBrowseButton, MilestoneButton)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
 
     async def cog_unload(self):
         self.dashboard_post.stop()
         self.admin_dashboard_post.stop()
-        self.bot.remove_dynamic_items(ShopBrowseButton)
+        self.bot.remove_dynamic_items(ShopBrowseButton, MilestoneButton)
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
 
@@ -551,7 +554,8 @@ class ShopFilters:
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
                  purchase=None, gift=None, refund_id=None, before=None, schedule_id=None,
-                 shop_filters=None, channel_id=None, shop_link=None, collection_item_id=None, session=None):
+                 shop_filters=None, channel_id=None, shop_link=None, collection_item_id=None, milestone=None,
+                 session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -575,6 +579,8 @@ class PanelView(ui.LayoutView):
         self.shop_filters = shop_filters or ShopFilters()
         self.shop_link = shop_link
         self.collection_item_id = collection_item_id
+        self.milestone = milestone
+        self._share_here = {}
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
@@ -642,7 +648,7 @@ class PanelView(ui.LayoutView):
         return True
 
     def member_feature_disabled(self):
-        feature = MEMBER_FEATURES.get(self.page)
+        feature = MILESTONE_FEATURES.get(self.milestone[0]) if self.milestone else MEMBER_FEATURES.get(self.page)
         if feature:
             extension = self.extension(feature)
             if not (extension and extension.settings.get("enabled")):
@@ -760,7 +766,17 @@ class PanelView(ui.LayoutView):
 
         return self.button(label, open_form, style=style)
 
-    def share_buttons(self, heading, submit):
+    async def share_buttons(self, heading, submit, *, attach_files=False):
+        if attach_files not in self._share_here:
+            try:
+                current = await self.share_channel(
+                    self._interaction.user, self._interaction.channel_id, attach_files=attach_files,
+                )
+            except (ValueError, discord.DiscordException):
+                current = None
+            self._share_here[attach_files] = current
+        current = self._share_here[attach_files]
+
         async def share_here(event):
             await submit(event, event.channel_id, "")
 
@@ -771,8 +787,9 @@ class PanelView(ui.LayoutView):
             async def submit_form(submission, channels, body):
                 await submit(submission, channels[0].id, body)
 
-            current = event.channel
-            defaults = [discord.Object(id=current.id)] if current and current.type in MESSAGE_CHANNELS else []
+            defaults = []
+            if current is not None:
+                defaults.append(discord.SelectDefaultValue(id=current.id, type=discord.SelectDefaultValueType.channel))
             await event.response.send_modal(PanelForm(
                 heading, [
                     ("Channel", ui.ChannelSelect(channel_types=MESSAGE_CHANNELS, default_values=defaults)),
@@ -780,9 +797,14 @@ class PanelView(ui.LayoutView):
                 ], submit_form, self.interaction_check,
             ))
 
-        return (self.button("Share to this channel", share_here), self.button("Choose channel and message", open_form))
+        buttons = [self.button("Share", open_form)]
+        if current is not None:
+            buttons.append(self.button("Share to this channel", share_here))
+        return buttons
 
     async def share_channel(self, member, channel_id, *, attach_files):
+        if channel_id is None:
+            raise ValueError("Choose a channel in this server.")
         try:
             channel = self.guild.get_channel_or_thread(channel_id) or await self.guild.fetch_channel(channel_id)
         except (discord.Forbidden, discord.NotFound, discord.InvalidData):
@@ -802,7 +824,8 @@ class PanelView(ui.LayoutView):
             except (discord.Forbidden, discord.NotFound):
                 raise ValueError("Choose a private thread you’ve joined.") from None
         bot_permissions = channel.permissions_for(self.guild.me)
-        if not (bot_permissions.view_channel and getattr(bot_permissions, permission)):
+        if (not bot_permissions.view_channel or not getattr(bot_permissions, permission)
+                or (in_thread and channel.locked and not bot_permissions.manage_threads)):
             raise ValueError("Leonof needs permission to view and send messages in the selected channel.")
         if attach_files and not bot_permissions.attach_files:
             raise ValueError("Leonof needs permission to attach files in the selected channel.")
@@ -2054,13 +2077,17 @@ class PanelView(ui.LayoutView):
                 label = "unique collectible" if unique_count == 1 else "unique collectibles"
                 self.text(f"{self.unique_badge_emoji()} {unique_count:,} {label}".lstrip())
             items = self.filter_shop_items(items)
-            if items and self.shop_filters.series_number is not None and not items[0]["unique_series"]:
+            if items and self.shop_filters.series_number is not None:
                 collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
-                total = await db.published_series_size(collection_key, series_number)
-                owned = sum(not item["draft"] for item in items)
-                key = ShopBrowseButton.link_key(self.guild.id, collection_key, series_number)
-                self.section(f"**{owned:,} of {total:,} collected**",
-                             self.link("shop", "View series in shop", shop_link=("series", key)))
+                _, owned, total = await db.series_progress(self.owner, collection_key, series_number)
+                if not items[0]["unique_series"]:
+                    key = ShopBrowseButton.link_key(self.guild.id, collection_key, series_number)
+                    self.section(f"**{owned:,} of {total:,} collected**",
+                                 self.link("shop", "View series in shop", shop_link=("series", key)))
+                if total and owned == total:
+                    self.row(self.link("milestone", "Share series milestone",
+                                       milestone=("series", (collection_key, series_number))))
+                    items_per_page = 2  # Leave room for the milestone and each item's gift and role controls.
         if not items:
             self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
             return
@@ -2191,13 +2218,13 @@ class PanelView(ui.LayoutView):
 
             purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
             purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
-            self.row(purchase, *self.collectible_share_buttons(db, item["item_id"]))
+            self.row(purchase, *await self.collectible_share_buttons(db, item["item_id"]))
         else:
             controls = []
             if shop:
                 controls.append(self.link("collection", "View in my collection", collection_item_id=item["item_id"]))
             if own_collection:
-                controls.extend(self.collectible_share_buttons(db, item["item_id"]))
+                controls.extend(await self.collectible_share_buttons(db, item["item_id"]))
                 if item.get("unique_series"):
                     async def gift(event, members):
                         return await currency.gift_quote(event.user, item["item_id"], members[0].id)
@@ -2216,11 +2243,11 @@ class PanelView(ui.LayoutView):
             if controls:
                 self.row(*controls)
 
-    def collectible_share_buttons(self, db, item_id):
+    async def collectible_share_buttons(self, db, item_id):
         async def submit(event, channel_id, body):
             await self.share_collectible(event, db, item_id, channel_id, body)
 
-        return self.share_buttons("Share collectible", submit)
+        return await self.share_buttons("Share collectible", submit, attach_files=True)
 
     async def share_collectible(self, event, db, item_id, channel_id, body):
         if self.page not in ("collection", "shop"):
@@ -2624,9 +2651,7 @@ class PanelView(ui.LayoutView):
     async def show_status(self, interaction):
         self.text("Pong 🏓")
 
-    async def member_points_text(self, reputation, settings, member):
-        user = reputation.points_user(settings, member)
-        await user.async_init()
+    def member_points_text(self, user):
         text = (f"**Reputation points:** {user.points_received:,}\n"
                 f"**Activity points:** {user.activity_points:,}\n**Level:** {user.level}")
         if progress := user.next_level_text():
@@ -2638,10 +2663,14 @@ class PanelView(ui.LayoutView):
         reputation = self.reputation_cog()
         member = await reputation.fetch_member(self.guild, self.member_id)
         if member:
-            text = await self.member_points_text(reputation, extension.settings, member)
-            self.section(text, avatar_thumbnail(member))
+            user = reputation.points_user(extension.settings, member)
+            await user.async_init()
+            self.section(self.member_points_text(user), avatar_thumbnail(member))
             if self.member_id == self.owner:
-                self.row(*self.share_buttons("Share my points", self.share_points_view))
+                buttons = await self.share_buttons("Share my points", self.share_points_view)
+                if user.level > 0:
+                    buttons.append(self.link("milestone", "Share level milestone", milestone=("level", user.level)))
+                self.row(*buttons)
         else:
             self.text("That member is no longer in this server.")
 
@@ -2675,7 +2704,7 @@ class PanelView(ui.LayoutView):
 
         sizes = {str(size): f"Top {size}" for size in range(1, 26)}
         self.select(ui.Select(placeholder="Choose leaderboard size", options=choices(sizes, str(self.limit))), set_limit)
-        self.row(*self.share_buttons("Share leaderboard", self.share_points_view))
+        self.row(*await self.share_buttons("Share leaderboard", self.share_points_view))
 
     async def share_points_view(self, event, channel_id, body):
         if self.page != "leaderboard" and (self.page != "points" or self.member_id != self.owner):
@@ -2688,7 +2717,9 @@ class PanelView(ui.LayoutView):
             mention = event.user.mention
             if self.page == "points":
                 subject, heading = "your points", f"{mention}’s points"
-                text = await self.member_points_text(self.reputation_cog(), extension.settings, event.user)
+                user = self.reputation_cog().points_user(extension.settings, event.user)
+                await user.async_init()
+                text = self.member_points_text(user)
                 thumbnail = event.user.display_avatar.url
             else:
                 subject, heading = "the leaderboard", "Leaderboard"
@@ -2699,6 +2730,48 @@ class PanelView(ui.LayoutView):
             return subject, message_view(f"## {heading}\n{text}", thumbnail=thumbnail), None
 
         await self.share_to_channel(event, channel_id, body, prepare)
+
+    async def milestone_text(self, member):
+        kind, value = self.milestone
+        if kind == "level":
+            return "Level up", f"{member.mention} reached **Level {value}**."
+        if kind == "showcase":
+            settings = await self.cog.showcase.settings(self.guild.id)
+            if not settings["enabled"]:
+                raise ValueError("The showcase is disabled in this server.")
+            win = await self.cog.showcase.winning_post(self.guild.id, member.id, value)
+            if win is None:
+                raise ValueError("This showcase win is unavailable.")
+            source_id, votes = win
+            link = f"https://discord.com/channels/{self.guild.id}/{source_id}/{value}"
+            return "Showcase winner", (f"{member.mention} won the showcase.\n**Votes:** {votes:,}\n"
+                                       f"[View winning post]({link})")
+        collection, series = value
+        name, owned, total = await DbCurrency(self.bot.db, self.guild.id).series_progress(member.id, collection, series)
+        if not total or owned != total:
+            raise ValueError("You need all published items in this series to share the milestone.")
+        return "Series complete", (f"{member.mention} completed **{title(name)}**, series **{series}**.\n"
+                                   f"**Collectibles:** {total:,}")
+
+    async def show_milestone(self, interaction):
+        try:
+            heading, text = await self.milestone_text(interaction.user)
+        except ValueError as error:
+            self.text(str(error))
+            return
+        self.section(f"### {heading}\n{text}", avatar_thumbnail(interaction.user))
+
+        async def submit(event, channel_id, body):
+            async def prepare(caption):
+                heading, text = await self.milestone_text(event.user)
+                if caption:
+                    text += f"\n\n{caption}"
+                view = message_view(f"## {heading}\n{text}", thumbnail=event.user.display_avatar.url)
+                return "your milestone", view, None
+
+            await self.share_to_channel(event, channel_id, body, prepare)
+
+        self.row(*await self.share_buttons("Share milestone", submit))
 
     async def show_rules(self, interaction):
         extension = self.extension("reputation")
