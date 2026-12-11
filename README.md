@@ -176,9 +176,9 @@ Enable **Scheduled messages** in **Feature switches** to send posts. Open its se
 
 Turning the feature off pauses delivery across the server. On re-enable, recurring posts resume at the next scheduled time and missed one-time posts show as **Skipped**. Servers with existing schedules keep the feature enabled on upgrade. While the feature is on, Leonof sends at most one overdue post per schedule after downtime. A failed send pauses that schedule and shows the reason in its settings.
 
-### showcase
+### Showcase
 
-Enable the **showcase**, then choose source channels, a results channel, and a Unicode or server emoji. The first round opens after setup. The default schedule resets Monday at 00:00 UTC, with a minimum of three votes. **Edit schedule** sets the interval in days, time, time zone, and weekday for whole-week intervals. Schedule edits take effect after the current round.
+Enable the showcase in **Feature switches**, then choose source channels, a results channel, and a Unicode or server emoji. The first round opens after setup. The default schedule resets Monday at 00:00 UTC, with a minimum of three votes. **Edit schedule** sets the interval in days, time, time zone, and weekday for whole-week intervals. Schedule edits take effect after the current round.
 
 Leonof adds the voting emoji to posts with image or video attachments, direct media links that Discord recognizes, or animated `gifv` embeds with a video URL. At round close, Leonof counts one vote per member per post and ignores votes from bots and the author. The highest count wins, with earlier posts breaking ties. **Edit winners** can choose one winner per source channel. Each winner gets a separate announcement in the same destination, with media and a link to the original post.
 

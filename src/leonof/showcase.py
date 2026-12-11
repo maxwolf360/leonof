@@ -52,7 +52,7 @@ def showcase_rules_view(guild, settings, *, currency_bonus=None):
     sources = ", ".join(f"<#{channel_id}>" for channel_id in settings["source_channels"])
     winners = "One per source channel" if settings["winner_per_channel"] else "One overall"
     text = (
-        "## showcase rules\n"
+        "## Showcase rules\n"
         "Post an image or video in an eligible channel during the round. Attachments, direct media links with "
         "a Discord preview, and animated media previews can qualify.\n\n"
         f"Vote on someone else’s post with the {emoji} reaction Leonof adds. Each member gets one vote per post. "
@@ -72,7 +72,7 @@ def showcase_rules_view(guild, settings, *, currency_bonus=None):
 
 
 def winner_heading(source_id, per_channel):
-    return f"showcase winner in <#{source_id}>" if per_channel else "showcase winner"
+    return f"Showcase winner in <#{source_id}>" if per_channel else "Showcase winner"
 
 
 def winner_view(message, settings, urls, *, votes, award, per_channel, currency_bonus=None):

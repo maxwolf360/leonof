@@ -87,7 +87,7 @@ PAGES = {
     "manage_collections": "Manage collections",
     "scheduled_messages": "Scheduled messages",
     "scheduled_message": "Scheduled message",
-    "showcase": "showcase",
+    "showcase": "Showcase",
     "moderation": "Moderation",
     "activity_log": "Leonof activity log",
 }
@@ -1455,7 +1455,7 @@ class PanelView(ui.LayoutView):
                 async def start_now(event):
                     async def action():
                         await showcase.save(self.guild, {}, start_now=True)
-                        return "Updated eligibility for the showcase."
+                        return "Showcase eligibility updated."
 
                     await self.change(event, action)
 
@@ -1474,7 +1474,7 @@ class PanelView(ui.LayoutView):
                 "source_channels": [channel.id for channel in sources],
                 "destination_id": destinations[0].id,
             })
-            return "Saved showcase channels."
+            return "Showcase channels saved."
 
         async def update_voting(event, vote_emoji, minimum, award, currency_award, confirmation=""):
             key = reputation_emoji_key(vote_emoji)
@@ -1492,7 +1492,7 @@ class PanelView(ui.LayoutView):
                 "award": integer(award, "Winner’s reputation points"),
                 "currency_award": integer(currency_award, "Currency per winner"),
             })
-            return "Saved showcase voting settings."
+            return "Showcase voting settings saved."
 
         async def update_schedule(event, days, closing, time_zone, weekdays):
             try:
@@ -1508,11 +1508,11 @@ class PanelView(ui.LayoutView):
                 "round_weekday": None if weekdays[0] == "none" else int(weekdays[0]),
                 "close_time": close_time, "time_zone": zone.key,
             })
-            return "Saved the showcase schedule. Changes apply starting with the next round."
+            return "Showcase schedule saved. Changes apply starting with the next round."
 
         async def update_winners(event, modes):
             await showcase.save(self.guild, {"winner_per_channel": modes[0] == "per_channel"})
-            return "Saved showcase winner selection."
+            return "Showcase winner selection saved."
 
         async def preview_winner(event):
             if not await self.interaction_check(event):
@@ -1744,7 +1744,7 @@ class PanelView(ui.LayoutView):
             elif kind == "adjustment":
                 label = "Admin adjustment"
             elif kind == "showcase":
-                label = "showcase win"
+                label = "Showcase win"
             else:
                 label = f"Exchanged {entry['points_spent']:,} {kind} points"
             sign = "+" if entry["amount"] > 0 else "−"

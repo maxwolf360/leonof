@@ -17,7 +17,7 @@ LOG_FEATURES = {
     "collectibles": "Collectibles",
     "dashboard": "Dashboard post",
     "scheduled_messages": "Scheduled messages",
-    "showcase": "showcase",
+    "showcase": "Showcase",
 }
 
 

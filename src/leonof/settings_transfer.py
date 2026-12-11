@@ -25,7 +25,7 @@ MAX_SETTINGS_BYTES = 1024 * 1024
 SETTINGS_VERSION = 1
 FEATURES = {
     "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
-    "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "showcase",
+    "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
     "activity_log": "Leonof activity log", "scheduled_messages": "Scheduled messages",
 }
 
@@ -281,20 +281,21 @@ class ImportPreview:
 async def preview_settings(db, guild, snapshots, document, selected):
     preview = ImportPreview()
     for feature in selected:
+        feature_name = "the showcase" if feature == "showcase" else FEATURES[feature]
         if feature not in document:
-            raise ValueError(f"The file does not contain {FEATURES[feature]} settings.")
+            raise ValueError(f"The file does not contain {feature_name} settings.")
         if feature not in snapshots:
             raise ValueError(f"{FEATURES[feature]} settings are unavailable in this server.")
         section = document[feature]
         old = snapshots[feature]
         if not isinstance(section, dict) or not section:
-            raise ValueError(f"Include a settings object for {FEATURES[feature]}.")
+            raise ValueError(f"Include a settings object for {feature_name}.")
         changes, references = {}, {}
         for key, value in section.items():
             if feature == "currency" and key == "points_per_currency":
                 continue  # Retired setting in older exports.
             if key not in RULES[feature]:
-                raise ValueError(f"Unknown setting {ascii(key)[:100]} in {FEATURES[feature]}.")
+                raise ValueError(f"Unknown setting {ascii(key)[:100]} in {feature_name}.")
             try:
                 value = RULES[feature][key](value)
                 names = reference_names(guild, key, value)
