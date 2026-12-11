@@ -2,7 +2,7 @@
 
 See the [README](README.md) for setup and feature behavior.
 
-Install for development in a virtual environment with `python -m pip install -e . --group dev` (pip 25.1+).
+Install for development in a virtual environment with `python -m pip install -e . --group dev` (pip 25.1+). Target Ubuntu 24.04 for Linux and GitHub Actions.
 
 - `src/leonof/cli.py` starts the bot and checks the database. `bot.py` loads cogs and guild settings and dispatches events after moderation.
 - `src/leonof/cogs/` contains Discord commands and listeners. `panel.py` serves both dashboards and calls the feature services. `messages.py` provides shared message and media helpers.

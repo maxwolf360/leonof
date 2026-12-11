@@ -8,7 +8,7 @@ version = "0.1.0"
 authors = [
     { name = "Max Wolf", email = "maxwolf360@proton.me" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "aiohttp>=3.9,<4",
     "discord.py>=2.7,<3",

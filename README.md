@@ -37,7 +37,7 @@ Grant the permissions needed by the features you enable. Check channel overrides
 
 ## Running locally
 
-Install Python 3.11 or newer. Use an existing PostgreSQL database owned by the Leonof login, or start one with Docker Compose. For Compose, create `.env` in the repo root.
+Install Python 3.12 or newer. Use an existing PostgreSQL database owned by the Leonof login, or start one with Docker Compose. For Compose, create `.env` in the repo root.
 
 ```ini
 POSTGRES_USER=leonof
@@ -79,7 +79,7 @@ leonof
 
 ## Production installation
 
-This example runs Leonof under systemd with PostgreSQL on the same Debian or Ubuntu host.
+This example runs Leonof under systemd with PostgreSQL on the same Ubuntu 24.04 host.
 
 ```sh
 sudo apt install postgresql python3-venv git
