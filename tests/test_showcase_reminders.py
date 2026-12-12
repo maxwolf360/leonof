@@ -27,7 +27,9 @@ class ShowcaseReminderTest(unittest.IsolatedAsyncioTestCase):
         showcase = Showcase(bot, locks)
         end = discord.utils.utcnow() + timedelta(hours=2)
         showcase.due_reminders = AsyncMock(return_value=[(1, "22"), (1, "overall")])
-        showcase.claim_reminder = AsyncMock(side_effect=[None, (24, 33, end, None, "⭐", [21, 23, 22, 21], True)])
+        reminder = {"channel_id": 24, "role_id": 33, "ends_at": end, "emoji_id": None, "emoji_text": "⭐",
+                    "source_channels": [21, 23, 22, 21], "all_eligible": True, "award": 50, "currency_award": 5}
+        showcase.claim_reminder = AsyncMock(side_effect=[None, reminder])
 
         await ScheduledMessages(bot, locks, showcase).send_showcase_reminders()
 

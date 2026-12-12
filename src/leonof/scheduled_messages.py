@@ -173,16 +173,19 @@ class ScheduledMessages:
                 reminder = await self.showcase.claim_reminder(guild_id, scope)
                 if reminder is None:
                     continue
-                channel_id, role_id, end, emoji_id, emoji_text, sources, all_eligible = reminder
-                body = self.showcase.reminder_text(guild, scope, channel_id, end, emoji_id, emoji_text, sources)
+                body = self.showcase.reminder_text(guild, scope, reminder)
                 if body is None:
                     continue
+                role_id = reminder["role_id"]
                 role_ids = [role_id] if role_id is not None else []
-                destinations = dict.fromkeys(sources) if scope == "overall" and all_eligible else [channel_id]
+                destinations = [reminder["channel_id"]]
+                if scope == "overall" and reminder["all_eligible"]:
+                    destinations = list(dict.fromkeys(reminder["source_channels"]))
+                due = reminder["ends_at"].timestamp()
                 for destination in destinations:
                     try:
                         post = await self.deliver(guild, destination, body, role_ids,
-                                                  f"showcase/{guild_id}/{scope}/{destination}/{end.timestamp()}")
+                                                  f"showcase/{guild_id}/{scope}/{destination}/{due}")
                     except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
                         logger.warning(f"Could not send showcase reminder in guild {guild_id}, "
                                        f"channel {destination}: {error}")

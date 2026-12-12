@@ -49,6 +49,16 @@ def showcase_schedule_label(settings):
     return f"{schedule} at {settings['close_time']:%H:%M} {zone}"
 
 
+def showcase_rewards(award, currency_bonus):
+    bonuses = []
+    if award:
+        unit = "point" if award == 1 else "points"
+        bonuses.append(f"{award:,} bonus reputation {unit}")
+    if currency_bonus:
+        bonuses.append(currency_bonus)
+    return " and ".join(bonuses)
+
+
 def showcase_rules_view(guild, settings, *, channel_id, currency_bonus=None):
     emoji = guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
     if not (settings["source_channels"] and emoji):
@@ -75,14 +85,7 @@ def showcase_rules_view(guild, settings, *, channel_id, currency_bonus=None):
     closing = []
     if (destination := settings["destination_id"]) and destination != channel_id:
         closing.append(f"Results will be posted in <#{destination}>.")
-    bonuses = []
-    if award := settings["award"]:
-        unit = "point" if award == 1 else "points"
-        bonuses.append(f"{award:,} bonus reputation {unit}")
-    if currency_bonus:
-        bonuses.append(currency_bonus)
-    if bonuses:
-        rewards = " and ".join(bonuses)
+    if rewards := showcase_rewards(settings["award"], currency_bonus):
         closing.append(f"Members receive {rewards} for each of their winning posts.")
     if closing:
         text += "\n\n" + " ".join(closing)
@@ -210,38 +213,49 @@ class Showcase:
 
     async def claim_reminder(self, guild_id, scope):
         # Claim before delivery so restarting Leonof cannot repeat a ping for this round.
-        cur = await self.db.execute(
-            """UPDATE showcase_settings AS showcase
-               SET reminder_rounds = jsonb_set(showcase.reminder_rounds, ARRAY[due.scope], to_jsonb(due.ends_at))
-               FROM showcase_reminders_due AS due
-               WHERE (showcase.guild_id, due.scope) = (%s, %s) AND due.guild_id = showcase.guild_id
-                 AND showcase.ends_at = due.ends_at
-                 AND (showcase.reminder_rounds ->> due.scope)::timestamptz IS DISTINCT FROM due.ends_at
-               RETURNING due.channel_id, due.role_id, due.ends_at, due.emoji_id, due.emoji_text, due.source_channels,
-                         (showcase.reminders -> due.scope ->> 'all_eligible')::boolean""",
-            (guild_id, scope),
-        )
-        return await cur.fetchone()
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """UPDATE showcase_settings AS showcase
+                   SET reminder_rounds = jsonb_set(showcase.reminder_rounds, ARRAY[due.scope], to_jsonb(due.ends_at))
+                   FROM showcase_reminders_due AS due
+                   LEFT JOIN currency_settings AS currency USING (guild_id)
+                   WHERE (showcase.guild_id, due.scope) = (%s, %s) AND due.guild_id = showcase.guild_id
+                     AND showcase.ends_at = due.ends_at
+                     AND (showcase.reminder_rounds ->> due.scope)::timestamptz IS DISTINCT FROM due.ends_at
+                   RETURNING due.channel_id, due.role_id, due.ends_at,
+                             due.emoji_id, due.emoji_text, due.source_channels,
+                             (showcase.reminders -> due.scope ->> 'all_eligible')::boolean AS all_eligible,
+                             showcase.award,
+                             CASE WHEN currency.enabled THEN showcase.currency_award ELSE 0 END
+                                 AS currency_award""",
+                (guild_id, scope),
+            )
+            return await cur.fetchone()
 
-    def reminder_text(self, guild, scope, channel_id, end, emoji_id, emoji_text, sources):
-        hours = ceil((end - discord.utils.utcnow()).total_seconds() / 3600)
+    def reminder_text(self, guild, scope, reminder):
+        hours = ceil((reminder["ends_at"] - discord.utils.utcnow()).total_seconds() / 3600)
         if hours <= 0:
             return None
-        emoji = guild.get_emoji(emoji_id) if emoji_id else emoji_text
-        reaction = f"{emoji} reaction" if emoji else "reaction"
         if scope == "overall":
-            channels = ", ".join(f"<#{source}>" for source in sources)
-            contest = "across all eligible channels"
+            contest = "the server’s showcase winner"
+            channels = ", ".join(f"<#{source}>" for source in dict.fromkeys(reminder["source_channels"]))
+            location = f"in {channels}"
         else:
-            channels = f"<#{channel_id}>"
-            contest = "in this channel"
+            contest = f"the showcase winner in <#{reminder['channel_id']}>"
+            location = "here"
         time_left = f"{hours:,} {'hour' if hours == 1 else 'hours'}"
-        return (
-            f"## ⭐ Showcase reminder\nVoting closes in **{time_left}**.\n\n"
-            f"Use the {reaction} that Leonof adds to vote on someone else’s post in {channels}. "
-            f"You get one vote per post. The post with the most votes {contest} wins, "
-            "with ties going to the earlier post."
+        text = (
+            f"## ⭐ Showcase reminder\nVoting closes in **{time_left}** to pick {contest}! "
+            f"Any image or video shared {location} since this round opened is eligible."
         )
+        currency = reminder["currency_award"]
+        currency_bonus = self.currency_label(guild.id, currency) if currency else None
+        if rewards := showcase_rewards(reminder["award"], currency_bonus):
+            text += f" The winner will receive {rewards}."
+        emoji_id = reminder["emoji_id"]
+        emoji = guild.get_emoji(emoji_id) if emoji_id else reminder["emoji_text"]
+        reaction = f"by reacting with {emoji}" if emoji else "using the reaction that Leonof adds"
+        return f"{text}\n\nVote for your favorites {reaction}."
 
     def currency_label(self, guild_id, amount):
         extension = self.bot.guild_settings.get(guild_id, {}).get("currency")

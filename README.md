@@ -213,7 +213,7 @@ Leonof adds the voting emoji to posts with image or video attachments, direct me
 
 Enable **Scheduled messages** in **Feature switches**, then open **Showcase → Reminder settings**. Set how many hours before voting closes to post a reminder and optionally choose a role to ping. With one winner overall, choose the results channel (the default) or all eligible channels. With one winner per eligible channel, set the timing and role separately for each channel you want to remind. Leonof posts in that channel.
 
-Reminders show how many hours are left and whether votes determine a winner across the server or in each eligible channel. If you select a role, Leonof pings it in each channel that gets the reminder. Manage or disable reminders in Showcase settings. A reminder is skipped if its scheduled time falls before the round opens or while Scheduled messages is off.
+Reminders show how many hours are left, which posts are eligible, any winner rewards, and the voting emoji. If you select a role, Leonof pings it in each channel that gets the reminder. Manage or disable reminders in Showcase settings. A reminder is skipped if its scheduled time falls before the round opens or while Scheduled messages is off.
 
 In **Edit voting**, set the minimum votes and optional reputation and currency awards. Currency must be enabled when the round closes. Leonof credits the award after publishing the announcement and records the currency in wallet history. To award reputation for votes as well, configure the same emoji under **Reputation reactions**. Use **Preview winner** with a message link and sample vote count to preview the announcement privately.
 
