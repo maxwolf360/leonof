@@ -75,10 +75,11 @@ def delivery_channel(guild, channel_id, role_ids):
 
 
 class ScheduledMessages:
-    def __init__(self, bot, guild_locks):
+    def __init__(self, bot, guild_locks, showcase):
         self.bot = bot
         self.db = bot.db
         self.guild_locks = guild_locks
+        self.showcase = showcase
 
     async def settings(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
@@ -143,6 +144,7 @@ class ScheduledMessages:
     async def dispatch(self):
         try:
             await self.send_due()
+            await self.send_showcase_reminders()
         except Error:
             logger.exception("Could not check scheduled messages")
 
@@ -161,6 +163,43 @@ class ScheduledMessages:
             if guild is not None and not guild.unavailable:
                 async with self.guild_locks[guild_id]:
                     await self.send_one(guild, schedule_id)
+
+    async def send_showcase_reminders(self):
+        for guild_id, scope in await self.showcase.due_reminders():
+            guild = self.bot.get_guild(guild_id)
+            if guild is None or guild.unavailable:
+                continue
+            async with self.guild_locks[guild_id]:
+                reminder = await self.showcase.claim_reminder(guild_id, scope)
+                if reminder is None:
+                    continue
+                channel_id, role_id, end, emoji_id, emoji_text, sources, all_eligible = reminder
+                body = self.showcase.reminder_text(guild, scope, channel_id, end, emoji_id, emoji_text, sources)
+                if body is None:
+                    continue
+                role_ids = [role_id] if role_id is not None else []
+                destinations = dict.fromkeys(sources) if scope == "overall" and all_eligible else [channel_id]
+                for destination in destinations:
+                    try:
+                        post = await self.deliver(guild, destination, body, role_ids,
+                                                  f"showcase/{guild_id}/{scope}/{destination}/{end.timestamp()}")
+                    except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
+                        logger.warning(f"Could not send showcase reminder in guild {guild_id}, "
+                                       f"channel {destination}: {error}")
+                        await log_activity(self.bot, guild, "showcase", f"Could not send reminder in <#{destination}>.")
+                    else:
+                        await log_activity(self.bot, guild, "showcase",
+                                           f"Sent reminder in <#{destination}> · [Message]({post.jump_url})")
+
+    async def deliver(self, guild, channel_id, body, role_ids, nonce_key):
+        channel = delivery_channel(guild, channel_id, role_ids)
+        mentions = discord.AllowedMentions(
+            roles=[discord.Object(id=role_id) for role_id in role_ids],
+            users=False, everyone=False, replied_user=False,
+        )
+        nonce = sha256(nonce_key.encode()).hexdigest()[:25]
+        return await channel.send(view=message_view(scheduled_post_text(body, role_ids)),
+                                  allowed_mentions=mentions, nonce=nonce)
 
     async def send_one(self, guild, schedule_id):
         settings = await self.settings(guild.id)
@@ -190,17 +229,10 @@ class ScheduledMessages:
         if not cur.rowcount or skipped:
             return
 
+        channel_id = message["channel_id"]
         try:
-            channel = delivery_channel(guild, message["channel_id"], message["role_ids"])
-            mentions = discord.AllowedMentions(
-                roles=[discord.Object(id=role_id) for role_id in message["role_ids"]],
-                users=False, everyone=False, replied_user=False,
-            )
-            nonce = sha256(f"{guild.id}/{schedule_id}/{due.timestamp()}".encode()).hexdigest()[:25]
-            post = await channel.send(
-                view=message_view(scheduled_post_text(message["body"], message["role_ids"])),
-                allowed_mentions=mentions, nonce=nonce,
-            )
+            post = await self.deliver(guild, channel_id, message["body"], message["role_ids"],
+                                      f"{guild.id}/{schedule_id}/{due.timestamp()}")
         except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
             reason = (str(error) if isinstance(error, ValueError)
                       else "Discord could not confirm delivery. Check the channel before resuming.")
@@ -211,11 +243,11 @@ class ScheduledMessages:
             )
             logger.warning(f"Scheduled message {schedule_id} in guild {guild.id} paused after a delivery failure: {error}")
             await log_activity(self.bot, guild, "scheduled_messages",
-                               f"Paused schedule {schedule_id} after a delivery failure in <#{message['channel_id']}>.")
+                               f"Paused schedule {schedule_id} after a delivery failure in <#{channel_id}>.")
         else:
             await self.db.execute(
                 "UPDATE scheduled_messages SET last_error = NULL WHERE guild_id = %s AND schedule_id = %s",
                 (guild.id, schedule_id),
             )
             await log_activity(self.bot, guild, "scheduled_messages",
-                               f"Sent schedule {schedule_id} in {channel.mention} · [Message]({post.jump_url})")
+                               f"Sent schedule {schedule_id} in <#{channel_id}> · [Message]({post.jump_url})")

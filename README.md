@@ -150,7 +150,7 @@ Once Leonof is online, the bot owner can run `$globalsync` to register slash com
 - **`/dashboard`** opens the private shortcut menu for **Points**, **Currency**, and **Collectibles**.
 - **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share** to post your points or the leaderboard in a channel you choose, with an optional message. **Share to this channel** posts immediately and appears when you and Leonof can post there.
 - **`/wallet`**, **`/shop`**, and **`/collection`** open the wallet, shop, and personal collection privately.
-- **`/leonof`** opens the private **Admin dashboard**. **Feature switches** and **Configure features** list the same features.
+- **`/admin`** opens the private **Admin dashboard**. **Feature switches** and **Configure features** list the same features.
 - **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to update the shortcuts after settings change.
 - **Publish admin dashboard** posts the admin shortcuts and server icon. Each button checks administrator permission when clicked and opens its view privately. Dismiss the private view to return to the post. Both publishing forms accept optional introductory text, and the buttons work after a restart.
 
@@ -210,6 +210,10 @@ Enable the showcase in **Feature switches**, then choose source channels, a resu
 Leonof adds the voting emoji to posts with image or video attachments, direct media links that Discord recognizes, or animated `gifv` embeds with a video URL. At round close, Leonof counts one vote per member per post and ignores votes from bots and the author. The highest count wins, with earlier posts breaking ties. **Edit winners** can choose one winner per source channel. Each winner gets a separate announcement in the same destination, with media and a link to the original post. The winner can use **Share milestone** to share the result and a link to their post.
 
 **Start round now** opens a waiting round, and **Include earlier posts** extends a shortened round back toward the scheduled start. Neither goes before the end of the latest round with a recorded winner. Members can vote on those earlier posts by adding the emoji. Changing the voting emoji requires `RESET` and voids the current round. Disabling the showcase also ends the round. After downtime, Leonof closes the overdue round and adds its emoji to eligible posts it missed in the current round.
+
+Enable **Scheduled messages** in **Feature switches**, then open **Showcase → Reminder settings**. Set how many hours before voting closes to post a reminder and optionally choose a role to ping. With one winner overall, choose the results channel (the default) or all eligible channels. With one winner per eligible channel, set the timing and role separately for each channel you want to remind. Leonof posts in that channel.
+
+Reminders show how many hours are left and whether votes determine a winner across the server or in each eligible channel. If you select a role, Leonof pings it in each channel that gets the reminder. Manage or disable reminders in Showcase settings. A reminder is skipped if its scheduled time falls before the round opens or while Scheduled messages is off.
 
 In **Edit voting**, set the minimum votes and optional reputation and currency awards. Currency must be enabled when the round closes. Leonof credits the award after publishing the announcement and records the currency in wallet history. To award reputation for votes as well, configure the same emoji under **Reputation reactions**. Use **Preview winner** with a message link and sample vote count to preview the announcement privately.
 

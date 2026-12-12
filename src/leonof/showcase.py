@@ -1,6 +1,7 @@
 from calendar import day_name
 from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
+from math import ceil
 from zoneinfo import ZoneInfo
 
 import discord
@@ -14,14 +15,16 @@ from leonof.cogs.currency import amount_label
 from leonof.emojis import unicode_reaction_key
 from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.milestones import MilestoneButton
+from leonof.scheduled_messages import delivery_channel
 from leonof.util import logger
 
 
 DEFAULT_SETTINGS = {
     "enabled": False, "source_channels": [], "destination_id": None, "emoji_id": None, "emoji_text": None,
     "minimum_votes": 3, "award": 0, "round_days": 7, "round_weekday": 0, "close_time": time(0), "time_zone": "UTC",
-    "starts_at": None, "ends_at": None, "winner_per_channel": False, "currency_award": 0,
+    "starts_at": None, "ends_at": None, "winner_per_channel": False, "currency_award": 0, "reminders": {},
 }
+MAX_REMINDER_HOURS = 3650 * 24
 
 
 def reaction_key(emoji):
@@ -153,6 +156,21 @@ def showcase_channel(guild, channel_id, *, action=None):
     return channel
 
 
+def showcase_reminder_channels(settings, scope, *, all_eligible=False):
+    if scope == "overall":
+        if all_eligible:
+            if not settings["source_channels"]:
+                raise ValueError("Choose eligible showcase channels first.")
+            return list(dict.fromkeys(settings["source_channels"]))
+        if settings["destination_id"] is None:
+            raise ValueError("Choose a showcase results channel first.")
+        return [settings["destination_id"]]
+    channel_id = int(scope)
+    if channel_id not in settings["source_channels"]:
+        raise ValueError(f"Reminder channel {channel_id} must be an eligible showcase channel.")
+    return [channel_id]
+
+
 class Showcase:
     def __init__(self, bot, guild_locks):
         self.bot = bot
@@ -163,6 +181,67 @@ class Showcase:
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute("SELECT * FROM showcase_settings WHERE guild_id = %s", (guild_id,))
             return await cur.fetchone() or DEFAULT_SETTINGS.copy()
+
+    async def set_reminder(self, guild, scope, hours, role_id=None, *, all_eligible=False):
+        settings = await self.settings(guild.id)
+        if (scope == "overall") == settings["winner_per_channel"]:
+            raise ValueError("The showcase winner mode changed. Reopen its reminder settings.")
+        reminders = settings["reminders"].copy()
+        if hours is None:
+            reminders.pop(scope, None)
+        else:
+            channel_ids = showcase_reminder_channels(settings, scope, all_eligible=all_eligible)
+            for channel_id in channel_ids:
+                try:
+                    delivery_channel(guild, channel_id, [role_id] if role_id is not None else [])
+                except ValueError as error:
+                    raise ValueError(f"<#{channel_id}> · {error}") from None
+            reminders[scope] = {"hours": hours, "role_id": str(role_id) if role_id is not None else None}
+            if scope == "overall" and all_eligible:
+                reminders[scope]["all_eligible"] = True
+        await self.db.execute("UPDATE showcase_settings SET reminders = %s WHERE guild_id = %s",
+                              (Jsonb(reminders), guild.id))
+
+    async def due_reminders(self):
+        cur = await self.db.execute(
+            "SELECT guild_id, scope FROM showcase_reminders_due ORDER BY ends_at, guild_id, scope",
+        )
+        return await cur.fetchall()
+
+    async def claim_reminder(self, guild_id, scope):
+        # Claim before delivery so restarting Leonof cannot repeat a ping for this round.
+        cur = await self.db.execute(
+            """UPDATE showcase_settings AS showcase
+               SET reminder_rounds = jsonb_set(showcase.reminder_rounds, ARRAY[due.scope], to_jsonb(due.ends_at))
+               FROM showcase_reminders_due AS due
+               WHERE (showcase.guild_id, due.scope) = (%s, %s) AND due.guild_id = showcase.guild_id
+                 AND showcase.ends_at = due.ends_at
+                 AND (showcase.reminder_rounds ->> due.scope)::timestamptz IS DISTINCT FROM due.ends_at
+               RETURNING due.channel_id, due.role_id, due.ends_at, due.emoji_id, due.emoji_text, due.source_channels,
+                         (showcase.reminders -> due.scope ->> 'all_eligible')::boolean""",
+            (guild_id, scope),
+        )
+        return await cur.fetchone()
+
+    def reminder_text(self, guild, scope, channel_id, end, emoji_id, emoji_text, sources):
+        hours = ceil((end - discord.utils.utcnow()).total_seconds() / 3600)
+        if hours <= 0:
+            return None
+        emoji = guild.get_emoji(emoji_id) if emoji_id else emoji_text
+        reaction = f"{emoji} reaction" if emoji else "reaction"
+        if scope == "overall":
+            channels = ", ".join(f"<#{source}>" for source in sources)
+            contest = "across all eligible channels"
+        else:
+            channels = f"<#{channel_id}>"
+            contest = "in this channel"
+        time_left = f"{hours:,} {'hour' if hours == 1 else 'hours'}"
+        return (
+            f"## ⭐ Showcase reminder\nVoting closes in **{time_left}**.\n\n"
+            f"Use the {reaction} that Leonof adds to vote on someone else’s post in {channels}. "
+            f"You get one vote per post. The post with the most votes {contest} wins, "
+            "with ties going to the earlier post."
+        )
 
     def currency_label(self, guild_id, amount):
         extension = self.bot.guild_settings.get(guild_id, {}).get("currency")
@@ -188,11 +267,16 @@ class Showcase:
         columns = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(key)) for key in changes)
         await self.db.execute(
             sql.SQL("UPDATE showcase_settings SET {} WHERE guild_id = %s").format(columns),
-            (*changes.values(), guild.id),
+            (*(Jsonb(value) if key == "reminders" else value for key, value in changes.items()), guild.id),
         )
 
     async def resolve_settings_changes(self, guild, old, changes, *, start_now=False):
         changes = changes.copy()
+        if "source_channels" in changes and "reminders" not in changes:
+            scopes = {"overall", *(str(channel_id) for channel_id in changes["source_channels"])}
+            reminders = old["reminders"]
+            if reminders.keys() - scopes:
+                changes["reminders"] = {scope: reminder for scope, reminder in reminders.items() if scope in scopes}
         new = old | changes
         vote_key = voting_emoji_key(new)
         if new["enabled"]:

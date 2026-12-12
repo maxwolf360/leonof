@@ -54,7 +54,9 @@ from leonof.settings_transfer import (
     preview_settings,
     read_settings,
 )
-from leonof.showcase import Showcase, showcase_rules_view, showcase_schedule_label, voting_emoji_key, winner_view
+from leonof.showcase import (
+    MAX_REMINDER_HOURS, Showcase, showcase_rules_view, showcase_schedule_label, voting_emoji_key, winner_view,
+)
 from leonof.util import logger
 
 
@@ -91,6 +93,7 @@ PAGES = {
     "scheduled_messages": "Scheduled messages",
     "scheduled_message": "Scheduled message",
     "showcase": "Showcase",
+    "showcase_reminders": "Showcase reminders",
     "moderation": "Moderation",
     "activity_log": "Leonof activity log",
 }
@@ -118,6 +121,7 @@ SETTINGS_PARENTS = {
     "scheduled_messages": "settings",
     "scheduled_message": "scheduled_messages",
     "showcase": "settings",
+    "showcase_reminders": "showcase",
     "moderation": "settings",
     "activity_log": "settings",
 }
@@ -404,8 +408,8 @@ class Panel(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.guild_locks = defaultdict(asyncio.Lock)
-        self.scheduled = ScheduledMessages(bot, self.guild_locks)
         self.showcase = Showcase(bot, self.guild_locks)
+        self.scheduled = ScheduledMessages(bot, self.guild_locks, self.showcase)
 
     async def cog_load(self):
         sections = member_dashboard_sections(points=True, currency=True, payday=True)
@@ -467,10 +471,10 @@ class Panel(commands.Cog):
     async def pointrules(self, interaction: discord.Interaction):
         await self.open_panel(interaction, "rules")
 
-    @app_commands.command(name="leonof", description="Open Leonof's admin dashboard")
+    @app_commands.command(name="admin", description="Open Leonof's admin dashboard")
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
-    async def leonof(self, interaction: discord.Interaction):
+    async def admin(self, interaction: discord.Interaction):
         await self.open_panel(interaction, "settings")
 
     def dashboard_sections(self, guild_id):
@@ -564,7 +568,7 @@ class PanelView(ui.LayoutView):
         self.guild = interaction.guild
         self.owner = interaction.user.id
         self.page = page
-        self.open_command = "/leonof" if page in ADMIN_PAGES else "/dashboard"
+        self.open_command = "/admin" if page in ADMIN_PAGES else "/dashboard"
         self.index = index
         self.member_id = member_id or (self.owner if page == "points" else None)
         self.group = group
@@ -1593,6 +1597,83 @@ class PanelView(ui.LayoutView):
             ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, default_values=default_destination)),
             ("Pin the rules post", ui.Select(options=pin_options)),
         ], self.publish_showcase_rules))
+        self.section("**Reminders**\nScheduled messages must be enabled to send showcase reminders.",
+                     self.link("showcase_reminders", "Reminder settings"))
+
+    async def show_showcase_reminders(self, interaction):
+        showcase = self.cog.showcase
+        settings = await showcase.settings(self.guild.id)
+        scheduler = await self.cog.scheduled.settings(self.guild.id)
+        self.text(f"**Scheduled messages:** {toggle_status(scheduler['enabled'])}\n"
+                  "Enable Scheduled messages in Feature switches to send showcase reminders.")
+        channel_id = settings["destination_id"]
+        scope = "overall"
+        if settings["winner_per_channel"]:
+            channels = [self.guild.get_channel(channel_id) for channel_id in settings["source_channels"]]
+            eligible = sorted((channel for channel in channels if channel is not None),
+                              key=lambda channel: channel.name.casefold())
+            if not eligible:
+                self.text("Choose eligible channels in Showcase settings first.")
+                return
+            names = {str(channel.id): f"#{channel.name}" for channel in eligible}
+            if str(self.channel_id) not in names:
+                self.channel_id = eligible[0].id
+            channel_id = self.channel_id
+            scope = str(channel_id)
+
+            async def select_channel(event, values):
+                await self.open_page(event, self.page, channel_id=int(values[0]))
+
+            picker = ui.Select(placeholder="Choose an eligible channel", options=choices(names, scope))
+            self.select(picker, select_channel)
+        elif channel_id is None:
+            self.text("Choose a showcase results channel first.")
+            return
+
+        reminder = settings["reminders"].get(scope)
+        all_eligible = bool(reminder and reminder.get("all_eligible"))
+        destination = "All eligible channels" if all_eligible else f"<#{channel_id}>"
+        role_id = reminder["role_id"] if reminder else None
+        role = self.guild.get_role(int(role_id)) if role_id else None
+        text = f"**Post in:** {destination}\n**Reminder:** {toggle_status(reminder is not None)}"
+        if reminder:
+            role_label = f"<@&{role_id}>" if role_id else "None"
+            text += (f"\n**Hours before voting closes:** {reminder['hours']:,}"
+                     f"\n**Role to ping:** {role_label}")
+        self.text(text)
+        self.text("-# A reminder is skipped if its send time falls before the round opens.")
+
+        async def save(event, value, roles, destinations=()):
+            hours = integer(value, "Hours before voting closes", minimum=1, maximum=MAX_REMINDER_HOURS)
+            send_to_all = bool(destinations and destinations[0] == "eligible")
+            role_id = roles[0].id if roles else None
+            await showcase.set_reminder(self.guild, scope, hours, role_id, all_eligible=send_to_all)
+            target = "all eligible channels" if send_to_all else f"<#{channel_id}>"
+            await log_activity(self.bot, self.guild, "showcase",
+                               f"{event.user.mention} set a reminder for {target}.")
+            return "Showcase reminder saved."
+
+        async def disable(event):
+            async def action():
+                await showcase.set_reminder(self.guild, scope, None)
+                await log_activity(self.bot, self.guild, "showcase",
+                                   f"{event.user.mention} disabled the reminder for {destination}.")
+                return "Showcase reminder disabled."
+
+            await self.change(event, action)
+
+        fields = [
+            ("Hours before voting closes", text_input(reminder["hours"] if reminder else 1, limit=5)),
+            ("Role to ping (optional)", ui.RoleSelect(min_values=0, default_values=[role] if role else [])),
+        ]
+        if scope == "overall":
+            fields.append(("Post in", ui.Select(options=choices({
+                "results": "Results channel", "eligible": "All eligible channels",
+            }, "eligible" if all_eligible else "results"))))
+        buttons = [self.form("Edit reminder" if reminder else "Set reminder", fields, save)]
+        if reminder:
+            buttons.append(self.button("Disable reminder", disable))
+        self.row(*buttons)
 
     async def publish_showcase_rules(self, event, channels, after_publish):
         channel = delivery_channel(self.guild, channels[0].id, ())

@@ -19,7 +19,8 @@ from leonof.collectibles import supports_badge_emoji
 from leonof.currency_db import DbCurrency
 from leonof.emojis import parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES
-from leonof.showcase import voting_emoji_key
+from leonof.scheduled_messages import delivery_channel
+from leonof.showcase import MAX_REMINDER_HOURS, showcase_reminder_channels, voting_emoji_key
 
 
 MAX_SETTINGS_BYTES = 1024 * 1024
@@ -154,10 +155,28 @@ def content_terms(value):
     return terms
 
 
+def showcase_reminders(value):
+    if not isinstance(value, dict) or len(value) > 26:
+        raise ValueError("Use an object with up to 25 eligible channel IDs and an optional overall reminder.")
+    reminders = {}
+    for scope, reminder in value.items():
+        required = {"hours", "role_id"}
+        allowed = required | {"all_eligible"} if scope == "overall" else required
+        if not isinstance(reminder, dict) or not required <= reminder.keys() <= allowed:
+            raise ValueError("Each reminder needs hours and role_id. Use null for no role.")
+        key = "overall" if scope == "overall" else str(snowflake(scope))
+        role_id = reminder["role_id"]
+        reminders[key] = {"hours": number(1, MAX_REMINDER_HOURS)(reminder["hours"]),
+                          "role_id": str(snowflake(role_id)) if role_id is not None else None}
+        if boolean(reminder.get("all_eligible", False)):
+            reminders[key]["all_eligible"] = True
+    return reminders
+
+
 CHANNEL_IDS = {"channel_id", "announcements_channel_id", "verbose_messages_channel_id", "media_channel_id",
                "payday_announcements_channel_id", "shop_announcements_channel_id", "destination_id"}
 CHANNEL_LISTS = {"reaction_channels", "activity_channels", "source_channels"}
-JSON_FIELDS = {"roles", "levels", "reactions", "reaction_channels", "activity_channels"}
+JSON_FIELDS = {"roles", "levels", "reactions", "reaction_channels", "activity_channels", "reminders"}
 SINGLE_IDS = CHANNEL_IDS | {"emoji_id"}
 LEVEL_FIELDS = {"level_points", "curve_type", "levels", "roles", "stack"}
 channel = nullable(snowflake)
@@ -202,6 +221,7 @@ RULES = {
         "currency_award": number(),
         "round_days": number(1, 3650), "round_weekday": nullable(number(0, 6)), "close_time": close_time,
         "time_zone": time_zone, "winner_per_channel": boolean,
+        "reminders": showcase_reminders,
     },
     "activity_log": {
         "enabled": boolean, "channel_id": channel, "features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
@@ -367,6 +387,22 @@ async def preview_settings(db, guild, snapshots, document, selected):
                     raise ValueError("Set either emoji_id or emoji_text and clear the other one.")
                 if updated["emoji_id"] and not guild.get_emoji(updated["emoji_id"]):
                     raise ValueError(f"Voting emoji {updated['emoji_id']} is missing from this server.")
+                if "reminders" in section:
+                    for scope, reminder in updated["reminders"].items():
+                        role_id = reminder["role_id"]
+                        channel_ids = showcase_reminder_channels(
+                            updated, scope, all_eligible=reminder.get("all_eligible", False),
+                        )
+                        for channel_id in channel_ids:
+                            target = delivery_channel(guild, channel_id, [int(role_id)] if role_id else [])
+                            name = f"#{target.name}"
+                            if role_id:
+                                name += f" (@{guild.get_role(int(role_id)).name})"
+                            references.setdefault("reminders", []).append(name)
+                elif "source_channels" in changes:
+                    if any(str(channel_id) in old["reminders"] for channel_id in
+                           set(old["source_channels"]) - set(updated["source_channels"])):
+                        preview.notes.append("Removing eligible channels also removes their showcase reminders.")
                 if old["starts_at"] and (
                     not updated["enabled"] or voting_emoji_key(updated) != voting_emoji_key(old)
                     or not (updated["source_channels"] and updated["destination_id"])
