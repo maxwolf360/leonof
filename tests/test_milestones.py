@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import discord
 
 from leonof.cogs.panel import Panel, PanelView
-from leonof.milestones import MilestoneButton
+from leonof.milestones import MilestoneButton, level_notice
 
 
 class MilestoneTest(unittest.IsolatedAsyncioTestCase):
@@ -17,7 +17,7 @@ class MilestoneTest(unittest.IsolatedAsyncioTestCase):
         channel.send = AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/20/31/44"))
         guild = SimpleNamespace(id=20, me=object(), get_channel_or_thread={channel.id: channel}.get)
         level = SimpleNamespace(level=2, points_received=0, activity_points=100,
-                                async_init=AsyncMock(), next_level_text=lambda: "")
+                                async_init=AsyncMock(), next_level_text=lambda: "15 activity points until next level.")
         reputation = SimpleNamespace(fetch_member=AsyncMock(return_value=member), points_user=Mock(return_value=level))
         extension = SimpleNamespace(settings={"enabled": True})
         bot = SimpleNamespace(db=object(), guild_settings={guild.id: {"reputation": extension}},
@@ -57,7 +57,8 @@ class MilestoneTest(unittest.IsolatedAsyncioTestCase):
         sent = channel.send.await_args.kwargs
         section = sent["view"].to_components()[0]["components"][0]
         self.assertEqual(section["accessory"]["media"]["url"], member.display_avatar.url)
-        self.assertIn(f"{member.mention} reached **Level 3**", section["components"][0]["content"])
+        heading, text = level_notice(member.mention, 3, progress=level.next_level_text())
+        self.assertEqual(section["components"][0]["content"], f"## {heading}\n{text}\n\nCongratulations!")
         self.assertEqual(sent["allowed_mentions"].to_dict(), {"parse": []})
 
     async def test_only_the_showcase_winner_can_open_and_share_the_milestone(self):

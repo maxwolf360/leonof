@@ -41,7 +41,7 @@ from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, media_urls, message_from_link, message_view
-from leonof.milestones import MilestoneButton
+from leonof.milestones import MilestoneButton, level_notice
 from leonof.scheduled_messages import (
     FREQUENCIES, SKIPPED_WHILE_DISABLED, ScheduledMessages, delivery_channel, next_send, parse_schedule_time,
     scheduled_enabled_settings, scheduled_post_text,
@@ -130,7 +130,7 @@ MEMBER_FEATURES = {
     "points": "reputation", "leaderboard": "reputation", "rules": "reputation",
     "wallet": "currency", "shop": "currency", "collection": "currency",
 }
-MILESTONE_FEATURES = {"level": "reputation", "series": "currency"}
+MILESTONE_FEATURES = {"level": "reputation", "level_notice": "reputation", "series": "currency"}
 FEATURES = {
     "moderation": ("moderation", "Set spam limits, filter links and content, and manage moderation actions."),
     "welcome": ("welcome", "Greet new members and remove their welcome messages when they leave."),
@@ -2753,7 +2753,7 @@ class PanelView(ui.LayoutView):
             if self.member_id == self.owner:
                 buttons = await self.share_buttons("Share my points", self.share_points_view)
                 if user.level > 0:
-                    buttons.append(self.link("milestone", "Share level milestone", milestone=("level", user.level)))
+                    buttons.append(self.link("milestone", "Share level milestone", milestone=("level", None)))
             elif user.level > 0 and interaction.permissions.administrator:
                 buttons.append(self.link("milestone", "Share level milestone",
                                          milestone=("level", None), member_id=member.id))
@@ -2821,14 +2821,19 @@ class PanelView(ui.LayoutView):
 
     async def milestone_text(self, member):
         kind, value = self.milestone
+        if kind == "level_notice":
+            heading, _, text = value.partition("\n")
+            return heading.removeprefix("## "), text
         if kind == "level":
+            progress = ""
             if value is None:
                 user = self.reputation_cog().points_user(self.extension("reputation").settings, member)
                 await user.async_init()
                 value = user.level
                 if value < 1:
                     raise ValueError("This member hasn’t reached level 1 yet.")
-            return "Level up", f"{member.mention} reached **Level {value}**."
+                progress = user.next_level_text()
+            return level_notice(member.mention, value, progress=progress)
         if kind == "showcase":
             settings = await self.cog.showcase.settings(self.guild.id)
             if not settings["enabled"]:

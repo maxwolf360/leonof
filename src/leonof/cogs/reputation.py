@@ -8,7 +8,7 @@ from leonof.activity_log import log_activity
 from leonof.db import DbActivityHistory, DbReputationPoints, DbReputationReactionHistory
 from leonof.emojis import matching_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, embed_media_urls, media_urls, message_view
-from leonof.milestones import MilestoneButton
+from leonof.milestones import MilestoneButton, level_notice
 from leonof.util import LeonofGuildMember, logger
 from weakref import WeakValueDictionary
 
@@ -251,18 +251,15 @@ class ReputationUser:
     async def announce_level_change(self, old_level):
         if self.level == old_level or not self.settings["announcements"]:
             return
-        if self.level > old_level:
-            heading, change = "🎉 Level Up", "gained a level!"
-        else:
-            heading, change = "📉 Level Lost", "lost a level."
-        text = f"## {heading}\n{self.member.mention} {change}\n**Level:** {old_level} → {self.level}"
-        if progress := self.next_level_text():
-            text += f"\n\n*{progress}*"
+        heading, body = level_notice(self.member.mention, self.level,
+                                    previous_level=old_level, progress=self.next_level_text())
+        text = f"## {heading}\n{body}"
         milestone = (MilestoneButton(self.guild.id, self.member.id, "level", self.level)
                      if self.level > old_level else None)
-        await self.send_notice("announcements_channel_id", text, thumbnail=True, button=milestone)
+        thumbnail = self.member.display_avatar if milestone else self.member.avatar
+        await self.send_notice("announcements_channel_id", text, thumbnail=thumbnail, button=milestone)
 
-    async def send_notice(self, setting, text, *, thumbnail=False, details=None, button=None):
+    async def send_notice(self, setting, text, *, thumbnail=None, details=None, button=None):
         channel_id = self.settings[setting]
         if channel_id is None:
             return
@@ -270,8 +267,7 @@ class ReputationUser:
             channel = self.guild.get_channel(channel_id)
             if channel is None:
                 channel = await self.guild.fetch_channel(channel_id)
-            avatar = self.member.avatar.url if thumbnail and self.member.avatar else None
-            view = message_view(text, thumbnail=avatar)
+            view = message_view(text, thumbnail=thumbnail.url if thumbnail else None)
             if details is not None:
                 view.children[0].add_item(discord.ui.Separator(visible=False))
                 view.children[0].add_item(discord.ui.TextDisplay(details))
@@ -307,7 +303,7 @@ class ReputationUser:
                 await self.send_notice(
                     "announcements_channel_id",
                     f"## 🏅 Role Earned\n{self.member.mention} earned {role.mention} at level {self.level}.",
-                    thumbnail=True,
+                    thumbnail=self.member.avatar,
                 )
 
         for role_id, role in current_roles.items():
@@ -320,7 +316,7 @@ class ReputationUser:
                 await self.send_notice(
                     "announcements_channel_id",
                     f"## ❌ Role Lost\n{self.member.mention} lost {role.mention} at level {self.level}.",
-                    thumbnail=True,
+                    thumbnail=self.member.avatar,
                 )
 
     async def set_points(self, points: int, *, activity: bool = False, actor: discord.Member):
@@ -336,7 +332,7 @@ class ReputationUser:
                 await self.send_notice(
                     "verbose_messages_channel_id",
                     f"💻 An admin set {self.member.mention}’s reputation points to {points}.",
-                    thumbnail=True,
+                    thumbnail=self.member.avatar,
                 )
 
     async def award_message_activity(self, message: discord.Message, points: int, *, media_points=0, delayed=False):

@@ -19,9 +19,10 @@ class ActivityLevelTest(unittest.IsolatedAsyncioTestCase):
                 channel = SimpleNamespace(send=AsyncMock())
                 guild = SimpleNamespace(id=1, get_channel={20: channel}.get, get_role={30: level_role}.get)
                 member = SimpleNamespace(id=11, guild=guild, mention="<@11>", avatar=None, roles=[],
+                                         display_avatar=SimpleNamespace(url="https://example.com/member.png"),
                                          add_roles=AsyncMock())
                 settings = {
-                    "levels": [10], "level_points": point_type, "roles": {"30": 1}, "stack": False,
+                    "levels": [10, 20], "level_points": point_type, "roles": {"30": 1}, "stack": False,
                     "announcements": announcements, "announcements_channel_id": 20,
                     "activity_message_cooldown_seconds": 10, "activity_reaction_points": 1,
                     "activity_reaction_cap": 10,
@@ -50,5 +51,12 @@ class ActivityLevelTest(unittest.IsolatedAsyncioTestCase):
                     view = channel.send.await_args.kwargs["view"]
                     button, = [item for item in view.walk_children() if isinstance(item, MilestoneButton)]
                     self.assertEqual((button.owner_id, button.value), (member.id, 1))
+                    panel = SimpleNamespace(open_panel=AsyncMock())
+                    event = SimpleNamespace(guild_id=guild.id, user=member,
+                                            client=SimpleNamespace(get_cog={"Panel": panel}.get))
+                    await button.callback(event)
+                    original = next(item.content for item in view.walk_children()
+                                    if isinstance(item, discord.ui.TextDisplay))
+                    self.assertEqual(panel.open_panel.await_args.kwargs["milestone"], ("level_notice", original))
                 else:
                     channel.send.assert_not_awaited()
