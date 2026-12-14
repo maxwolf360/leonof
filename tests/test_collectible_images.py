@@ -11,10 +11,21 @@ from PIL import Image, features
 
 from leonof.cogs.panel import PanelView, ShopBrowseButton
 from leonof.collectible_media import collectible_owner
-from leonof.collectibles import collectible_id, render_collectible_artwork
+from leonof.collectibles import collectible_id, render_collectible_artwork, tilt_artwork
 
 
 class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
+    def test_perspective_tilt_keeps_antialiased_edges(self):
+        source = Image.new("RGBA", (96, 128), "white")
+        for rotation in (0, 12):
+            with self.subTest(rotation=rotation):
+                alpha = tilt_artwork(source, 14, -17, rotation=rotation).getchannel("A")
+                left, top, right, bottom = alpha.getbbox()
+                self.assertGreater(min(left, top, alpha.width - right, alpha.height - bottom), 0)
+                middle = alpha.crop((0, alpha.height // 3, alpha.width, 2 * alpha.height // 3))
+                histogram = middle.histogram()
+                self.assertGreater(sum(histogram[32:224]), middle.height // 2)
+
     def test_owner_badge_renders_display_name_emoji_in_color(self):
         source = io.BytesIO()
         Image.new("RGB", (850, 1024), "#555555").save(source, "PNG")

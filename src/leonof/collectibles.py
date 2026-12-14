@@ -203,7 +203,7 @@ def perspective_coefficients(output_corners, input_corners):
     return tuple(equation[-1] for equation in equations)
 
 
-def tilt_artwork(image, tilt_x, tilt_y):
+def tilt_artwork(image, tilt_x, tilt_y, *, rotation=0):
     width, height = image.size
     pitch, yaw = radians(tilt_x), radians(tilt_y)
     camera_distance = max(image.size) * 1.21
@@ -220,11 +220,18 @@ def tilt_artwork(image, tilt_x, tilt_y):
         projected.append((horizontal * scale, vertical * scale))
 
     x_coords, y_coords = zip(*projected)
-    left, top = floor(min(x_coords)), floor(min(y_coords))
-    size = ceil(max(x_coords)) - left, ceil(max(y_coords)) - top
-    coefficients = perspective_coefficients([(x - left, y - top) for x, y in projected], corners)
-    return image.transform(size, Image.Transform.PERSPECTIVE, coefficients,
-                           Image.Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
+    # Leave space for the filter at the edges and downsample after all transforms.
+    padding, samples = 3, 3
+    left, top = floor(min(x_coords)) - padding, floor(min(y_coords)) - padding
+    width = ceil(max(x_coords)) - left + padding
+    height = ceil(max(y_coords)) - top + padding
+    scaled_corners = [((x - left) * samples, (y - top) * samples) for x, y in projected]
+    coefficients = perspective_coefficients(scaled_corners, corners)
+    tilted = image.transform((width * samples, height * samples), Image.Transform.PERSPECTIVE, coefficients,
+                             Image.Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
+    if rotation:
+        tilted = tilted.rotate(-rotation, Image.Resampling.BICUBIC, expand=True)
+    return tilted.resize((ceil(tilted.width / samples), ceil(tilted.height / samples)), Image.Resampling.LANCZOS)
 
 
 def render_collectible_artwork(
@@ -287,8 +294,8 @@ def render_collectible_artwork(
 
     image.putalpha(rounded_mask(image.size, radius))
     if tilt_x or tilt_y:
-        image = tilt_artwork(image, tilt_x, tilt_y)
-    if rotation:
+        image = tilt_artwork(image, tilt_x, tilt_y, rotation=rotation)
+    elif rotation:
         image = image.rotate(-rotation, Image.Resampling.BICUBIC, expand=True)
 
     blur = max(1, round(edge * 0.02))
