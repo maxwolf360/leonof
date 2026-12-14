@@ -130,12 +130,11 @@ class DbCurrency:
                           crop.guild_id IS NOT NULL AS crop_artwork,
                           effects.gloss AS gloss_override, effects.tilt_x AS tilt_x_override,
                           effects.tilt_y AS tilt_y_override,
-                          effects.diffuse_shadow AS diffuse_shadow_override, effects.rotation AS rotation_override,
-                          COALESCE(effects.gloss, settings.collectible_gloss, false) AS gloss,
+                          effects.drop_shadow AS drop_shadow_override, effects.rotation AS rotation_override,
+                          COALESCE(effects.gloss, settings.collectible_gloss, 0) AS gloss,
                           COALESCE(effects.tilt_x, settings.collectible_tilt_x, 0) AS tilt_x,
                           COALESCE(effects.tilt_y, settings.collectible_tilt_y, 0) AS tilt_y,
-                          COALESCE(effects.diffuse_shadow, settings.collectible_diffuse_shadow, false)
-                              AS diffuse_shadow,
+                          COALESCE(effects.drop_shadow, settings.collectible_drop_shadow, true) AS drop_shadow,
                           COALESCE(effects.rotation, settings.collectible_rotation, 0) AS rotation,
                           series.guild_id IS NOT NULL AND EXISTS (
                               SELECT 1 FROM shop_purchases AS owner WHERE (owner.guild_id, owner.item_id) = (item.guild_id, item.item_id)
@@ -193,8 +192,8 @@ class DbCurrency:
             (image, horizontal, vertical, self.guild_id, item_id),
         )
 
-    async def save_collection_effects(self, collection_key, *, gloss, tilt_x, tilt_y, diffuse_shadow, rotation):
-        values = (gloss, tilt_x, tilt_y, diffuse_shadow, rotation)
+    async def save_collection_effects(self, collection_key, *, gloss, tilt_x, tilt_y, drop_shadow, rotation):
+        values = (gloss, tilt_x, tilt_y, drop_shadow, rotation)
         if all(value is None for value in values):
             await self.db.execute(
                 "DELETE FROM shop_collection_effects WHERE guild_id = %s AND collection_key = %s",
@@ -203,12 +202,12 @@ class DbCurrency:
             return True
         cur = await self.db.execute(
             """INSERT INTO shop_collection_effects
-                   (guild_id, collection_key, gloss, tilt_x, tilt_y, diffuse_shadow, rotation)
+                   (guild_id, collection_key, gloss, tilt_x, tilt_y, drop_shadow, rotation)
                SELECT guild_id, %s, %s, %s, %s, %s, %s FROM shop_items
                WHERE guild_id = %s AND lower(replace(collection_name, ' ', '')) = %s LIMIT 1
                ON CONFLICT (guild_id, collection_key) DO UPDATE
                SET gloss = EXCLUDED.gloss, tilt_x = EXCLUDED.tilt_x, tilt_y = EXCLUDED.tilt_y,
-                   diffuse_shadow = EXCLUDED.diffuse_shadow, rotation = EXCLUDED.rotation""",
+                   drop_shadow = EXCLUDED.drop_shadow, rotation = EXCLUDED.rotation""",
             (collection_key, *values, self.guild_id, collection_key),
         )
         return cur.rowcount > 0

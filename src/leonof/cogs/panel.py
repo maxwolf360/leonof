@@ -33,8 +33,8 @@ from leonof.collectible_media import (
     load_series_preview, stored_collectible_media,
 )
 from leonof.collectibles import (
-    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES, SERIES_FAN_LIMIT,
-    SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, collectible_id, supports_badge_emoji,
+    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES,
+    SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, collectible_id, supports_badge_emoji,
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
@@ -2692,7 +2692,7 @@ class PanelView(ui.LayoutView):
 
     def collectible_effects_form(self, db, settings, *, item=None):
         label = "Collection effects" if item else "Default effects"
-        defaults = {"gloss": False, "diffuse_shadow": False, "tilt_x": 0, "tilt_y": 0, "rotation": 0}
+        defaults = {"gloss": 0, "drop_shadow": True, "tilt_x": 0, "tilt_y": 0, "rotation": 0}
         if item:
             values = {field: item.get(f"{field}_override") for field in defaults}
         else:
@@ -2701,17 +2701,19 @@ class PanelView(ui.LayoutView):
         if item:
             toggles = {"default": "Use default", **toggles}
 
-        def angle(value, name, maximum):
+        def effect_number(value, name, minimum, maximum):
             if item and not value.strip():
                 return None
-            return integer(value, name, minimum=-maximum, maximum=maximum)
+            return integer(value, name, minimum=minimum, maximum=maximum)
 
         async def save(event, gloss, shadow, x, y, rotation):
             selected = {"default": None, "on": True, "off": False}
             effects = {
-                "gloss": selected[gloss[0]], "diffuse_shadow": selected[shadow[0]],
-                "tilt_x": angle(x, "X tilt", MAX_TILT_DEGREES), "tilt_y": angle(y, "Y tilt", MAX_TILT_DEGREES),
-                "rotation": angle(rotation, "Rotation", MAX_ROTATION_DEGREES),
+                "gloss": effect_number(gloss, "Gloss intensity", 0, MAX_GLOSS_INTENSITY),
+                "drop_shadow": selected[shadow[0]],
+                "tilt_x": effect_number(x, "X tilt", -MAX_TILT_DEGREES, MAX_TILT_DEGREES),
+                "tilt_y": effect_number(y, "Y tilt", -MAX_TILT_DEGREES, MAX_TILT_DEGREES),
+                "rotation": effect_number(rotation, "Rotation", -MAX_ROTATION_DEGREES, MAX_ROTATION_DEGREES),
             }
             if item:
                 if not await db.save_collection_effects(item["collection_key"], **effects):
@@ -2724,16 +2726,14 @@ class PanelView(ui.LayoutView):
                                f"{event.user.mention} updated artwork effects for {scope}.")
             return "Artwork effects saved."
 
-        def toggle_field(field):
-            value = values[field]
-            default = "default" if value is None else "on" if value else "off"
-            return ui.Select(options=choices(toggles, default))
-
         inherit = ", blank uses default" if item else ""
+        shadow = values["drop_shadow"]
+        shadow_default = "default" if shadow is None else "on" if shadow else "off"
+        gloss_input = text_input(values["gloss"], limit=3, required=not item)
         rotation_input = text_input(values["rotation"], limit=4, required=not item)
         return self.form(label, [
-            ("Gloss", toggle_field("gloss")),
-            ("Diffuse shadow", toggle_field("diffuse_shadow")),
+            (f"Gloss (0–{MAX_GLOSS_INTENSITY}{inherit})", gloss_input),
+            ("Drop shadow", ui.Select(options=choices(toggles, shadow_default))),
             (f"X tilt (±{MAX_TILT_DEGREES}°{inherit})", text_input(values["tilt_x"], limit=3, required=not item)),
             (f"Y tilt (±{MAX_TILT_DEGREES}°{inherit})", text_input(values["tilt_y"], limit=3, required=not item)),
             (f"Rotation (±{MAX_ROTATION_DEGREES}°{inherit})", rotation_input),

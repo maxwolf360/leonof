@@ -15,6 +15,22 @@ from leonof.collectibles import collectible_id, render_collectible_artwork, tilt
 
 
 class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
+    def test_gloss_intensity_and_drop_shadow_are_independent(self):
+        source = io.BytesIO()
+        size = (96, 128)
+        Image.new("RGB", size, "#222222").save(source, "PNG")
+        brightness = []
+        for intensity in (0, 40, 100):
+            artwork = render_collectible_artwork(source.getvalue(), gloss=intensity, drop_shadow=False)
+            with Image.open(io.BytesIO(artwork)) as rendered:
+                self.assertEqual(rendered.size, size)
+                brightness.append(rendered.getchannel("R").getextrema()[1])
+        self.assertLess(brightness[0], brightness[1])
+        self.assertLess(brightness[1], brightness[2])
+        with Image.open(io.BytesIO(render_collectible_artwork(source.getvalue()))) as shadowed:
+            self.assertGreater(shadowed.width, size[0])
+            self.assertGreater(shadowed.height, size[1])
+
     def test_perspective_tilt_keeps_antialiased_edges(self):
         source = Image.new("RGBA", (96, 128), "white")
         for rotation in (0, 12):
@@ -90,7 +106,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             "item_id": 1, "title": "Test collectible", "description": "Description", "image": link,
             "collection_name": "Best Players", "series_number": 1, "collectible_number": 2,
             "owned": True, "purchased_role_id": None, "role_pending": False,
-            "gloss": True, "tilt_x": -8, "tilt_y": 14, "diffuse_shadow": True, "rotation": -12,
+            "gloss": 70, "tilt_x": -8, "tilt_y": 14, "drop_shadow": False, "rotation": -12,
         }
         await view.show_item(item, view.collectible_details(item, {}), None, None, 0)
         expected_format = "WEBP" if features.check("webp") else "PNG"
@@ -100,7 +116,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
                            if component["type"] == discord.ComponentType.section.value)
             self.assertEqual(section["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
             expected = render_collectible_artwork(image_bytes, collectible_id(item), collectible_owner(viewer),
-                                                  gloss=True, tilt_x=-8, tilt_y=14, diffuse_shadow=True, rotation=-12)
+                                                  gloss=70, tilt_x=-8, tilt_y=14, drop_shadow=False, rotation=-12)
             self.assertEqual(request.files[0].fp.getvalue(), expected)
             with Image.open(request.files[0].fp) as rendered:
                 self.assertEqual((rendered.format, rendered.mode), (expected_format, "RGBA"))

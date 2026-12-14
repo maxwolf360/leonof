@@ -18,6 +18,7 @@ PORTRAIT_SIZE = (700, 980)
 HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
 VERTICAL_ALIGNMENT = {"top": 0.0, "center": 0.5, "bottom": 1.0}
 MAX_ARTWORK_PIXELS = 32_000_000
+MAX_GLOSS_INTENSITY = 100
 MAX_TILT_DEGREES = 25
 MAX_ROTATION_DEGREES = 180
 SERIES_PREVIEW_LIMIT = 20
@@ -159,28 +160,10 @@ def gloss_mask():
         for x in range(size):
             across = x / size
             offset = y / size - (0.16 + 0.54 * across)
-            reflection = 32 * exp(-(offset / 0.085) ** 2 / 2)
-            highlight = 13 * exp(-((offset + 0.071) / 0.013) ** 2 / 2)
+            reflection = 64 * exp(-(offset / 0.085) ** 2 / 2)
+            highlight = 26 * exp(-((offset + 0.071) / 0.013) ** 2 / 2)
             opacity.append(round((reflection + highlight) * (0.55 + 0.45 * sin(across * pi))))
     mask = Image.new("L", (size, size))
-    mask.putdata(opacity)
-    return mask
-
-
-@lru_cache(maxsize=1)
-def diffuse_shadow_mask():
-    width, height = 160, 80
-    opacity = []
-    for row in range(height):
-        y = row / (height - 1)
-        fade_y = min(1, y / 0.16, (1 - y) / 0.25)
-        for column in range(width):
-            x = 2 * column / (width - 1) - 1
-            fade_x = min(1, (1 - abs(x)) / 0.24)
-            depth = (y - (0.30 + 0.035 * x**2)) / 0.09
-            strength = exp(-(abs(x) / 0.553) ** 4 - depth**2 / 2)
-            opacity.append(round(180 * fade_x * fade_y * strength))
-    mask = Image.new("L", (width, height))
     mask.putdata(opacity)
     return mask
 
@@ -236,13 +219,13 @@ def tilt_artwork(image, tilt_x, tilt_y, *, rotation=0):
 
 def render_collectible_artwork(
     artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
-    crop=False, alignment=("center", "center"), gloss=False, tilt_x=0, tilt_y=0, diffuse_shadow=False, rotation=0,
+    crop=False, alignment=("center", "center"), gloss=0, tilt_x=0, tilt_y=0, drop_shadow=True, rotation=0,
 ):
     try:
         with Image.open(BytesIO(artwork)) as source:
             if source.width * source.height > MAX_ARTWORK_PIXELS:
                 return None
-            needs_still = owner or unique or crop or gloss or tilt_x or tilt_y or diffuse_shadow or rotation
+            needs_still = owner or unique or crop or gloss or tilt_x or tilt_y or rotation
             if not needs_still and getattr(source, "is_animated", False):
                 return None
             if crop:
@@ -275,7 +258,8 @@ def render_collectible_artwork(
 
     if gloss:
         reflection = Image.new("RGBA", image.size, (234, 243, 255))
-        reflection.putalpha(gloss_mask().resize(image.size, Image.Resampling.BICUBIC))
+        opacity = gloss_mask().resize(image.size, Image.Resampling.BICUBIC)
+        reflection.putalpha(opacity.point(lambda value: round(value * gloss / MAX_GLOSS_INTENSITY)))
         image = Image.alpha_composite(image, reflection)
 
     if label or owner or unique:
@@ -298,29 +282,17 @@ def render_collectible_artwork(
     elif rotation:
         image = image.rotate(-rotation, Image.Resampling.BICUBIC, expand=True)
 
-    blur = max(1, round(edge * 0.02))
-    padding = 4 * blur
-    width, height = image.width + 2 * padding, image.height + 2 * padding
-    if diffuse_shadow:
-        stage_width, stage_height = image.width + round(edge * 0.60), max(1, round(edge * 0.37))
-        bounds = image.getchannel("A").getbbox()
-        stage_y = padding + (bounds[3] if bounds else image.height) - round(edge * 0.018)
-        width = max(width, stage_width + 2 * padding)
-        height = max(height, stage_y + stage_height + padding)
-    size = width, height
-    artwork_x = (width - image.width) // 2
-    shadow = Image.new("L", size)
-    shadow.paste(image.getchannel("A"), (artwork_x, padding))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(blur)).point(lambda a: round(a * 0.35))
-
-    result = Image.new("RGBA", size)
-    result.putalpha(shadow)
-    if diffuse_shadow:
-        stage_size = stage_width, stage_height
-        ground = Image.new("RGBA", stage_size, (7, 11, 22))
-        ground.putalpha(diffuse_shadow_mask().resize(stage_size, Image.Resampling.BICUBIC))
-        result.alpha_composite(ground, ((width - stage_width) // 2, stage_y))
-    result.alpha_composite(image, (artwork_x, padding))
+    result = image
+    if drop_shadow:
+        blur = max(1, round(edge * 0.02))
+        padding = 4 * blur
+        size = image.width + 2 * padding, image.height + 2 * padding
+        shadow = Image.new("L", size)
+        shadow.paste(image.getchannel("A"), (padding, padding))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(blur)).point(lambda a: round(a * 0.35))
+        result = Image.new("RGBA", size)
+        result.putalpha(shadow)
+        result.alpha_composite(image, (padding, padding))
     output = BytesIO()
     if ARTWORK_FORMAT == "WEBP":
         result.save(output, format="WEBP", quality=85)

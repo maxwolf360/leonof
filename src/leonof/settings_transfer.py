@@ -15,7 +15,7 @@ from leonof.cogs.moderation import (
     MODERATION_LIST_LIMIT, moderation_list_fits, parse_link_rules,
 )
 from leonof.cogs.welcome import WELCOME_MESSAGE_LIMIT
-from leonof.collectibles import MAX_ROTATION_DEGREES, MAX_TILT_DEGREES, supports_badge_emoji
+from leonof.collectibles import MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES, supports_badge_emoji
 from leonof.currency_db import DbCurrency
 from leonof.emojis import parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES
@@ -63,6 +63,12 @@ def boolean(value):
     if type(value) is not bool:
         raise ValueError("Use true or false.")
     return value
+
+
+def gloss_intensity(value):
+    if type(value) is bool:  # Older exports used an on/off switch.
+        return MAX_GLOSS_INTENSITY if value else 0
+    return number(0, MAX_GLOSS_INTENSITY)(value)
 
 
 def text(maximum, *, multiline=False, minimum=1):
@@ -210,9 +216,9 @@ RULES = {
     "reaction_roles": {"enabled": boolean},
     "currency": {
         "enabled": boolean, "name": text(50), "symbol": text(12),
-        "collectible_gloss": boolean, "collectible_tilt_x": number(-MAX_TILT_DEGREES, MAX_TILT_DEGREES),
+        "collectible_gloss": gloss_intensity, "collectible_tilt_x": number(-MAX_TILT_DEGREES, MAX_TILT_DEGREES),
         "collectible_tilt_y": number(-MAX_TILT_DEGREES, MAX_TILT_DEGREES),
-        "collectible_diffuse_shadow": boolean,
+        "collectible_drop_shadow": boolean,
         "collectible_rotation": number(-MAX_ROTATION_DEGREES, MAX_ROTATION_DEGREES),
         "payday_amount": number(), "payday_reset_hour": number(0, 23), "payday_time_zone": time_zone,
         "payday_activity_threshold": number(),
@@ -357,8 +363,8 @@ async def preview_settings(db, guild, snapshots, document, selected):
                     )
         changes, references = {}, {}
         for key, value in section.items():
-            if feature == "currency" and key == "points_per_currency":
-                continue  # Retired setting in older exports.
+            if feature == "currency" and key in {"points_per_currency", "collectible_diffuse_shadow"}:
+                continue  # Retired settings in older exports.
             if key not in RULES[feature]:
                 raise ValueError(f"Unknown setting {ascii(key)[:100]} in {feature_name}.")
             try:
