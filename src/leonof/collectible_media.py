@@ -63,6 +63,8 @@ async def load_collectible_image(bot, guild, item, owner=None, *, unique=False, 
             render_collectible_artwork, image, collectible_id(item), owner, unique=unique, unique_emoji=unique_emoji,
             crop=item.get("crop_artwork", False),
             alignment=(item.get("horizontal_alignment", "center"), item.get("vertical_alignment", "center")),
+            gloss=item.get("gloss", False), tilt_x=item.get("tilt_x", 0), tilt_y=item.get("tilt_y", 0),
+            diffuse_shadow=item.get("diffuse_shadow", False), rotation=item.get("rotation", 0),
         )
         if rendered is not None:
             image = rendered

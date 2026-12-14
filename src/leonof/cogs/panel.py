@@ -33,9 +33,8 @@ from leonof.collectible_media import (
     load_series_preview, stored_collectible_media,
 )
 from leonof.collectibles import (
-    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT,
-    collectible_id,
-    supports_badge_emoji,
+    DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES, SERIES_FAN_LIMIT,
+    SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, collectible_id, supports_badge_emoji,
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
@@ -2146,10 +2145,16 @@ class PanelView(ui.LayoutView):
                                           "then **Publish series** to list them together.")
             self.container.add_item(storage_note)
             self.channel_setting("currency", "media_channel_id", "Media storage channel")
-            self.row(self.item_form(db), self.import_series_form(db), self.series_preview_button(db, items))
+            toolbar = ui.ActionRow(
+                self.item_form(db), self.import_series_form(db), self.series_preview_button(db, items),
+                self.collectible_effects_form(db, settings),
+            )
+            self.container.add_item(toolbar)
             if any(item["collection_key"] for item in items):
                 items_per_page = 2  # Leave room for two filters within the component limit.
             items = self.filter_shop_items(items)
+            if items and self.shop_filters.collection is not None:
+                toolbar.add_item(self.collectible_effects_form(db, settings, item=items[0]))
         if self.page == "collection":
             if self.collection_item_id is not None and not any(
                 item["item_id"] == self.collection_item_id for item in items
@@ -2684,6 +2689,55 @@ class PanelView(ui.LayoutView):
             return "Alignment applies when the series uses the 5:7 portrait crop."
 
         return self.form("Edit artwork", fields, save, summary=summary)
+
+    def collectible_effects_form(self, db, settings, *, item=None):
+        label = "Collection effects" if item else "Default effects"
+        defaults = {"gloss": False, "diffuse_shadow": False, "tilt_x": 0, "tilt_y": 0, "rotation": 0}
+        if item:
+            values = {field: item.get(f"{field}_override") for field in defaults}
+        else:
+            values = {field: settings.get(f"collectible_{field}", default) for field, default in defaults.items()}
+        toggles = {"on": "On", "off": "Off"}
+        if item:
+            toggles = {"default": "Use default", **toggles}
+
+        def angle(value, name, maximum):
+            if item and not value.strip():
+                return None
+            return integer(value, name, minimum=-maximum, maximum=maximum)
+
+        async def save(event, gloss, shadow, x, y, rotation):
+            selected = {"default": None, "on": True, "off": False}
+            effects = {
+                "gloss": selected[gloss[0]], "diffuse_shadow": selected[shadow[0]],
+                "tilt_x": angle(x, "X tilt", MAX_TILT_DEGREES), "tilt_y": angle(y, "Y tilt", MAX_TILT_DEGREES),
+                "rotation": angle(rotation, "Rotation", MAX_ROTATION_DEGREES),
+            }
+            if item:
+                if not await db.save_collection_effects(item["collection_key"], **effects):
+                    raise ValueError("That collection is no longer available.")
+                scope = title(item["collection_name"])
+            else:
+                await self.save("currency", {f"collectible_{field}": value for field, value in effects.items()})
+                scope = "the shop defaults"
+            await log_activity(self.bot, self.guild, "collectibles",
+                               f"{event.user.mention} updated artwork effects for {scope}.")
+            return "Artwork effects saved."
+
+        def toggle_field(field):
+            value = values[field]
+            default = "default" if value is None else "on" if value else "off"
+            return ui.Select(options=choices(toggles, default))
+
+        inherit = ", blank uses default" if item else ""
+        rotation_input = text_input(values["rotation"], limit=4, required=not item)
+        return self.form(label, [
+            ("Gloss", toggle_field("gloss")),
+            ("Diffuse shadow", toggle_field("diffuse_shadow")),
+            (f"X tilt (±{MAX_TILT_DEGREES}°{inherit})", text_input(values["tilt_x"], limit=3, required=not item)),
+            (f"Y tilt (±{MAX_TILT_DEGREES}°{inherit})", text_input(values["tilt_y"], limit=3, required=not item)),
+            (f"Rotation (±{MAX_ROTATION_DEGREES}°{inherit})", rotation_input),
+        ], save)
 
     def item_series_form(self, db, item):
         old_name = item.get("collection_name")

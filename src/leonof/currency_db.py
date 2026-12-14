@@ -128,6 +128,15 @@ class DbCurrency:
                           lower(replace(item.collection_name, ' ', '')) AS collection_key,
                           purchase.role_id AS purchased_role_id, series.guild_id IS NOT NULL AS unique_series,
                           crop.guild_id IS NOT NULL AS crop_artwork,
+                          effects.gloss AS gloss_override, effects.tilt_x AS tilt_x_override,
+                          effects.tilt_y AS tilt_y_override,
+                          effects.diffuse_shadow AS diffuse_shadow_override, effects.rotation AS rotation_override,
+                          COALESCE(effects.gloss, settings.collectible_gloss, false) AS gloss,
+                          COALESCE(effects.tilt_x, settings.collectible_tilt_x, 0) AS tilt_x,
+                          COALESCE(effects.tilt_y, settings.collectible_tilt_y, 0) AS tilt_y,
+                          COALESCE(effects.diffuse_shadow, settings.collectible_diffuse_shadow, false)
+                              AS diffuse_shadow,
+                          COALESCE(effects.rotation, settings.collectible_rotation, 0) AS rotation,
                           series.guild_id IS NOT NULL AND EXISTS (
                               SELECT 1 FROM shop_purchases AS owner WHERE (owner.guild_id, owner.item_id) = (item.guild_id, item.item_id)
                           ) AS sold
@@ -138,6 +147,10 @@ class DbCurrency:
                      = (item.guild_id, lower(replace(item.collection_name, ' ', '')), item.series_number)
                    LEFT JOIN shop_cropped_series AS crop ON (crop.guild_id, crop.collection_key, crop.series_number)
                      = (item.guild_id, lower(replace(item.collection_name, ' ', '')), item.series_number)
+                   LEFT JOIN currency_settings AS settings
+                     ON settings.guild_id = item.guild_id AND item.collection_name IS NOT NULL
+                   LEFT JOIN shop_collection_effects AS effects ON (effects.guild_id, effects.collection_key)
+                     = (item.guild_id, lower(replace(item.collection_name, ' ', '')))
                    WHERE item.guild_id = %s
                      AND (%s OR item.listed OR purchase.item_id IS NOT NULL)
                      AND (NOT %s OR purchase.item_id IS NOT NULL)
@@ -179,6 +192,26 @@ class DbCurrency:
                WHERE guild_id = %s AND item_id = %s""",
             (image, horizontal, vertical, self.guild_id, item_id),
         )
+
+    async def save_collection_effects(self, collection_key, *, gloss, tilt_x, tilt_y, diffuse_shadow, rotation):
+        values = (gloss, tilt_x, tilt_y, diffuse_shadow, rotation)
+        if all(value is None for value in values):
+            await self.db.execute(
+                "DELETE FROM shop_collection_effects WHERE guild_id = %s AND collection_key = %s",
+                (self.guild_id, collection_key),
+            )
+            return True
+        cur = await self.db.execute(
+            """INSERT INTO shop_collection_effects
+                   (guild_id, collection_key, gloss, tilt_x, tilt_y, diffuse_shadow, rotation)
+               SELECT guild_id, %s, %s, %s, %s, %s, %s FROM shop_items
+               WHERE guild_id = %s AND lower(replace(collection_name, ' ', '')) = %s LIMIT 1
+               ON CONFLICT (guild_id, collection_key) DO UPDATE
+               SET gloss = EXCLUDED.gloss, tilt_x = EXCLUDED.tilt_x, tilt_y = EXCLUDED.tilt_y,
+                   diffuse_shadow = EXCLUDED.diffuse_shadow, rotation = EXCLUDED.rotation""",
+            (collection_key, *values, self.guild_id, collection_key),
+        )
+        return cur.rowcount > 0
 
     async def save_item_series(
         self, item_id, old_name, name, series_number, collectible_number, unique=None, crop=None,

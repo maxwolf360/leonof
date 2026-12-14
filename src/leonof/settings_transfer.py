@@ -15,7 +15,7 @@ from leonof.cogs.moderation import (
     MODERATION_LIST_LIMIT, moderation_list_fits, parse_link_rules,
 )
 from leonof.cogs.welcome import WELCOME_MESSAGE_LIMIT
-from leonof.collectibles import supports_badge_emoji
+from leonof.collectibles import MAX_ROTATION_DEGREES, MAX_TILT_DEGREES, supports_badge_emoji
 from leonof.currency_db import DbCurrency
 from leonof.emojis import parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES
@@ -210,6 +210,10 @@ RULES = {
     "reaction_roles": {"enabled": boolean},
     "currency": {
         "enabled": boolean, "name": text(50), "symbol": text(12),
+        "collectible_gloss": boolean, "collectible_tilt_x": number(-MAX_TILT_DEGREES, MAX_TILT_DEGREES),
+        "collectible_tilt_y": number(-MAX_TILT_DEGREES, MAX_TILT_DEGREES),
+        "collectible_diffuse_shadow": boolean,
+        "collectible_rotation": number(-MAX_ROTATION_DEGREES, MAX_ROTATION_DEGREES),
         "payday_amount": number(), "payday_reset_hour": number(0, 23), "payday_time_zone": time_zone,
         "payday_activity_threshold": number(),
         "unique_badge_emoji": badge_emoji, "media_channel_id": channel,

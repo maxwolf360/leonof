@@ -11,7 +11,7 @@ from PIL import Image, features
 
 from leonof.cogs.panel import PanelView, ShopBrowseButton
 from leonof.collectible_media import collectible_owner
-from leonof.collectibles import render_collectible_artwork
+from leonof.collectibles import collectible_id, render_collectible_artwork
 
 
 class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
@@ -79,6 +79,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             "item_id": 1, "title": "Test collectible", "description": "Description", "image": link,
             "collection_name": "Best Players", "series_number": 1, "collectible_number": 2,
             "owned": True, "purchased_role_id": None, "role_pending": False,
+            "gloss": True, "tilt_x": -8, "tilt_y": 14, "diffuse_shadow": True, "rotation": -12,
         }
         await view.show_item(item, view.collectible_details(item, {}), None, None, 0)
         expected_format = "WEBP" if features.check("webp") else "PNG"
@@ -87,6 +88,9 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             section = next(component for component in payload["components"][0]["components"]
                            if component["type"] == discord.ComponentType.section.value)
             self.assertEqual(section["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
+            expected = render_collectible_artwork(image_bytes, collectible_id(item), collectible_owner(viewer),
+                                                  gloss=True, tilt_x=-8, tilt_y=14, diffuse_shadow=True, rotation=-12)
+            self.assertEqual(request.files[0].fp.getvalue(), expected)
             with Image.open(request.files[0].fp) as rendered:
                 self.assertEqual((rendered.format, rendered.mode), (expected_format, "RGBA"))
         channel.fetch_message.assert_awaited_once_with(stored.id)

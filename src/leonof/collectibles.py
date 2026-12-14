@@ -1,6 +1,7 @@
 from functools import lru_cache
 from importlib.resources import as_file, files
 from io import BytesIO
+from math import ceil, cos, exp, floor, pi, radians, sin
 from xml.sax.saxutils import escape
 
 from emoji import emoji_list
@@ -17,6 +18,8 @@ PORTRAIT_SIZE = (700, 980)
 HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
 VERTICAL_ALIGNMENT = {"top": 0.0, "center": 0.5, "bottom": 1.0}
 MAX_ARTWORK_PIXELS = 32_000_000
+MAX_TILT_DEGREES = 25
+MAX_ROTATION_DEGREES = 180
 SERIES_PREVIEW_LIMIT = 20
 SERIES_FAN_LIMIT = 10
 SERIES_PREVIEW_CELL = (384, 510)
@@ -148,15 +151,92 @@ def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, are
     return font_size
 
 
+@lru_cache(maxsize=1)
+def gloss_mask():
+    size = 128
+    opacity = []
+    for y in range(size):
+        for x in range(size):
+            across = x / size
+            offset = y / size - (0.16 + 0.54 * across)
+            reflection = 32 * exp(-(offset / 0.085) ** 2 / 2)
+            highlight = 13 * exp(-((offset + 0.071) / 0.013) ** 2 / 2)
+            opacity.append(round((reflection + highlight) * (0.55 + 0.45 * sin(across * pi))))
+    mask = Image.new("L", (size, size))
+    mask.putdata(opacity)
+    return mask
+
+
+@lru_cache(maxsize=1)
+def diffuse_shadow_mask():
+    width, height = 160, 80
+    opacity = []
+    for row in range(height):
+        y = row / (height - 1)
+        fade_y = min(1, y / 0.16, (1 - y) / 0.25)
+        for column in range(width):
+            x = 2 * column / (width - 1) - 1
+            fade_x = min(1, (1 - abs(x)) / 0.24)
+            depth = (y - (0.30 + 0.035 * x**2)) / 0.09
+            strength = exp(-(abs(x) / 0.553) ** 4 - depth**2 / 2)
+            opacity.append(round(180 * fade_x * fade_y * strength))
+    mask = Image.new("L", (width, height))
+    mask.putdata(opacity)
+    return mask
+
+
+def perspective_coefficients(output_corners, input_corners):
+    # Pillow maps output pixels back to the source. Solve the eight corner equations for that inverse transform.
+    equations = []
+    for (x, y), (a, b) in zip(output_corners, input_corners):
+        equations.extend(([x, y, 1, 0, 0, 0, -a * x, -a * y, a], [0, 0, 0, x, y, 1, -b * x, -b * y, b]))
+    for column in range(8):
+        pivot = max(range(column, 8), key=lambda row: abs(equations[row][column]))
+        equations[column], equations[pivot] = equations[pivot], equations[column]
+        divisor = equations[column][column]
+        equations[column] = [value / divisor for value in equations[column]]
+        for row in range(8):
+            if row != column:
+                multiplier = equations[row][column]
+                equations[row] = [value - multiplier * pivot_value
+                                  for value, pivot_value in zip(equations[row], equations[column])]
+    return tuple(equation[-1] for equation in equations)
+
+
+def tilt_artwork(image, tilt_x, tilt_y):
+    width, height = image.size
+    pitch, yaw = radians(tilt_x), radians(tilt_y)
+    camera_distance = max(image.size) * 1.21
+    corners = ((0, 0), (width, 0), (width, height), (0, height))
+    projected = []
+    for x, y in corners:
+        x -= width / 2
+        y -= height / 2
+        horizontal = x * cos(yaw)
+        depth = -x * sin(yaw)
+        vertical = y * cos(pitch) - depth * sin(pitch)
+        depth = y * sin(pitch) + depth * cos(pitch)
+        scale = camera_distance / (camera_distance + depth)
+        projected.append((horizontal * scale, vertical * scale))
+
+    x_coords, y_coords = zip(*projected)
+    left, top = floor(min(x_coords)), floor(min(y_coords))
+    size = ceil(max(x_coords)) - left, ceil(max(y_coords)) - top
+    coefficients = perspective_coefficients([(x - left, y - top) for x, y in projected], corners)
+    return image.transform(size, Image.Transform.PERSPECTIVE, coefficients,
+                           Image.Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
+
+
 def render_collectible_artwork(
     artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
-    crop=False, alignment=("center", "center"),
+    crop=False, alignment=("center", "center"), gloss=False, tilt_x=0, tilt_y=0, diffuse_shadow=False, rotation=0,
 ):
     try:
         with Image.open(BytesIO(artwork)) as source:
             if source.width * source.height > MAX_ARTWORK_PIXELS:
                 return None
-            if not (owner or unique or crop) and getattr(source, "is_animated", False):
+            needs_still = owner or unique or crop or gloss or tilt_x or tilt_y or diffuse_shadow or rotation
+            if not needs_still and getattr(source, "is_animated", False):
                 return None
             if crop:
                 horizontal, vertical = alignment
@@ -186,6 +266,11 @@ def render_collectible_artwork(
         shade.putalpha(edge_mask.point(lambda a: round(a * 0.4)))
         image = Image.alpha_composite(image, shade)
 
+    if gloss:
+        reflection = Image.new("RGBA", image.size, (234, 243, 255))
+        reflection.putalpha(gloss_mask().resize(image.size, Image.Resampling.BICUBIC))
+        image = Image.alpha_composite(image, reflection)
+
     if label or owner or unique:
         overlay = Image.new("RGBA", image.size)
         owner_size = max(1, round(edge * 0.029))
@@ -201,17 +286,34 @@ def render_collectible_artwork(
         image = Image.alpha_composite(image, overlay)
 
     image.putalpha(rounded_mask(image.size, radius))
+    if tilt_x or tilt_y:
+        image = tilt_artwork(image, tilt_x, tilt_y)
+    if rotation:
+        image = image.rotate(-rotation, Image.Resampling.BICUBIC, expand=True)
 
     blur = max(1, round(edge * 0.02))
     padding = 4 * blur
-    size = (width + 2 * padding, height + 2 * padding)
+    width, height = image.width + 2 * padding, image.height + 2 * padding
+    if diffuse_shadow:
+        stage_width, stage_height = image.width + round(edge * 0.60), max(1, round(edge * 0.37))
+        bounds = image.getchannel("A").getbbox()
+        stage_y = padding + (bounds[3] if bounds else image.height) - round(edge * 0.018)
+        width = max(width, stage_width + 2 * padding)
+        height = max(height, stage_y + stage_height + padding)
+    size = width, height
+    artwork_x = (width - image.width) // 2
     shadow = Image.new("L", size)
-    shadow.paste(image.getchannel("A"), (padding, padding))
+    shadow.paste(image.getchannel("A"), (artwork_x, padding))
     shadow = shadow.filter(ImageFilter.GaussianBlur(blur)).point(lambda a: round(a * 0.35))
 
     result = Image.new("RGBA", size)
     result.putalpha(shadow)
-    result.alpha_composite(image, (padding, padding))
+    if diffuse_shadow:
+        stage_size = stage_width, stage_height
+        ground = Image.new("RGBA", stage_size, (7, 11, 22))
+        ground.putalpha(diffuse_shadow_mask().resize(stage_size, Image.Resampling.BICUBIC))
+        result.alpha_composite(ground, ((width - stage_width) // 2, stage_y))
+    result.alpha_composite(image, (artwork_x, padding))
     output = BytesIO()
     if ARTWORK_FORMAT == "WEBP":
         result.save(output, format="WEBP", quality=85)
