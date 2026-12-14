@@ -169,8 +169,8 @@ Enable **Points** in **Feature switches** and select its **Settings** button to 
 - **Reputation reactions** award points to the author of someone else’s eligible post. Set the channels, maximum post age, and points per Unicode emoji, custom emoji, or custom emoji ID. A post needs an attachment or an embed. **Set reputation cap** limits the total positive points one person can give per post across all reactions. Zero removes the cap. Removing a reaction within the award’s time limit reverses its points.
 - In **Activity awards**, set points for posting, sharing images or videos, and reacting to other members’ posts in configured text channels, announcement channels, and threads. A media post can earn both the message and media awards, which share a cooldown per member. Reactions have a separate cap per post and each emoji earns points once. Activity awards and the showcase use the same media rules.
 - **Levels and roles** sets thresholds, the point types that count, and the roles for each level. Both point types count by default. With stacking off, members keep the role for the highest qualifying level that has one. Use **Recalculate roles** after changing the rules. The leaderboard ranks members by reputation.
-- **Reputation announcements** configures level and role notices from reputation changes and detailed reaction award posts. Activity awards update levels and roles silently.
-- Share your current level from **My points**, or use **Share milestone** on your level-up announcement.
+- **Reputation announcements** sets channels for level and role notices and detailed reputation point updates. Either type of points can trigger a level-up announcement. Activity awards update level roles silently.
+- Share your current level from **My points**, or use **Share milestone** on your level-up announcement. An administrator can open `/points`, use **View a member**, and select **Share level milestone** to share that member’s current level.
 - **Adjust points** shows a member’s two balances and sets the selected one.
 
 ### Reaction roles

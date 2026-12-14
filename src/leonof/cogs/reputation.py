@@ -235,17 +235,17 @@ class ReputationUser:
         source = sources[self.settings["level_points"]]
         return f"{self.points_for_next_level:,} {source} points until next level."
 
-    async def refresh_progress(self, *, announce=True):
+    async def refresh_progress(self, *, announce_level=True, announce_roles=True):
         old_level = self.level
         await self.read_points()
         if old_level != self.level:
             await log_activity(self.bot, self.guild, "leveling",
                                f"{self.member.mention} changed from level {old_level} to {self.level}.")
         try:
-            await self.recalculate_roles(announce=announce)
+            await self.recalculate_roles(announce=announce_roles)
         except discord.HTTPException:
             logger.exception(f"Could not update level roles for member {self.member.id} in guild {self.guild.id}")
-        if announce:
+        if announce_level:
             await self.announce_level_change(old_level)
 
     async def announce_level_change(self, old_level):
@@ -331,7 +331,7 @@ class ReputationUser:
             kind, previous = ("activity", self.activity_points) if activity else ("reputation", self.points_received)
             await log_activity(self.bot, self.guild, "points", f"{actor.mention} set {self.member.mention}’s {kind} points "
                                f"from {previous:,} to {points:,}.")
-            await self.refresh_progress(announce=not activity)
+            await self.refresh_progress(announce_level=not activity, announce_roles=not activity)
             if not activity and self.settings["verbose_messages"]:
                 await self.send_notice(
                     "verbose_messages_channel_id",
@@ -345,7 +345,7 @@ class ReputationUser:
                 await self.async_init()
                 if await self.db_activity_history.award_late_media(message.id, media_points):
                     await self.log_award(message, "activity", media_points, "Media")
-                    await self.refresh_progress(announce=False)
+                    await self.refresh_progress(announce_roles=False)
                     return
             cooldown = timedelta(seconds=self.settings["activity_message_cooldown_seconds"])
             last_award = await self.db_activity_history.last_message_award()
@@ -359,7 +359,7 @@ class ReputationUser:
                 if media_points:
                     source = "Media" if points == media_points else "Message and media"
                 await self.log_award(message, "activity", points, source)
-                await self.refresh_progress(announce=False)
+                await self.refresh_progress(announce_roles=False)
 
     async def award_reaction_activity(self, message: discord.Message, reaction: str):
         async with self.lock:
@@ -372,7 +372,7 @@ class ReputationUser:
             await self.async_init()
             if await self.db_activity_history.award(message.id, reaction, points, datetime.now(timezone.utc)):
                 await self.log_award(message, "activity", points, "Added a reaction")
-                await self.refresh_progress(announce=False)
+                await self.refresh_progress(announce_roles=False)
 
     async def receive_reaction(
         self, message: discord.Message, reaction_key: str, reacter_id: int, *, points: int, label: str,

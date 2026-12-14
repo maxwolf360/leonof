@@ -642,7 +642,8 @@ class PanelView(ui.LayoutView):
         return True
 
     async def interaction_check(self, interaction):
-        if not await self.allowed(interaction, admin=self.page in ADMIN_PAGES):
+        admin = self.page in ADMIN_PAGES or (self.page == "milestone" and self.member_id is not None)
+        if not await self.allowed(interaction, admin=admin):
             return False
         if reason := self.member_feature_disabled():
             await ephemeral(interaction, reason)
@@ -720,7 +721,8 @@ class PanelView(ui.LayoutView):
             self._session.view_id = self.id
 
     async def open_page(self, interaction, page, **state):
-        if page not in PAGES or not await self.allowed(interaction, admin=page in ADMIN_PAGES):
+        admin = page in ADMIN_PAGES or (page == "milestone" and state.get("member_id") is not None)
+        if page not in PAGES or not await self.allowed(interaction, admin=admin):
             return
         await interaction.response.defer()
         await PanelView(self.cog, interaction, page, session=self._session, **state).render(interaction)
@@ -1734,7 +1736,7 @@ class PanelView(ui.LayoutView):
         self.section("**Reputation**\nSet reaction channels, emoji awards, and the message age limit.", self.link("reputation"))
         self.section("**Activity**\nChoose channels, awards, and limits for messages, media, and reactions.", self.link("activity"))
         self.section("**Leveling**\nSet point thresholds and configure level roles.", self.link("leveling"))
-        self.section("**Reputation announcements**\nChoose where Leonof posts reputation updates and related level and role changes.",
+        self.section("**Reputation announcements**\nChoose channels for level and role notices and reputation updates.",
                      self.link("announcements"))
         self.section("**Member adjustments**\nSet a member’s reputation or activity points.", self.link("point_tools", "Adjust points"))
 
@@ -2747,10 +2749,15 @@ class PanelView(ui.LayoutView):
             user = reputation.points_user(extension.settings, member)
             await user.async_init()
             self.section(self.member_points_text(user), avatar_thumbnail(member))
+            buttons = []
             if self.member_id == self.owner:
                 buttons = await self.share_buttons("Share my points", self.share_points_view)
                 if user.level > 0:
                     buttons.append(self.link("milestone", "Share level milestone", milestone=("level", user.level)))
+            elif user.level > 0 and interaction.permissions.administrator:
+                buttons.append(self.link("milestone", "Share level milestone",
+                                         milestone=("level", None), member_id=member.id))
+            if buttons:
                 self.row(*buttons)
         else:
             self.text("That member is no longer in this server.")
@@ -2815,6 +2822,12 @@ class PanelView(ui.LayoutView):
     async def milestone_text(self, member):
         kind, value = self.milestone
         if kind == "level":
+            if value is None:
+                user = self.reputation_cog().points_user(self.extension("reputation").settings, member)
+                await user.async_init()
+                value = user.level
+                if value < 1:
+                    raise ValueError("This member hasn’t reached level 1 yet.")
             return "Level up", f"{member.mention} reached **Level {value}**."
         if kind == "showcase":
             settings = await self.cog.showcase.settings(self.guild.id)
@@ -2835,20 +2848,30 @@ class PanelView(ui.LayoutView):
                                    f"**Collectibles:** {total:,}")
 
     async def show_milestone(self, interaction):
+        async def details(actor):
+            member = actor
+            if self.member_id is not None:
+                member = await self.reputation_cog().fetch_member(self.guild, self.member_id)
+                if member is None:
+                    raise ValueError("That member is no longer in this server.")
+            heading, text = await self.milestone_text(member)
+            return member, heading, text
+
         try:
-            heading, text = await self.milestone_text(interaction.user)
+            member, heading, text = await details(interaction.user)
         except ValueError as error:
             self.text(str(error))
             return
-        self.section(f"### {heading}\n{text}", avatar_thumbnail(interaction.user))
+        self.section(f"### {heading}\n{text}", avatar_thumbnail(member))
 
         async def submit(event, channel_id, body):
             async def prepare(caption):
-                heading, text = await self.milestone_text(event.user)
+                member, heading, text = await details(event.user)
                 if caption:
                     text += f"\n\n{caption}"
-                view = message_view(f"## {heading}\n{text}", thumbnail=event.user.display_avatar.url)
-                return "your milestone", view, None
+                view = message_view(f"## {heading}\n{text}", thumbnail=member.display_avatar.url)
+                subject = "the level milestone" if self.member_id is not None else "your milestone"
+                return subject, view, None
 
             await self.share_to_channel(event, channel_id, body, prepare)
 
@@ -3019,7 +3042,8 @@ class PanelView(ui.LayoutView):
 
     async def show_announcements(self, interaction):
         settings = self.extension("reputation").settings
-        self.text("Announcements apply when Points is on. Activity point changes update levels and roles silently.")
+        self.text("Announcements apply when Points is on. Earning either type of points can announce a new level. "
+                  "Activity awards update level roles silently. Detailed point updates cover reputation only.")
         for key, label in (
             ("announcements", "Level and role announcements"), ("verbose_messages", "Reputation point updates"),
         ):
