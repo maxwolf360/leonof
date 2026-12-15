@@ -8,7 +8,7 @@ from aiohttp import ClientError
 from discord import app_commands
 from discord.ext import commands, tasks
 from psycopg import Error
-from psycopg.errors import UniqueViolation
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
 from leonof.activity_log import log_activity
 from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image
@@ -236,6 +236,12 @@ class Currency(commands.Cog):
         try:
             bought = await db.purchase(member.id, quote.item_id, quote.price, quote.role_id, quote.balance, quote.title)
         except UniqueViolation:
+            bought = False
+        except ForeignKeyViolation as error:
+            if error.diag.constraint_name not in {
+                "currency_transactions_guild_id_item_id_fkey", "shop_purchases_guild_id_item_id_fkey",
+            }:
+                raise
             bought = False
         if not bought:
             raise ValueError("Your wallet or the listing changed. Review a new purchase preview before confirming.")

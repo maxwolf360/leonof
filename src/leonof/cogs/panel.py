@@ -556,7 +556,7 @@ class ShopFilters:
 
 class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
-                 purchase=None, gift=None, refund_id=None, before=None, schedule_id=None,
+                 purchase=None, gift=None, collection_receipt_id=None, before=None, schedule_id=None,
                  shop_filters=None, channel_id=None, shop_link=None, collection_item_id=None, milestone=None,
                  session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
@@ -575,7 +575,7 @@ class PanelView(ui.LayoutView):
         self.limit = limit
         self.purchase = purchase
         self.gift = gift
-        self.refund_id = refund_id
+        self.collection_receipt_id = collection_receipt_id
         self.before = before
         self.schedule_id = schedule_id
         self.channel_id = channel_id
@@ -701,8 +701,11 @@ class PanelView(ui.LayoutView):
                 ancestor = SETTINGS_PARENTS[ancestor]
                 path.insert(0, PAGES[ancestor])
             self.text("-# " + " › ".join(path))
-        self.text(f"## {heading}")
-        if status:
+        if status and self.page == "manage_shop":
+            self.text(f"## {heading}\n{status}")
+        else:
+            self.text(f"## {heading}")
+        if status and self.page != "manage_shop":
             self.text(status)
         await getattr(self, f"show_{self.page}")(interaction)
         if self.page != root and (parent != root or not self._session.from_dashboard_post):
@@ -2032,38 +2035,52 @@ class PanelView(ui.LayoutView):
             settings = currency.settings(self.guild.id)
             db = currency.db(self.guild.id)
             purchases = await db.refundable_purchases(member_id)
-            if self.refund_id is not None:
-                purchase = next((purchase for purchase in purchases if purchase["transaction_id"] == self.refund_id), None)
+            if self.collection_receipt_id is not None:
+                purchase = next((purchase for purchase in purchases
+                                 if purchase["transaction_id"] == self.collection_receipt_id), None)
                 if purchase:
+                    name = title(purchase["title"])
+                    refund_amount = amount_label(purchase["amount"], settings)
                     self.text(
-                        f"### Remove collectible and refund\n"
+                        f"### Remove collectible\n"
                         f"**Member:** <@{member_id}>\n"
-                        f"**Collectible:** {title(purchase['title'])}\n"
-                        f"**Refund:** {amount_label(purchase['amount'], settings)} to <@{purchase['buyer_id']}>"
+                        f"**Collectible:** {name}\n"
+                        f"**Optional refund:** {refund_amount} to <@{purchase['buyer_id']}>"
                     )
                     if purchase["role_id"]:
                         self.text(f"**Included role:** <@&{purchase['role_id']}>\n"
                                   "The member keeps it if another collectible or completed series grants it.")
 
-                    async def confirm(event):
-                        async def refund():
-                            amount = await db.refund_purchase(member_id, purchase["item_id"], purchase["transaction_id"])
-                            if amount is None:
-                                raise ValueError("This purchase changed. Review the collection before confirming again.")
-                            await log_activity(self.bot, self.guild, "collectibles",
-                                               f"{event.user.mention} removed {title(purchase['title'])} from <@{member_id}> "
-                                               f"and refunded {amount_label(amount, settings)} to <@{purchase['buyer_id']}>.")
-                            done = await currency.reconcile_role(self.guild, member_id, purchase["role_id"])
-                            status = (f"Removed **{title(purchase['title'])}** from <@{member_id}>’s collection "
-                                      f"and refunded **{amount_label(amount, settings)}** to <@{purchase['buyer_id']}>.")
-                            if not done:
-                                status += " Leonof will retry the Discord role change."
-                            return status
+                    async def remove(event, *, refund):
+                        removed = await db.remove_purchase(
+                            member_id, purchase["item_id"], purchase["transaction_id"], refund=refund,
+                        )
+                        if removed is None:
+                            raise ValueError("This purchase changed. Review the collection before confirming again.")
+                        role_id, buyer_id, amount = removed
+                        details = f"**{name}** from <@{member_id}>’s collection"
+                        if refund:
+                            details += f" and refunded **{amount_label(amount, settings)}** to <@{buyer_id}>"
+                        else:
+                            details += " without a refund"
+                        await log_activity(
+                            self.bot, self.guild, "collectibles", f"{event.user.mention} removed {details}.",
+                        )
+                        done = await currency.reconcile_role(self.guild, member_id, role_id)
+                        status = f"Removed {details}."
+                        if not done:
+                            status += " Leonof will retry the Discord role change."
+                        return status
 
-                        await self.change(event, refund)
+                    async def remove_without_refund(event):
+                        await self.change(event, lambda: remove(event, refund=False))
+
+                    async def remove_with_refund(event):
+                        await self.change(event, lambda: remove(event, refund=True))
 
                     self.row(
-                        self.button("Confirm refund", confirm, style=discord.ButtonStyle.danger),
+                        self.button("Remove without refund", remove_without_refund, style=discord.ButtonStyle.danger),
+                        self.button("Remove and refund", remove_with_refund, style=discord.ButtonStyle.danger),
                         self.link("manage_collections", "Cancel", member_id=member_id, index=self.index),
                     )
                     return
@@ -2077,16 +2094,16 @@ class PanelView(ui.LayoutView):
                 ], member_id=member_id)
                 options = [discord.SelectOption(
                     label=purchase["title"][:100], value=str(purchase["transaction_id"]),
-                    description=f"Refund {purchase['amount']:,} {settings['symbol']}",
+                    description=f"Paid {purchase['amount']:,} {settings['symbol']}",
                 ) for purchase in purchases[start:start + PAGE_SIZE]]
 
                 async def select_purchase(event, values):
                     await self.open_page(event, "manage_collections", member_id=member_id, index=self.index,
-                                         refund_id=int(values[0]))
+                                         collection_receipt_id=int(values[0]))
 
                 self.select(ui.Select(placeholder="Select a collectible to remove", options=options), select_purchase)
             else:
-                self.text("This member has no refundable collectibles.")
+                self.text("This member has no collectibles.")
 
         async def select_member(event, members):
             await self.open_page(event, "manage_collections", member_id=members[0].id)
@@ -2314,9 +2331,12 @@ class PanelView(ui.LayoutView):
                     await self.change(event, action)
 
                 listing = self.button("Unlist item" if item["listed"] else "List item", toggle_item)
-            self.row(
+            controls = [
                 self.item_form(db, item), self.item_artwork_form(db, item), self.item_series_form(db, item), listing,
-            )
+            ]
+            if not item.get("has_owner"):
+                controls.append(self.delete_item_form(db, item))
+            self.row(*controls)
         elif shop and not item["owned"]:
             async def buy(event):
                 await self.change(event, lambda: currency.purchase_quote(event.user, item["item_id"]))
@@ -2599,6 +2619,22 @@ class PanelView(ui.LayoutView):
                 "standard": "One copy per member", "unique": "Unique in this server",
             }, "standard"))),
         ], import_series)
+
+    def delete_item_form(self, db, item):
+        async def delete(event, confirmation):
+            if confirmation.strip() != "DELETE":
+                raise ValueError("Type DELETE to confirm.")
+            name = await db.delete_unowned_item(item["item_id"])
+            if name is None:
+                raise ValueError("The item is gone or a member now owns it. Review Manage shop again.")
+            name = title(name)
+            await log_activity(self.bot, self.guild, "collectibles", f"{event.user.mention} deleted **{name}**.")
+            return f"Deleted **{name}**."
+
+        return self.form(
+            "Delete item", [("Type DELETE to confirm", text_input(limit=6))], delete,
+            style=discord.ButtonStyle.danger, summary=f"Permanently delete **{title(item['title'])}** from the shop.",
+        )
 
     def item_form(self, db, item=None):
         values = item or {}

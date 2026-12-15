@@ -144,7 +144,7 @@ The updater commits the migration and version together. It uses PostgreSQL advis
 
 ## Media storage
 
-Leonof saves original collectible uploads under `~/.local/share/leonof/media` by default. To use another location, set an absolute path in the `[bot]` table of `leonof.toml`, for example `media_dir = "/var/lib/leonof/media"` under systemd. The service user needs write access to the directory. Back up PostgreSQL and the media directory together, and restore both when moving hosts. Superseded originals remain on disk.
+Leonof saves original collectible uploads under `~/.local/share/leonof/media` by default. To use another location, set an absolute path in the `[bot]` table of `leonof.toml`, for example `media_dir = "/var/lib/leonof/media"` under systemd. The service user needs write access to the directory. Back up PostgreSQL and the media directory together, and restore both when moving hosts. Originals from deleted or replaced images remain on disk.
 
 ## Register slash commands
 
@@ -242,6 +242,7 @@ Turning off **Currency and shop** hides its sections on the private dashboard an
 1. Under **Manage shop**, add an item with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role.
 2. Use **Edit series** to set the collection name, series number, and collectible number. Collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Renaming the collection updates its collectible IDs. Clear all three fields to make the item standalone.
 3. New collectibles are drafts. Use **Publish series** to list the drafts in the series or **Publish item** for a standalone item. Unlisting an item hides it from the shop and keeps existing ownership. Use **List item** to relist it.
+4. Use **Delete item** to permanently remove a collectible that nobody owns. Deleting a published item removes it from series progress. Past purchases and refunds remain in wallet history.
 
 A member can buy one copy of a listed item. The purchase confirmation shows the wallet balance before and after payment. **Unique in this server** limits each collectible in a series to one owner across the server. That owner can use **Gift collectible** to transfer it and its purchase receipt. **Edit Unique badge** in Currency settings sets the Unicode emoji on unique collectibles. The default is ✨, and a blank value shows the text alone.
 
@@ -257,7 +258,7 @@ Under **Manage shop**, use **Default effects** to set gloss, drop shadow, perspe
 
 **Share series preview** posts a series to a text or announcement channel. **Fanned layout** is the default and shows up to 10 thumbnails, with a stack for the rest. **Grid** shows up to 20 thumbnails in rows of five. Counts include drafts and unlisted items. The optional role picker appends a ping to the message. You can also use `<@&ROLE_ID>` in the text. **View series in shop** opens the private shop filtered to that series.
 
-In **Manage collections**, administrators can remove a collectible and refund the original buyer, including after a gift. Reserve item and series roles for collectibles. Leonof rejects roles used by reaction roles or levels and retries failed role changes. Members can also use **Claim role** from their collection for individual item roles.
+In **Manage collections**, choose a member and a collectible, then select **Remove without refund** or **Remove and refund**. Refunds go to the original buyer, including after a gift. Reserve item and series roles for collectibles. Leonof rejects roles used by reaction roles or levels and retries failed role changes. Members can also use **Claim role** from their collection for individual item roles.
 
 #### Import a series
 

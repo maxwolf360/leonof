@@ -28,7 +28,8 @@ class DbCurrency:
     async def history(self, member_id, before=None):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT entry.*, item.title, other.member_id AS gift_member_id FROM currency_transactions AS entry
+                """SELECT entry.*, COALESCE(item.title, entry.deleted_item_title) AS title,
+                          other.member_id AS gift_member_id FROM currency_transactions AS entry
                    LEFT JOIN shop_items AS item ON (entry.guild_id, entry.item_id) = (item.guild_id, item.item_id)
                    LEFT JOIN currency_transactions AS other ON other.guild_id = entry.guild_id
                      AND other.gift_id = entry.gift_id AND other.member_id <> entry.member_id
@@ -138,7 +139,11 @@ class DbCurrency:
                           COALESCE(effects.rotation, settings.collectible_rotation, 0) AS rotation,
                           series.guild_id IS NOT NULL AND EXISTS (
                               SELECT 1 FROM shop_purchases AS owner WHERE (owner.guild_id, owner.item_id) = (item.guild_id, item.item_id)
-                          ) AS sold
+                          ) AS sold,
+                          %s AND EXISTS (
+                              SELECT 1 FROM shop_purchases AS owner
+                              WHERE (owner.guild_id, owner.item_id) = (item.guild_id, item.item_id)
+                          ) AS has_owner
                    FROM shop_items AS item LEFT JOIN shop_purchases AS purchase
                      ON (item.guild_id, item.item_id) = (purchase.guild_id, purchase.item_id)
                     AND purchase.member_id = %s
@@ -155,7 +160,7 @@ class DbCurrency:
                      AND (NOT %s OR purchase.item_id IS NOT NULL)
                      AND (%s::bigint IS NULL OR item.item_id = %s)
                    ORDER BY item.item_id""",
-                (member_id, self.guild_id, admin, owned_only, item_id, item_id),
+                (admin, member_id, self.guild_id, admin, owned_only, item_id, item_id),
             )
             return await cur.fetchall()
 
@@ -289,6 +294,10 @@ class DbCurrency:
             (listed, self.guild_id, item_id),
         )
 
+    async def delete_unowned_item(self, item_id):
+        cur = await self.db.execute("SELECT shop_delete_unowned_item(%s, %s)", (self.guild_id, item_id))
+        return (await cur.fetchone())[0]
+
     async def publish_drafts(self, item_id, collection_key, series_number):
         cur = await self.db.execute(
             """UPDATE shop_items AS item SET listed = true, draft = false
@@ -353,36 +362,42 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
-    async def refund_purchase(self, member_id, item_id, transaction_id):
+    async def remove_purchase(self, member_id, item_id, transaction_id, *, refund):
         # A positive purchase entry reverses the original charge using the existing wallet history.
         cur = await self.db.execute(
             """WITH charge AS MATERIALIZED (
                    SELECT * FROM shop_purchase_receipts
-                   WHERE guild_id = %s AND member_id = %s AND item_id = %s AND transaction_id = %s
+                   WHERE (guild_id, member_id, item_id, transaction_id) =
+                         (%(guild)s, %(member)s, %(item)s, %(transaction)s)
                ), locked_wallet AS (
                    SELECT wallet.guild_id, wallet.member_id FROM currency_balances AS wallet JOIN charge
                      ON (wallet.guild_id, wallet.member_id) = (charge.guild_id, charge.buyer_id)
+                   WHERE %(refund)s
                    FOR NO KEY UPDATE OF wallet
                ), removed AS (
-                   DELETE FROM shop_purchases AS purchase USING charge, locked_wallet
+                   DELETE FROM shop_purchases AS purchase USING charge
                    WHERE (purchase.guild_id, purchase.member_id, purchase.item_id) =
                          (charge.guild_id, charge.member_id, charge.item_id)
+                     AND (NOT %(refund)s OR EXISTS (SELECT 1 FROM locked_wallet))
                    RETURNING purchase.guild_id, purchase.member_id, purchase.role_id, purchase.item_id,
-                             charge.buyer_id, charge.amount AS refund
+                             charge.buyer_id, charge.amount
                ), pending AS (
                    INSERT INTO shop_role_updates SELECT guild_id, member_id, role_id FROM removed
                    WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING
                ), credited AS (
-                   UPDATE currency_balances AS wallet SET balance = wallet.balance + removed.refund
+                   UPDATE currency_balances AS wallet SET balance = wallet.balance + removed.amount
                    FROM removed WHERE (wallet.guild_id, wallet.member_id) = (removed.guild_id, removed.buyer_id)
-                   RETURNING removed.guild_id, removed.buyer_id, removed.item_id, removed.refund
+                     AND %(refund)s
+                   RETURNING removed.guild_id, removed.buyer_id, removed.item_id, removed.amount
+               ), logged AS (
+                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind, item_id)
+                   SELECT guild_id, buyer_id, amount, 'purchase', item_id FROM credited
                )
-               INSERT INTO currency_transactions (guild_id, member_id, amount, kind, item_id)
-               SELECT guild_id, buyer_id, refund, 'purchase', item_id FROM credited RETURNING amount""",
-            (self.guild_id, member_id, item_id, transaction_id),
+               SELECT role_id, buyer_id, amount FROM removed""",
+            {"guild": self.guild_id, "member": member_id, "item": item_id, "transaction": transaction_id,
+             "refund": refund},
         )
-        row = await cur.fetchone()
-        return row[0] if row else None
+        return await cur.fetchone()
 
     async def gift_purchase(self, sender_id, recipient_id, item_id, transaction_id):
         cur = await self.db.execute(
