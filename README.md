@@ -144,7 +144,7 @@ The updater commits the migration and version together. It uses PostgreSQL advis
 
 ## Media storage
 
-Leonof saves original collectible uploads under `~/.local/share/leonof/media` by default. To use another location, set an absolute path in the `[bot]` table of `leonof.toml`, for example `media_dir = "/var/lib/leonof/media"` under systemd. The service user needs write access to the directory. Back up PostgreSQL and the media directory together, and restore both when moving hosts. Originals from deleted or replaced images remain on disk.
+Leonof saves original collectible uploads under `~/.local/share/leonof/media` by default. To use another location, set an absolute path in the `[bot]` table of `leonof.toml`, for example `media_dir = "/var/lib/leonof/media"` under systemd. The service user needs write access to the directory. Back up PostgreSQL and the media directory together, and restore both when moving hosts. When you delete a collectible, Leonof removes its image file if no other collectible uses it. Replaced images remain on disk.
 
 ## Register slash commands
 

@@ -295,7 +295,22 @@ class DbCurrency:
         )
 
     async def delete_unowned_item(self, item_id):
-        cur = await self.db.execute("SELECT shop_delete_unowned_item(%s, %s)", (self.guild_id, item_id))
+        cur = await self.db.execute(
+            """WITH item AS MATERIALIZED (
+                   SELECT guild_id, item_id, image FROM shop_items
+                   WHERE (guild_id, item_id) = (%s, %s) FOR UPDATE
+               )
+               SELECT shop_delete_unowned_item(guild_id, item_id), image FROM item""",
+            (self.guild_id, item_id),
+        )
+        row = await cur.fetchone()
+        return row if row and row[0] is not None else None
+
+    async def media_in_use(self, key):
+        cur = await self.db.execute(
+            "SELECT EXISTS (SELECT 1 FROM shop_items WHERE guild_id = %s AND image = %s)",
+            (self.guild_id, key),
+        )
         return (await cur.fetchone())[0]
 
     async def publish_drafts(self, item_id, collection_key, series_number):

@@ -37,7 +37,7 @@ from leonof.collectibles import (
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
-from leonof.media import save_media
+from leonof.media import delete_media, save_media
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, media_urls, message_from_link, message_view
 from leonof.milestones import MilestoneButton, level_notice
@@ -2624,12 +2624,21 @@ class PanelView(ui.LayoutView):
         async def delete(event, confirmation):
             if confirmation.strip() != "DELETE":
                 raise ValueError("Type DELETE to confirm.")
-            name = await db.delete_unowned_item(item["item_id"])
-            if name is None:
+            deleted = await db.delete_unowned_item(item["item_id"])
+            if deleted is None:
                 raise ValueError("The item is gone or a member now owns it. Review Manage shop again.")
+            name, key = deleted
             name = title(name)
+            status = f"Deleted **{name}**."
+            try:
+                # The guild lock in change() also covers uploads and artwork edits.
+                if not await db.media_in_use(key):
+                    await asyncio.to_thread(delete_media, self.bot.media_dir, self.guild.id, key)
+            except (Error, OSError, ValueError):
+                logger.exception(f"Could not remove media for deleted item {item['item_id']} in guild {self.guild.id}")
+                status += " Leonof could not remove the media file."
             await log_activity(self.bot, self.guild, "collectibles", f"{event.user.mention} deleted **{name}**.")
-            return f"Deleted **{name}**."
+            return status
 
         return self.form(
             "Delete item", [("Type DELETE to confirm", text_input(limit=6))], delete,

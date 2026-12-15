@@ -26,6 +26,10 @@ def read_media(directory, guild_id, key):
     return media_path(directory, guild_id, key).read_bytes()
 
 
+def delete_media(directory, guild_id, key):
+    media_path(directory, guild_id, key).unlink(missing_ok=True)
+
+
 def media_path(directory, guild_id, key):
     if not re.fullmatch(rf"{guild_id}/[0-9a-f]{{64}}\.[a-z0-9]+", key):
         raise ValueError("Invalid media reference.")
