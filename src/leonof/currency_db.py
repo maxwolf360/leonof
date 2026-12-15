@@ -160,15 +160,58 @@ class DbCurrency:
             return await cur.fetchall()
 
     async def series_progress(self, member_id, collection_key, series_number):
+        key = (collection_key, series_number)
+        series = await self.series_progress_by_key(member_id, [key])
+        return series.get(key, (None, 0, 0, None))
+
+    async def series_progress_by_key(self, member_id, keys):
+        collection_keys, series_numbers = zip(*keys)
         cur = await self.db.execute(
-            """SELECT min(item.collection_name), count(purchase.item_id), count(*)
-               FROM shop_items AS item LEFT JOIN shop_purchases AS purchase
+            """SELECT series.collection_key, series.series_number,
+                      min(item.collection_name), count(purchase.item_id), count(*), max(award.role_id)
+               FROM unnest(%s::text[], %s::int[]) AS series(collection_key, series_number)
+               JOIN shop_items AS item ON (lower(replace(item.collection_name, ' ', '')), item.series_number) =
+                                          (series.collection_key, series.series_number)
+               LEFT JOIN shop_purchases AS purchase
                  ON (purchase.guild_id, purchase.item_id) = (item.guild_id, item.item_id) AND purchase.member_id = %s
-               WHERE item.guild_id = %s AND lower(replace(item.collection_name, ' ', '')) = %s
-                 AND item.series_number = %s AND NOT item.draft""",
-            (member_id, self.guild_id, collection_key, series_number),
+               LEFT JOIN shop_series_roles AS award
+                 ON (award.guild_id, award.collection_key, award.series_number) =
+                    (item.guild_id, series.collection_key, series.series_number)
+               WHERE item.guild_id = %s AND NOT item.draft
+               GROUP BY series.collection_key, series.series_number""",
+            (list(collection_keys), list(series_numbers), member_id, self.guild_id),
         )
-        return await cur.fetchone()
+        return {
+            (key, number): (name, owned, total, role)
+            for key, number, name, owned, total, role in await cur.fetchall()
+        }
+
+    async def series_role(self, collection_key, series_number):
+        cur = await self.db.execute(
+            "SELECT role_id FROM shop_series_roles WHERE (guild_id, collection_key, series_number) = (%s, %s, %s)",
+            (self.guild_id, collection_key, series_number),
+        )
+        row = await cur.fetchone()
+        return row[0] if row else None
+
+    async def save_series_role(self, collection_key, series_number, role_id):
+        if role_id is None:
+            await self.db.execute(
+                "DELETE FROM shop_series_roles WHERE (guild_id, collection_key, series_number) = (%s, %s, %s)",
+                (self.guild_id, collection_key, series_number),
+            )
+            return True
+        cur = await self.db.execute(
+            """INSERT INTO shop_series_roles (guild_id, collection_key, series_number, role_id)
+               SELECT %s::bigint, %s::text, %s::int, %s::bigint
+               WHERE EXISTS (
+                   SELECT 1 FROM shop_items WHERE guild_id = %s
+                     AND lower(replace(collection_name, ' ', '')) = %s AND series_number = %s
+               )
+               ON CONFLICT (guild_id, collection_key, series_number) DO UPDATE SET role_id = EXCLUDED.role_id""",
+            (self.guild_id, collection_key, series_number, role_id, self.guild_id, collection_key, series_number),
+        )
+        return cur.rowcount == 1
 
     async def save_item(self, item_id, title, description, image, price, role_id, *, alignment=("center", "center")):
         if item_id is None:
@@ -364,10 +407,11 @@ class DbCurrency:
 
     async def role_reserved(self, role_id):
         cur = await self.db.execute(
-            """SELECT EXISTS (SELECT 1 FROM shop_items WHERE guild_id = %s AND role_id = %s)
-                   OR EXISTS (SELECT 1 FROM shop_purchases WHERE guild_id = %s AND role_id = %s)
-                   OR EXISTS (SELECT 1 FROM shop_role_updates WHERE guild_id = %s AND role_id = %s)""",
-            (self.guild_id, role_id, self.guild_id, role_id, self.guild_id, role_id),
+            """SELECT EXISTS (SELECT 1 FROM shop_items WHERE (guild_id, role_id) = (%(guild)s, %(role)s))
+                   OR EXISTS (SELECT 1 FROM shop_purchases WHERE (guild_id, role_id) = (%(guild)s, %(role)s))
+                   OR EXISTS (SELECT 1 FROM shop_series_roles WHERE (guild_id, role_id) = (%(guild)s, %(role)s))
+                   OR EXISTS (SELECT 1 FROM shop_role_updates WHERE (guild_id, role_id) = (%(guild)s, %(role)s))""",
+            {"guild": self.guild_id, "role": role_id},
         )
         return (await cur.fetchone())[0]
 
@@ -382,8 +426,20 @@ class DbCurrency:
 
     async def owns_role(self, member_id, role_id):
         cur = await self.db.execute(
-            "SELECT EXISTS (SELECT 1 FROM shop_purchases WHERE guild_id = %s AND member_id = %s AND role_id = %s)",
-            (self.guild_id, member_id, role_id),
+            """SELECT EXISTS (
+                   SELECT 1 FROM shop_purchases
+                   WHERE (guild_id, member_id, role_id) = (%(guild)s, %(member)s, %(role)s)
+               ) OR EXISTS (
+                   SELECT 1 FROM shop_series_roles AS award
+                   JOIN shop_items AS item ON (award.guild_id, award.collection_key, award.series_number) =
+                      (item.guild_id, lower(replace(item.collection_name, ' ', '')), item.series_number)
+                   LEFT JOIN shop_purchases AS purchase ON (purchase.guild_id, purchase.item_id, purchase.member_id) =
+                      (item.guild_id, item.item_id, %(member)s)
+                   WHERE (award.guild_id, award.role_id) = (%(guild)s, %(role)s) AND NOT item.draft
+                   GROUP BY award.collection_key, award.series_number
+                   HAVING count(*) = count(purchase.item_id)
+               )""",
+            {"guild": self.guild_id, "member": member_id, "role": role_id},
         )
         return (await cur.fetchone())[0]
 

@@ -245,7 +245,9 @@ Turning off **Currency and shop** hides its sections on the private dashboard an
 
 A member can buy one copy of a listed item. The purchase confirmation shows the wallet balance before and after payment. **Unique in this server** limits each collectible in a series to one owner across the server. That owner can use **Gift collectible** to transfer it and its purchase receipt. **Edit Unique badge** in Currency settings sets the Unicode emoji on unique collectibles. The default is ✨, and a blank value shows the text alone.
 
-In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **My collection**, select a non-unique series to see how many published items you own. A separate count appears if you own any unique collectibles.
+In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **Shop** and **My collection**, items from non-unique series show how many items you own in that series. The same progress appears when you filter to the series. Unlisting a published item keeps it in the total, and drafts are excluded. **My collection** also shows a separate count of unique collectibles you own.
+
+In **Manage shop**, filter to a non-unique series and use **Edit completion role** to choose an optional role. Leonof grants it to members who own every published item in the series, including members who already completed it. Making the series unique clears its award. If a member no longer qualifies, they keep the role only while another collectible or completed series grants it. Leonof checks for role updates every 30 seconds.
 
 **Share** lets you pick a destination and add an optional message. The post includes buttons for the collection and series when available. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork. If you own every published item in a series, use **Share series milestone** when viewing that series in **My collection**.
 
@@ -255,7 +257,7 @@ Under **Manage shop**, use **Default effects** to set gloss, drop shadow, perspe
 
 **Share series preview** posts a series to a text or announcement channel. **Fanned layout** is the default and shows up to 10 thumbnails, with a stack for the rest. **Grid** shows up to 20 thumbnails in rows of five. Counts include drafts and unlisted items. The optional role picker appends a ping to the message. You can also use `<@&ROLE_ID>` in the text. **View series in shop** opens the private shop filtered to that series.
 
-In **Manage collections**, administrators can remove a collectible and refund the original buyer, including after a gift. Reserve attached roles for collectibles. Leonof rejects roles used by reaction roles or levels. After a purchase, gift, or refund, a member keeps the role while they own a collectible that grants it. Leonof retries failed role changes. Members can also use **Claim role** from their collection.
+In **Manage collections**, administrators can remove a collectible and refund the original buyer, including after a gift. Reserve item and series roles for collectibles. Leonof rejects roles used by reaction roles or levels and retries failed role changes. Members can also use **Claim role** from their collection for individual item roles.
 
 #### Import a series
 

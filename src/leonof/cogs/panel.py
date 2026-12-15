@@ -2043,7 +2043,7 @@ class PanelView(ui.LayoutView):
                     )
                     if purchase["role_id"]:
                         self.text(f"**Included role:** <@&{purchase['role_id']}>\n"
-                                  "The member keeps it if another collectible grants it.")
+                                  "The member keeps it if another collectible or completed series grants it.")
 
                     async def confirm(event):
                         async def refund():
@@ -2102,8 +2102,9 @@ class PanelView(ui.LayoutView):
         db = currency.db(self.guild.id)
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
+        collection = self.page == "collection"
         draft_note = None
-        items = await db.items(None if admin else self.owner, owned_only=self.page == "collection", admin=admin)
+        items = await db.items(None if admin else self.owner, owned_only=collection, admin=admin)
         wallet_balance = 0
         items_per_page = COLLECTIBLES_PER_PAGE
         if shop:
@@ -2139,7 +2140,9 @@ class PanelView(ui.LayoutView):
             items = self.filter_shop_items(items)
             if items and self.shop_filters.collection is not None:
                 toolbar.add_item(self.collectible_effects_form(db, settings, item=items[0]))
-        if self.page == "collection":
+                if self.shop_filters.series_number is not None and not items[0]["unique_series"]:
+                    await self.show_series_role_setting(db, items[0])
+        if collection:
             if self.collection_item_id is not None and not any(
                 item["item_id"] == self.collection_item_id for item in items
             ):
@@ -2149,19 +2152,33 @@ class PanelView(ui.LayoutView):
                 label = "unique collectible" if unique_count == 1 else "unique collectibles"
                 self.text(f"{self.unique_badge_emoji()} {unique_count:,} {label}".lstrip())
             items = self.filter_shop_items(items)
-            if items and self.shop_filters.series_number is not None:
-                collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
-                _, owned, total = await db.series_progress(self.owner, collection_key, series_number)
+        progress_by_series = {}
+        if items and not admin and self.shop_filters.series_number is not None:
+            collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
+            series_key = (collection_key, series_number)
+            progress_by_series = await db.series_progress_by_key(self.owner, [series_key])
+            _, owned, total, role_id = progress_by_series.get(series_key, (None, 0, 0, None))
+            if total:
+                summary = []
                 if not items[0]["unique_series"]:
+                    summary.append(f"**{owned:,}/{total:,} items collected in this series**")
+                    if role_id:
+                        summary.append(f"**Completion role:** <@&{role_id}>")
+                if collection:
                     key = ShopBrowseButton.link_key(self.guild.id, collection_key, series_number)
-                    self.section(f"**{owned:,} of {total:,} collected**",
-                                 self.link("shop", "View series in shop", shop_link=("series", key)))
-                if total and owned == total:
+                    browse = self.link("shop", "View series in shop", shop_link=("series", key))
+                    if summary:
+                        self.section("\n".join(summary), browse)
+                    else:
+                        self.row(browse)
+                elif summary:
+                    self.text("\n".join(summary))
+                if collection and owned == total:
                     self.row(self.link("milestone", "Share series milestone",
                                        milestone=("series", (collection_key, series_number))))
                     items_per_page = 2  # Leave room for the milestone and each item's gift and role controls.
         if not items:
-            self.text("Your collection is empty." if self.page == "collection" else "No items are available.")
+            self.text("Your collection is empty." if collection else "No items are available.")
             return
 
         pages = [[]]
@@ -2169,6 +2186,10 @@ class PanelView(ui.LayoutView):
         for item in items:
             details = self.collectible_details(item, settings, wallet_balance=wallet_balance)
             length = len(details) + (len(COLLECTIBLE_ARTWORK_NOTICE) if admin else 0)
+            series_key = None
+            if not admin and item["collection_key"] and not item["unique_series"]:
+                series_key = (item["collection_key"], item["series_number"])
+                length += 90  # Leave room for the label and counts before loading the visible series.
             if pages[-1] and (
                 len(pages[-1]) == items_per_page or page_length + length > COLLECTIBLE_PAGE_TEXT_BUDGET
             ):
@@ -2176,12 +2197,21 @@ class PanelView(ui.LayoutView):
                 page_length = 0
             if item["item_id"] == self.collection_item_id:
                 self.index = len(pages) - 1
-            pages[-1].append((item, details))
+            pages[-1].append((item, details, series_key))
             page_length += length
 
         final = len(pages) - 1
         self.index = min(self.index, final)
-        for item, details in pages[self.index]:
+        page = pages[self.index]
+        missing_series = {key for _, _, key in page if key is not None and key not in progress_by_series}
+        if missing_series:
+            progress_by_series.update(await db.series_progress_by_key(self.owner, missing_series))
+        for item, details, key in page:
+            if key in progress_by_series:
+                _, owned, total, _ = progress_by_series[key]
+                details = self.collectible_details(
+                    item, settings, wallet_balance=wallet_balance, series_progress=(owned, total),
+                )
             # Collection pages use the space for gift and role controls.
             if shop:
                 self.container.add_item(ui.Separator())
@@ -2206,7 +2236,7 @@ class PanelView(ui.LayoutView):
         settings = currency.settings if currency else {}
         return settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
 
-    def collectible_details(self, item, settings, *, wallet_balance=None):
+    def collectible_details(self, item, settings, *, wallet_balance=None, series_progress=None):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         heading = title(item["title"])
@@ -2214,6 +2244,9 @@ class PanelView(ui.LayoutView):
         label = collectible_id(item)
         if label:
             details.append(f"-# {label}")
+        if series_progress is not None:
+            owned, total = series_progress
+            details.append(f"**Series progress:** {owned:,}/{total:,} collected")
         if item.get("unique_series"):
             badge_emoji = self.unique_badge_emoji()
             details.append(f"**{badge_emoji} Unique**" if badge_emoji else "**Unique**")
@@ -2690,6 +2723,30 @@ class PanelView(ui.LayoutView):
             (f"Rotation (±{MAX_ROTATION_DEGREES}°{inherit})", rotation_input),
         ], save)
 
+    async def show_series_role_setting(self, db, item):
+        collection_key, series_number = item["collection_key"], item["series_number"]
+        role_id = await db.series_role(collection_key, series_number)
+        role = self.guild.get_role(role_id) if role_id else None
+        current = role.mention if role else "None"
+
+        async def save(event, roles):
+            selected = roles[0] if roles else None
+            if selected and not selected.is_assignable():
+                raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
+            if selected and await db.role_used_elsewhere(selected.id):
+                raise ValueError("Choose a collectible-only role. This role is used by levels or reaction roles.")
+            if not await db.save_series_role(collection_key, series_number, selected.id if selected else None):
+                raise ValueError("Completion roles are available only for existing non-unique series.")
+            name = title(item["collection_name"])
+            await log_activity(self.bot, self.guild, "collectibles",
+                               f"{event.user.mention} set the completion role for {name}, "
+                               f"series {series_number}, to {selected.mention if selected else 'none'}.")
+            return "Series completion role saved."
+
+        self.section(f"**Completion role:** {current}", self.form("Edit completion role", [
+            ("Role (optional)", ui.RoleSelect(required=False, min_values=0, default_values=[role] if role else [])),
+        ], save, summary="Members receive this role while they own every published item in this series."))
+
     def item_series_form(self, db, item):
         old_name = item.get("collection_name")
 
@@ -2851,7 +2908,9 @@ class PanelView(ui.LayoutView):
             return "Showcase winner", (f"{member.mention} won the showcase.\n**Votes:** {votes:,}\n"
                                        f"[View winning post]({link})")
         collection, series = value
-        name, owned, total = await DbCurrency(self.bot.db, self.guild.id).series_progress(member.id, collection, series)
+        name, owned, total, _ = await DbCurrency(self.bot.db, self.guild.id).series_progress(
+            member.id, collection, series,
+        )
         if not total or owned != total:
             raise ValueError("You need all published items in this series to share the milestone.")
         return "Series complete", (f"{member.mention} completed **{title(name)}**, series **{series}**.\n"
