@@ -2184,7 +2184,8 @@ class PanelView(ui.LayoutView):
                 self.text(f"{self.unique_badge_emoji()} {unique_count:,} {label}".lstrip())
             items = self.filter_shop_items(items)
         progress_by_series = {}
-        if items and not admin and self.shop_filters.series_number is not None:
+        series_selected = self.shop_filters.series_number is not None
+        if items and not admin and series_selected:
             collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
             series_key = (collection_key, series_number)
             progress_by_series = await db.series_progress_by_key(self.owner, [series_key])
@@ -2236,10 +2237,12 @@ class PanelView(ui.LayoutView):
             share_progress = None
             if progress := progress_by_series.get(key):
                 _, owned, total, role_id = progress
+                if shop and series_selected:
+                    role_id = None  # The series summary already shows the role.
                 details = self.collectible_details(
                     item, settings, wallet_balance=wallet_balance, series_progress=(owned, total, role_id),
                 )
-                if self.shop_filters.series_number is None and key not in series_with_share_button:
+                if not series_selected and key not in series_with_share_button:
                     share_progress = self.series_progress_share_button(db, key)
                     series_with_share_button.add(key)
             # Collection pages use the space for gift and role controls.
