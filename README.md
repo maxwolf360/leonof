@@ -234,7 +234,7 @@ Turning off **Currency and shop** hides its sections on the private dashboard an
 
 - **Edit payday** sets the base amount, reset hour (0–23), and time zone. The default reset is midnight UTC. A base amount of zero turns off payday.
 - **Activity points for full bonus** adds up to five currency units based on points earned in the previous payday window. Leonof rounds down to whole units. With a threshold of 50, 30 points earn three units and 50 or more earn five. A threshold of zero turns off the bonus.
-- **Payday announcements** and **Shop announcements** are optional channel settings for claims and purchases. Purchase posts show the collectible with its owner badge when Leonof can attach the artwork.
+- **Payday announcements** and **Shop announcements** are optional channel settings for claims and purchases. Purchase posts show the collectible with its owner badge when Leonof can attach the artwork. For a collectible in a series, **Browse series** opens that series in the shop.
 - Open **My wallet** with `/wallet` or from the dashboard to see your balance and transactions. **Gift currency** sends a whole amount to another member after confirmation. Administrators can use **Adjust currency** to add or remove currency.
 
 #### Collectibles
@@ -246,7 +246,7 @@ Turning off **Currency and shop** hides its sections on the private dashboard an
 
 A member can buy one copy of a listed item. The purchase confirmation shows the wallet balance before and after payment. **Unique in this server** limits each collectible in a series to one owner across the server. That owner can use **Gift collectible** to transfer it and its purchase receipt. **Edit Unique badge** in Currency settings sets the Unicode emoji on unique collectibles. The default is ✨, and a blank value shows the text alone.
 
-In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **Shop** and **My collection**, items from non-unique series show how many items you own in that series. The same progress appears when you filter to the series. Unlisting a published item keeps it in the total, and drafts are excluded. **My collection** also shows a separate count of unique collectibles you own.
+In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **Shop** and **My collection**, non-unique items show your series progress and any configured completion role. The same information appears when you filter to the series. Use **Share series progress** to choose a channel and add an optional message. Unlisting a published item keeps it in the total, and drafts are excluded. **My collection** also shows a separate count of unique collectibles you own.
 
 In **Manage shop**, filter to a non-unique series and use **Edit completion role** to choose an optional role. Leonof grants it to members who own every published item in the series, including members who already completed it. Making the series unique clears its award. If a member no longer qualifies, they keep the role only while another collectible or completed series grants it. Leonof checks for role updates every 30 seconds.
 

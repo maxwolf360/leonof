@@ -112,6 +112,7 @@ class Currency(commands.Cog):
                 raise ValueError("Choose a text or announcement channel.")
             value = amount_label(amount, settings)
             thumbnail = None
+            browse = None
             if purchase is None:
                 base_pay = amount_label(amount - activity_bonus, settings)
                 bonus = amount_label(activity_bonus, settings)
@@ -121,7 +122,12 @@ class Currency(commands.Cog):
                 items = await self.db(guild.id).items(member.id, owned_only=True, item_id=purchase.item_id)
                 item = items[0] if items else {}
                 title = discord.utils.escape_markdown(purchase.title)
-                text = f"👀 {member.mention} bought **{title}** for {value}!"
+                text = f"💸 {member.mention} bought **{title}** for {value}!"
+                if (collection := item.get("collection_key")) and item["series_number"] is not None:
+                    from leonof.cogs.panel import ShopBrowseButton
+
+                    key = ShopBrowseButton.link_key(guild.id, collection, item["series_number"])
+                    browse = ShopBrowseButton("series", key, label="Browse series")
                 if item and guild.me and channel.permissions_for(guild.me).attach_files:
                     try:
                         image = await load_collectible_image(
@@ -133,8 +139,10 @@ class Currency(commands.Cog):
                             thumbnail = image
                     except Exception:
                         logger.exception(f"Could not render purchase artwork for item {purchase.item_id} in guild {guild.id}")
-            await channel.send(view=message_view(text, thumbnail=thumbnail), file=thumbnail,
-                               allowed_mentions=discord.AllowedMentions.none())
+            view = message_view(text, thumbnail=thumbnail)
+            if browse is not None:
+                view.children[0].add_item(discord.ui.ActionRow(browse))
+            await channel.send(view=view, file=thumbnail, allowed_mentions=discord.AllowedMentions.none())
         except Exception:
             logger.exception(f"Could not post a currency announcement to channel {channel_id} in guild {guild.id}")
 

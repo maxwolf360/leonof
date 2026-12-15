@@ -164,27 +164,35 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
-    async def series_progress(self, member_id, collection_key, series_number):
+    async def series_progress(self, member_id, collection_key, series_number, *, shareable=False):
         key = (collection_key, series_number)
-        series = await self.series_progress_by_key(member_id, [key])
+        series = await self.series_progress_by_key(member_id, [key], shareable=shareable)
         return series.get(key, (None, 0, 0, None))
 
-    async def series_progress_by_key(self, member_id, keys):
+    async def series_progress_by_key(self, member_id, keys, *, shareable=False):
         collection_keys, series_numbers = zip(*keys)
         cur = await self.db.execute(
             """SELECT series.collection_key, series.series_number,
                       min(item.collection_name), count(purchase.item_id), count(*), max(award.role_id)
-               FROM unnest(%s::text[], %s::int[]) AS series(collection_key, series_number)
+               FROM unnest(%(collections)s::text[], %(numbers)s::int[]) AS series(collection_key, series_number)
                JOIN shop_items AS item ON (lower(replace(item.collection_name, ' ', '')), item.series_number) =
                                           (series.collection_key, series.series_number)
                LEFT JOIN shop_purchases AS purchase
-                 ON (purchase.guild_id, purchase.item_id) = (item.guild_id, item.item_id) AND purchase.member_id = %s
+                 ON (purchase.guild_id, purchase.item_id, purchase.member_id) =
+                    (item.guild_id, item.item_id, %(member)s)
                LEFT JOIN shop_series_roles AS award
                  ON (award.guild_id, award.collection_key, award.series_number) =
                     (item.guild_id, series.collection_key, series.series_number)
-               WHERE item.guild_id = %s AND NOT item.draft
-               GROUP BY series.collection_key, series.series_number""",
-            (list(collection_keys), list(series_numbers), member_id, self.guild_id),
+               WHERE item.guild_id = %(guild)s AND NOT item.draft
+                 AND (NOT %(shareable)s OR NOT EXISTS (
+                     SELECT 1 FROM shop_unique_series AS unique_series
+                     WHERE (unique_series.guild_id, unique_series.collection_key, unique_series.series_number) =
+                           (item.guild_id, series.collection_key, series.series_number)
+                 ))
+               GROUP BY series.collection_key, series.series_number
+               HAVING NOT %(shareable)s OR bool_or(item.listed OR purchase.item_id IS NOT NULL)""",
+            {"collections": list(collection_keys), "numbers": list(series_numbers), "member": member_id,
+             "guild": self.guild_id, "shareable": shareable},
         )
         return {
             (key, number): (name, owned, total, role)

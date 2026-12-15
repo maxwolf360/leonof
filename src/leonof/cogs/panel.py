@@ -377,10 +377,10 @@ class DashboardPost(ui.LayoutView):
 class ShopBrowseButton(
     ui.DynamicItem[ui.Button], template=r"leonof:shop-(?:(?P<scope>series|collection):(?P<key>[0-9a-f]{64})|all)",
 ):
-    def __init__(self, scope="all", key=None):
+    def __init__(self, scope="all", key=None, *, label=None):
         self.scope = scope
         self.key = key
-        label = "Browse shop" if scope == "all" else f"View {scope} in shop"
+        label = label or ("Browse shop" if scope == "all" else f"View {scope} in shop")
         custom_id = f"leonof:shop-{scope}:{key}" if key else "leonof:shop-all"
         super().__init__(ui.Button(label=label, custom_id=custom_id))
 
@@ -393,7 +393,7 @@ class ShopBrowseButton(
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match, /):
-        return cls(match["scope"] or "all", match["key"])
+        return cls(match["scope"] or "all", match["key"], label=item.label)
 
     async def callback(self, interaction):
         panel = interaction.client.get_cog("Panel")
@@ -773,7 +773,7 @@ class PanelView(ui.LayoutView):
 
         return self.button(label, open_form, style=style)
 
-    def share_button(self, heading, submit, *, attach_files=False):
+    def share_button(self, heading, submit, *, attach_files=False, label="Share"):
         async def open_form(event):
             if not await self.interaction_check(event):
                 return
@@ -797,7 +797,7 @@ class PanelView(ui.LayoutView):
                 ], submit_form, self.interaction_check,
             ))
 
-        return self.button("Share", open_form)
+        return self.button(label, open_form)
 
     async def share_channel(self, member, channel_id, *, attach_files):
         if channel_id is None:
@@ -2176,24 +2176,21 @@ class PanelView(ui.LayoutView):
             progress_by_series = await db.series_progress_by_key(self.owner, [series_key])
             _, owned, total, role_id = progress_by_series.get(series_key, (None, 0, 0, None))
             if total:
-                summary = []
+                controls = []
                 if not items[0]["unique_series"]:
-                    summary.append(f"**{owned:,}/{total:,} items collected in this series**")
+                    summary = f"**{owned:,}/{total:,} items collected in this series**"
                     if role_id:
-                        summary.append(f"**Completion role:** <@&{role_id}>")
+                        summary += f"\n**Completion role:** <@&{role_id}>"
+                    self.text(summary)
+                    controls.append(self.series_progress_share_button(db, series_key))
                 if collection:
                     key = ShopBrowseButton.link_key(self.guild.id, collection_key, series_number)
-                    browse = self.link("shop", "View series in shop", shop_link=("series", key))
-                    if summary:
-                        self.section("\n".join(summary), browse)
-                    else:
-                        self.row(browse)
-                elif summary:
-                    self.text("\n".join(summary))
+                    controls.append(self.link("shop", "View series in shop", shop_link=("series", key)))
                 if collection and owned == total:
-                    self.row(self.link("milestone", "Share series milestone",
-                                       milestone=("series", (collection_key, series_number))))
+                    controls.append(self.link("milestone", "Share series milestone", milestone=("series", series_key)))
                     items_per_page = 2  # Leave room for the milestone and each item's gift and role controls.
+                if controls:
+                    self.row(*controls)
         if not items:
             self.text("Your collection is empty." if collection else "No items are available.")
             return
@@ -2206,7 +2203,7 @@ class PanelView(ui.LayoutView):
             series_key = None
             if not admin and item["collection_key"] and not item["unique_series"]:
                 series_key = (item["collection_key"], item["series_number"])
-                length += 90  # Leave room for the label and counts before loading the visible series.
+                length += 140  # Leave room for the counts and completion role.
             if pages[-1] and (
                 len(pages[-1]) == items_per_page or page_length + length > COLLECTIBLE_PAGE_TEXT_BUDGET
             ):
@@ -2223,16 +2220,21 @@ class PanelView(ui.LayoutView):
         missing_series = {key for _, _, key in page if key is not None and key not in progress_by_series}
         if missing_series:
             progress_by_series.update(await db.series_progress_by_key(self.owner, missing_series))
+        series_with_share_button = set()
         for item, details, key in page:
-            if key in progress_by_series:
-                _, owned, total, _ = progress_by_series[key]
+            share_progress = None
+            if progress := progress_by_series.get(key):
+                _, owned, total, role_id = progress
                 details = self.collectible_details(
-                    item, settings, wallet_balance=wallet_balance, series_progress=(owned, total),
+                    item, settings, wallet_balance=wallet_balance, series_progress=(owned, total, role_id),
                 )
+                if self.shop_filters.series_number is None and key not in series_with_share_button:
+                    share_progress = self.series_progress_share_button(db, key)
+                    series_with_share_button.add(key)
             # Collection pages use the space for gift and role controls.
             if shop:
                 self.container.add_item(ui.Separator())
-            await self.show_item(item, details, currency, db, wallet_balance)
+            await self.show_item(item, details, currency, db, wallet_balance, share_progress=share_progress)
 
         if final:
             page_label = f"Page {self.index + 1} of {final + 1}"
@@ -2262,8 +2264,10 @@ class PanelView(ui.LayoutView):
         if label:
             details.append(f"-# {label}")
         if series_progress is not None:
-            owned, total = series_progress
+            owned, total, completion_role = series_progress
             details.append(f"**Series progress:** {owned:,}/{total:,} collected")
+            if completion_role:
+                details.append(f"**Completion role:** <@&{completion_role}>")
         if item.get("unique_series"):
             badge_emoji = self.unique_badge_emoji()
             details.append(f"**{badge_emoji} Unique**" if badge_emoji else "**Unique**")
@@ -2285,7 +2289,7 @@ class PanelView(ui.LayoutView):
             details.append(f"**{status}**")
         return "\n".join(details)
 
-    async def show_item(self, item, details, currency, db, wallet_balance):
+    async def show_item(self, item, details, currency, db, wallet_balance, *, share_progress=None):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         own_collection = self.page == "collection" and item["owned"]
@@ -2343,7 +2347,10 @@ class PanelView(ui.LayoutView):
 
             purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
             purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
-            self.row(purchase, self.collectible_share_button(db, item["item_id"]))
+            controls = [purchase, self.collectible_share_button(db, item["item_id"])]
+            if share_progress:
+                controls.append(share_progress)
+            self.row(*controls)
         else:
             controls = []
             if shop:
@@ -2365,8 +2372,33 @@ class PanelView(ui.LayoutView):
                     await self.change(event, action)
 
                 controls.append(self.button("Claim role", claim_role))
+            if share_progress:
+                controls.append(share_progress)
             if controls:
                 self.row(*controls)
+
+    def series_progress_share_button(self, db, key):
+        collection, series_number = key
+
+        async def submit(event, channel_id, body):
+            async def prepare(caption):
+                member = event.user
+                name, owned, total, role_id = await db.series_progress(
+                    member.id, collection, series_number, shareable=True,
+                )
+                if not total:
+                    raise ValueError("This series is no longer available to share.")
+                text = (f"## Series progress\n{member.mention} has collected **{owned:,}/{total:,}** items in "
+                        f"**{title(name)}**, series **{series_number}**.")
+                if role_id:
+                    text += f"\n**Completion role:** <@&{role_id}>"
+                if caption:
+                    text += f"\n\n{caption}"
+                return "your series progress", message_view(text, thumbnail=member.display_avatar.url), None
+
+            await self.share_to_channel(event, channel_id, body, prepare, log_feature="collectibles")
+
+        return self.share_button("Share series progress", submit, label="Share series progress")
 
     def collectible_share_button(self, db, item_id):
         async def submit(event, channel_id, body):
