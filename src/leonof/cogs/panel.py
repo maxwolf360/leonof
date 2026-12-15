@@ -29,8 +29,7 @@ from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
 from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
 from leonof.collectible_media import (
-    COLLECTIBLE_UPLOAD_BUDGET, collectible_image_filename, collectible_owner, load_collectible_image,
-    load_series_preview, stored_collectible_media,
+    COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image, load_series_preview, save_collectible_media,
 )
 from leonof.collectibles import (
     DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES,
@@ -38,6 +37,7 @@ from leonof.collectibles import (
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
+from leonof.media import save_media
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, media_urls, message_from_link, message_view
 from leonof.milestones import MilestoneButton, level_notice
@@ -152,7 +152,7 @@ PAGE_SIZE = 15
 COLLECTIBLES_PER_PAGE = 3
 # Reserve space for headings, status messages, and navigation within Discord's 4,000-character limit.
 COLLECTIBLE_PAGE_TEXT_BUDGET = 3600
-COLLECTIBLE_ARTWORK_NOTICE = "\nArtwork unavailable. Use **Edit item** to upload an image."
+COLLECTIBLE_ARTWORK_NOTICE = "\nArtwork unavailable. Use **Edit artwork** to upload an image."
 NO_DASHBOARD_FEATURES = "This server has no dashboard features enabled."
 CURVES = {
     "arcane": lambda level: 100 * level + 75,
@@ -583,7 +583,6 @@ class PanelView(ui.LayoutView):
         self.shop_link = shop_link
         self.collection_item_id = collection_item_id
         self.milestone = milestone
-        self._share_here = {}
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
@@ -771,20 +770,7 @@ class PanelView(ui.LayoutView):
 
         return self.button(label, open_form, style=style)
 
-    async def share_buttons(self, heading, submit, *, attach_files=False):
-        if attach_files not in self._share_here:
-            try:
-                current = await self.share_channel(
-                    self._interaction.user, self._interaction.channel_id, attach_files=attach_files,
-                )
-            except (ValueError, discord.DiscordException):
-                current = None
-            self._share_here[attach_files] = current
-        current = self._share_here[attach_files]
-
-        async def share_here(event):
-            await submit(event, event.channel_id, "")
-
+    def share_button(self, heading, submit, *, attach_files=False):
         async def open_form(event):
             if not await self.interaction_check(event):
                 return
@@ -793,7 +779,13 @@ class PanelView(ui.LayoutView):
                 await submit(submission, channels[0].id, body)
 
             defaults = []
-            if current is not None:
+            try:
+                # The picker can open without a default if checking this channel takes too long.
+                async with asyncio.timeout(1):
+                    current = await self.share_channel(event.user, event.channel_id, attach_files=attach_files)
+            except (ValueError, discord.DiscordException, TimeoutError):
+                pass
+            else:
                 defaults.append(discord.SelectDefaultValue(id=current.id, type=discord.SelectDefaultValueType.channel))
             await event.response.send_modal(PanelForm(
                 heading, [
@@ -802,10 +794,7 @@ class PanelView(ui.LayoutView):
                 ], submit_form, self.interaction_check,
             ))
 
-        buttons = [self.button("Share", open_form)]
-        if current is not None:
-            buttons.append(self.button("Share to this channel", share_here))
-        return buttons
+        return self.button("Share", open_form)
 
     async def share_channel(self, member, channel_id, *, attach_files):
         if channel_id is None:
@@ -2113,7 +2102,7 @@ class PanelView(ui.LayoutView):
         db = currency.db(self.guild.id)
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
-        storage_note = None
+        draft_note = None
         items = await db.items(None if admin else self.owner, owned_only=self.page == "collection", admin=admin)
         wallet_balance = 0
         items_per_page = COLLECTIBLES_PER_PAGE
@@ -2137,14 +2126,9 @@ class PanelView(ui.LayoutView):
             self.text(f"**Wallet:** {amount_label(wallet_balance, settings)}")
             items = self.filter_shop_items(items)
         if admin:
-            media_channel_id = settings["media_channel_id"]
-            storage = f"**Media storage channel:** {channel_name(media_channel_id)}"
-            if not media_channel_id:
-                storage += "\nChoose a media storage channel to upload collectible images."
-            storage_note = ui.TextDisplay(storage + "\nNew items start as drafts. Use **Edit series** to group them, "
-                                          "then **Publish series** to list them together.")
-            self.container.add_item(storage_note)
-            self.channel_setting("currency", "media_channel_id", "Media storage channel")
+            draft_note = ui.TextDisplay("New items start as drafts. Use **Edit series** to group them, "
+                                        "then **Publish series** to list them together.")
+            self.container.add_item(draft_note)
             toolbar = ui.ActionRow(
                 self.item_form(db), self.import_series_form(db), self.series_preview_button(db, items),
                 self.collectible_effects_form(db, settings),
@@ -2205,8 +2189,8 @@ class PanelView(ui.LayoutView):
 
         if final:
             page_label = f"Page {self.index + 1} of {final + 1}"
-            if storage_note is not None:
-                storage_note.content += f"\n-# {page_label}"
+            if draft_note is not None:
+                draft_note.content += f"\n-# {page_label}"
             else:
                 self.container.add_item(ui.Separator())
                 self.text(page_label)
@@ -2306,13 +2290,13 @@ class PanelView(ui.LayoutView):
 
             purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
             purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
-            self.row(purchase, *await self.collectible_share_buttons(db, item["item_id"]))
+            self.row(purchase, self.collectible_share_button(db, item["item_id"]))
         else:
             controls = []
             if shop:
                 controls.append(self.link("collection", "View in my collection", collection_item_id=item["item_id"]))
             if own_collection:
-                controls.extend(await self.collectible_share_buttons(db, item["item_id"]))
+                controls.append(self.collectible_share_button(db, item["item_id"]))
                 if item.get("unique_series"):
                     async def gift(event, members):
                         return await currency.gift_quote(event.user, item["item_id"], members[0].id)
@@ -2331,11 +2315,11 @@ class PanelView(ui.LayoutView):
             if controls:
                 self.row(*controls)
 
-    async def collectible_share_buttons(self, db, item_id):
+    def collectible_share_button(self, db, item_id):
         async def submit(event, channel_id, body):
             await self.share_collectible(event, db, item_id, channel_id, body)
 
-        return await self.share_buttons("Share collectible", submit, attach_files=True)
+        return self.share_button("Share collectible", submit, attach_files=True)
 
     async def share_collectible(self, event, db, item_id, channel_id, body):
         if self.page not in ("collection", "shop"):
@@ -2385,9 +2369,9 @@ class PanelView(ui.LayoutView):
         await self.share_to_channel(event, channel_id, body, prepare, attach_files=True, log_feature="collectibles")
 
     async def load_collectible_image(self, item, owner=None, *, budget=COLLECTIBLE_UPLOAD_BUDGET):
-        unique = item.get("unique_series", False) and (owner is not None or self.page == "shop")
+        unique = item.get("unique_series", False)
         return await load_collectible_image(
-            self.bot, self.guild, item, owner, unique=unique,
+            self.bot.media_dir, self.guild.id, item, owner, unique=unique,
             unique_emoji=self.unique_badge_emoji() if unique else "", budget=budget,
         )
 
@@ -2495,7 +2479,7 @@ class PanelView(ui.LayoutView):
             if body:
                 text += f"\n{body}"
             image = await load_series_preview(
-                self.bot, self.guild, items[:limit], unique_emoji=badge,
+                self.bot.media_dir, self.guild.id, items[:limit], unique_emoji=badge,
                 budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET), layout=layout,
                 series_total=len(items),
             )
@@ -2520,42 +2504,15 @@ class PanelView(ui.LayoutView):
             status = "Leonof could not share the series preview."
         await event.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
 
-    async def collectible_storage_channel(self):
-        channel_id = self.extension("currency").settings["media_channel_id"]
-        if channel_id is None:
-            raise ValueError("Choose a media storage channel before uploading an image.")
+    async def upload_collectible_image(self, attachment):
+        data = await attachment.read()
         try:
-            channel = self.guild.get_channel(channel_id) or await self.guild.fetch_channel(channel_id)
-        except discord.NotFound:
-            raise ValueError("The media storage channel no longer exists. Choose another channel.") from None
-        if not isinstance(channel, discord.TextChannel):
-            raise ValueError("Choose a text channel for media storage.")
-
-        permissions = channel.permissions_for(self.guild.me)
-        if not all((permissions.view_channel, permissions.send_messages, permissions.attach_files,
-                    permissions.read_message_history)):
+            return await asyncio.to_thread(save_collectible_media, self.bot.media_dir, self.guild.id, data)
+        except OSError:
+            logger.exception(f"Could not save collectible media in guild {self.guild.id}")
             raise ValueError(
-                "Leonof needs to view the media storage channel, send messages, attach files, and read its message history."
-            )
-        return channel
-
-    async def store_collectible_image(self, channel, file, heading):
-        post = await channel.send(
-            view=message_view(f"Collectible image for **{title(heading)}**", image=file),
-            file=file,
-            allowed_mentions=NO_MENTIONS,
-        )
-        if stored_collectible_media(post) is None:
-            post = await channel.fetch_message(post.id)
-            if stored_collectible_media(post) is None:
-                raise ValueError("Discord did not save the image in the media storage channel.")
-        return post.jump_url
-
-    async def upload_collectible_image(self, attachment, heading):
-        channel = await self.collectible_storage_channel()
-        filename = collectible_image_filename(attachment.filename, attachment.content_type)
-        file = await attachment.to_file(filename=filename)
-        return await self.store_collectible_image(channel, file, heading)
+                "Leonof could not save the image. Ask the host administrator to check media storage."
+            ) from None
 
     def import_series_form(self, db):
         async def import_series(event, archives, name, series, ownership):
@@ -2565,7 +2522,6 @@ class PanelView(ui.LayoutView):
             archive = archives[0]
             if archive.size > MAX_IMPORT_BYTES:
                 raise ValueError("Split the import into ZIP files of at most 32 MiB each.")
-            channel = await self.collectible_storage_channel()
             data = await archive.read()
             items = await asyncio.to_thread(read_collectible_zip, data, self.guild.filesize_limit)
             existing_unique, numbers = await db.import_series_state(name, series)
@@ -2579,11 +2535,12 @@ class PanelView(ui.LayoutView):
 
             for index, item in enumerate(items):
                 try:
-                    file = discord.File(io.BytesIO(item.artwork), filename=f"collectible-image{item.extension}")
-                    image = await self.store_collectible_image(channel, file, item.title)
+                    image = await asyncio.to_thread(
+                        save_media, self.bot.media_dir, self.guild.id, item.artwork, item.extension,
+                    )
                     if not await db.import_draft(name, series, unique, item, image):
                         raise ValueError("The series ownership setting changed.")
-                except (discord.HTTPException, ClientError, TimeoutError, Error, ValueError) as error:
+                except (OSError, Error, ValueError) as error:
                     logger.warning(
                         f"Collectible import stopped at item {item.number} in guild {self.guild.id}: {error}",
                     )
@@ -2601,7 +2558,7 @@ class PanelView(ui.LayoutView):
                                f"{event.user.mention} imported {summary} into {title(name)}, series {series}.")
             return f"Imported {summary} into **{title(name)}**, series {series}."
 
-        button = self.form("Import series", [
+        return self.form("Import series", [
             ("ZIP with one CSV and artwork", ui.FileUpload()),
             ("Collection name", text_input(limit=50)),
             ("Series number", text_input(limit=10)),
@@ -2609,14 +2566,11 @@ class PanelView(ui.LayoutView):
                 "standard": "One copy per member", "unique": "Unique in this server",
             }, "standard"))),
         ], import_series)
-        button.disabled = not self.extension("currency").settings["media_channel_id"]
-        return button
 
     def item_form(self, db, item=None):
         values = item or {}
         role_id = values.get("role_id")
         role = self.guild.get_role(role_id) if role_id else None
-        can_upload = bool(self.extension("currency").settings["media_channel_id"])
 
         async def save(event, heading, description, price, roles=(), *, images=(), alignment=("center", "center")):
             heading, description = heading.strip(), (description or "").strip()
@@ -2630,7 +2584,7 @@ class PanelView(ui.LayoutView):
                 raise ValueError("Leonof cannot assign that role. Check its permissions and role position.")
             if selected and await db.role_used_elsewhere(selected.id):
                 raise ValueError("Choose a collectible-only role. This role is used by levels or reaction roles.")
-            image = await self.upload_collectible_image(images[0], heading) if images else None
+            image = await self.upload_collectible_image(images[0]) if images else None
             await db.save_item(
                 values.get("item_id"), heading, description, image, price, selected.id if selected else None,
                 alignment=alignment,
@@ -2662,13 +2616,11 @@ class PanelView(ui.LayoutView):
             ("Image", ui.FileUpload()),
             ("Crop alignment (vertical · horizontal)", ui.Select(options=choices(alignments, "center:center"))),
         ])
-        button = self.form("Add item", fields, add)
-        button.disabled = not can_upload
-        return button
+        return self.form("Add item", fields, add)
 
     def item_artwork_form(self, db, item):
         async def save(event, horizontal, vertical, images=()):
-            image = await self.upload_collectible_image(images[0], item["title"]) if images else None
+            image = await self.upload_collectible_image(images[0]) if images else None
             await db.save_item_artwork(item["item_id"], image, horizontal[0], vertical[0])
             await log_activity(self.bot, self.guild, "collectibles",
                                f"{event.user.mention} updated artwork for {title(item['title'])}.")
@@ -2681,9 +2633,8 @@ class PanelView(ui.LayoutView):
             ("Vertical alignment", ui.Select(options=choices(
                 {value: value.title() for value in VERTICAL_ALIGNMENT}, item.get("vertical_alignment", "center"),
             ))),
+            ("Replacement image (optional)", ui.FileUpload(required=False, min_values=0)),
         ]
-        if self.extension("currency").settings["media_channel_id"]:
-            fields.append(("Replacement image (optional)", ui.FileUpload(required=False, min_values=0)))
 
         async def summary():
             return "Alignment applies when the series uses the 5:7 portrait crop."
@@ -2805,7 +2756,7 @@ class PanelView(ui.LayoutView):
             self.section(self.member_points_text(user), avatar_thumbnail(member))
             buttons = []
             if self.member_id == self.owner:
-                buttons = await self.share_buttons("Share my points", self.share_points_view)
+                buttons.append(self.share_button("Share my points", self.share_points_view))
                 if user.level > 0:
                     buttons.append(self.link("milestone", "Share level milestone", milestone=("level", None)))
             elif user.level > 0 and interaction.permissions.administrator:
@@ -2846,7 +2797,7 @@ class PanelView(ui.LayoutView):
 
         sizes = {str(size): f"Top {size}" for size in range(1, 26)}
         self.select(ui.Select(placeholder="Choose leaderboard size", options=choices(sizes, str(self.limit))), set_limit)
-        self.row(*await self.share_buttons("Share leaderboard", self.share_points_view))
+        self.row(self.share_button("Share leaderboard", self.share_points_view))
 
     async def share_points_view(self, event, channel_id, body):
         if self.page != "leaderboard" and (self.page != "points" or self.member_id != self.owner):
@@ -2934,7 +2885,7 @@ class PanelView(ui.LayoutView):
 
             await self.share_to_channel(event, channel_id, body, prepare)
 
-        self.row(*await self.share_buttons("Share milestone", submit))
+        self.row(self.share_button("Share milestone", submit))
 
     async def show_rules(self, interaction):
         extension = self.extension("reputation")

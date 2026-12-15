@@ -4,7 +4,11 @@ import json
 import psycopg
 import sys
 
+from aiohttp import ClientError
+from tempfile import TemporaryFile
+
 from leonof.bot import LeonofBot
+from leonof.media_migration import channel_media_items, migrate_media
 from leonof.schema import SchemaError, lock_runtime, prepare_schema
 from leonof.util import arg_handler, config_handler, logger
 
@@ -79,13 +83,32 @@ async def main(argv: list[str] = sys.argv) -> int:
 
     async with connection as db:
         try:
-            await lock_runtime(db)
+            await lock_runtime(db, offline=args.command == "migrate-media")
             await prepare_schema(db)
         except SchemaError as error:
             logger.error(f"Could not prepare the database schema: {error}")
             return 1
         except (OSError, psycopg.Error) as error:
             logger.error(f"Could not prepare the database schema ({type(error).__name__}).")
+            return 1
+
+        media_dir = config["media_dir"]
+        try:
+            media_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with TemporaryFile(dir=media_dir):
+                pass
+        except OSError as error:
+            logger.error(f"Could not write to media_dir {media_dir}: {error.strerror or error}")
+            return 1
+
+        try:
+            if args.command == "migrate-media":
+                return await migrate_media(db, media_dir, config["token"])
+            if await channel_media_items(db, limit=1):
+                logger.error("Collectible media is still in Discord. Run `leonof migrate-media` before starting.")
+                return 1
+        except (discord.DiscordException, ClientError, OSError, psycopg.Error) as error:
+            logger.error(f"Could not prepare collectible media ({type(error).__name__}): {error}")
             return 1
 
         # Always load the admin cog
@@ -105,6 +128,7 @@ async def main(argv: list[str] = sys.argv) -> int:
             intents=intents,
             initial_extensions=extensions,
             db=db,
+            media_dir=media_dir,
         ) as bot:
             bot_task = asyncio.create_task(bot.start(config["token"]))
             database_task = asyncio.create_task(monitor_database(db))

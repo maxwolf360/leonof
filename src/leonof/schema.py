@@ -39,11 +39,14 @@ async def read_version(db):
     return version
 
 
-async def lock_runtime(db):
-    # Keep a shared lock on the bot's connection until it shuts down.
-    cur = await db.execute("SELECT pg_try_advisory_lock_shared(%s, %s)", RUNTIME_LOCK)
+async def lock_runtime(db, *, offline=False):
+    # Keep the lock on the connection until the bot or offline command exits.
+    query = "SELECT pg_try_advisory_lock(%s, %s)" if offline else "SELECT pg_try_advisory_lock_shared(%s, %s)"
+    cur = await db.execute(query, RUNTIME_LOCK)
     if not (await cur.fetchone())[0]:
-        raise SchemaError("An offline schema update is in progress. Start Leonof after it finishes.")
+        if offline:
+            raise SchemaError("Stop all Leonof instances and offline commands before migrating media.")
+        raise SchemaError("An offline update is in progress. Start Leonof after it finishes.")
 
 
 def check_version(current, target, *, manual):

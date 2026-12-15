@@ -8,6 +8,7 @@ Leonof is a general-purpose Discord bot with reaction roles, welcome messages, m
 - [Running locally](#running-locally)
 - [Production installation](#production-installation)
 - [Database schema](#database-schema)
+- [Media storage](#media-storage)
 - [Register slash commands](#register-slash-commands)
 - [Admin dashboard](#admin-dashboard)
   - [Welcome messages](#welcome-messages)
@@ -32,7 +33,7 @@ Grant the permissions needed by the features you enable. Check channel overrides
 - **View Channel**, **Send Messages**, and **Read Message History** for posts and message lookups.
 - **Add Reactions** in reaction role and showcase channels. **Manage Messages** lets Leonof clear reactions or remove other members’ messages and reactions.
 - **Manage Roles** for reaction roles, level roles, or roles granted by collectibles. Place Leonof’s role above the roles it manages.
-- **Attach Files** in the media storage channel and where Leonof uploads collectible artwork or series previews. Grant **Send Messages in Threads** if members share collectibles in threads.
+- **Attach Files** where Leonof posts collectible artwork or series previews. Grant **Send Messages in Threads** if members share collectibles in threads.
 - **Kick Members**, **Moderate Members**, or **Ban Members** for the moderation actions you enable. Give Leonof a role above the members it moderates.
 
 ## Running locally
@@ -51,7 +52,7 @@ docker compose up -d database
 
 The example runs PostgreSQL 19 on `127.0.0.1:5432`, stores PostgreSQL data in `db/data`, and loads the baseline SQL on a fresh database. `PGDATA` matches the bind mount. Use a PostgreSQL image that matches your existing data directory’s major version. [PostgreSQL image storage layout](https://hub.docker.com/_/postgres#pgdata)
 
-Leonof itself should run in a container. Running the bot in a container is currently untested and undocumented.
+Leonof itself should run in a container. Running the bot in a container is currently untested. Mount a persistent volume at the configured media directory if you use collectibles.
 
 Install Leonof in a virtual environment from the repo root.
 
@@ -141,6 +142,12 @@ Back up the database before updating. Startup applies pending minor updates befo
 
 The updater commits the migration and version together. It uses PostgreSQL advisory locks to serialize updates and keep major updates offline. Use a direct connection or a pool in session mode so Leonof’s runtime lock stays on its connection.
 
+## Media storage
+
+Leonof saves original collectible uploads under `~/.local/share/leonof/media` by default. To use another location, set an absolute path in the `[bot]` table of `leonof.toml`, for example `media_dir = "/var/lib/leonof/media"` under systemd. The service user needs write access to the directory. Back up PostgreSQL and the media directory together, and restore both when moving hosts. Superseded originals remain on disk.
+
+If upgrading from Discord channel storage, stop all Leonof instances and back up PostgreSQL. With the new release installed, run `leonof migrate-media` as the service user with the same configuration the bot will use. The bot token must still have access to the storage posts and permission to read the channel history. If any downloads fail, correct the reported problem and rerun the command. It resumes with the items that still point to Discord. Start Leonof after the command succeeds and check that collectibles display. Keep the old posts until the new media directory is backed up.
+
 ## Register slash commands
 
 Once Leonof is online, the bot owner can run `$globalsync` to register slash commands. Run it after upgrades that add, change, or retire commands. If you previously registered commands in an individual server, run `$localsync` there to update those registrations.
@@ -148,7 +155,7 @@ Once Leonof is online, the bot owner can run `$globalsync` to register slash com
 ## Admin dashboard
 
 - **`/dashboard`** opens the private shortcut menu for **Points**, **Currency**, and **Collectibles**.
-- **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share** to post your points or the leaderboard in a channel you choose, with an optional message. **Share to this channel** posts immediately and appears when you and Leonof can post there.
+- **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share** to post your points or the leaderboard in a channel you choose, with an optional message.
 - **`/wallet`**, **`/shop`**, and **`/collection`** open the wallet, shop, and personal collection privately.
 - **`/admin`** opens the private **Admin dashboard**. **Feature switches** and **Configure features** list the same features.
 - **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to update the shortcuts after settings change.
@@ -234,16 +241,15 @@ Turning off **Currency and shop** hides its sections on the private dashboard an
 
 #### Collectibles
 
-1. Under **Manage shop**, choose a **Media storage channel**. Leonof needs permission to read its history and attach files. Keep the storage posts because they contain the original artwork.
-2. Add an item with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role.
-3. Use **Edit series** to set the collection name, series number, and collectible number. Collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Renaming the collection updates its collectible IDs. Clear all three fields to make the item standalone.
-4. New collectibles are drafts. Use **Publish series** to list the drafts in the series or **Publish item** for a standalone item. Unlisting an item hides it from the shop and keeps existing ownership. Use **List item** to relist it.
+1. Under **Manage shop**, add an item with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role.
+2. Use **Edit series** to set the collection name, series number, and collectible number. Collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Renaming the collection updates its collectible IDs. Clear all three fields to make the item standalone.
+3. New collectibles are drafts. Use **Publish series** to list the drafts in the series or **Publish item** for a standalone item. Unlisting an item hides it from the shop and keeps existing ownership. Use **List item** to relist it.
 
 A member can buy one copy of a listed item. The purchase confirmation shows the wallet balance before and after payment. **Unique in this server** limits each collectible in a series to one owner across the server. That owner can use **Gift collectible** to transfer it and its purchase receipt. **Edit Unique badge** in Currency settings sets the Unicode emoji on unique collectibles. The default is ✨, and a blank value shows the text alone.
 
 In **Shop**, **Manage shop**, and **My collection**, use **Filter by collection**, then **Filter by series**. The admin filters include drafts and unlisted items. **View in my collection** jumps straight to an owned collectible. In **My collection**, select a non-unique series to see how many published items you own. A separate count appears if you own any unique collectibles.
 
-**Share** lets you pick a destination and add an optional message. **Share to this channel** posts the collectible immediately when available. The post includes buttons for the collection and series when available. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork. If you own every published item in a series, use **Share series milestone** when viewing that series in **My collection**.
+**Share** lets you pick a destination and add an optional message. The post includes buttons for the collection and series when available. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork. If you own every published item in a series, use **Share series milestone** when viewing that series in **My collection**.
 
 Under **Edit series**, **5:7 portrait crop** gives the series a consistent aspect ratio. The default uses the original proportions. Set horizontal alignment to left, center, or right and vertical alignment to top, center, or bottom when uploading or in **Edit artwork**. Cropping uses the stored original and renders animated artwork as a still image.
 

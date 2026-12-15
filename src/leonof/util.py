@@ -31,8 +31,8 @@ class ArgHandler:
         self.parser.add_argument(
             "command",
             nargs="?",
-            choices=("update-schema",),
-            help="Initialize or upgrade the PostgreSQL schema and exit. Omit to start the bot.",
+            choices=("update-schema", "migrate-media"),
+            help="Update the PostgreSQL schema or copy collectibles from Discord to disk. Omit to start the bot.",
         )
         self.parser.add_argument(
             "-c", "--config",
@@ -108,7 +108,19 @@ class ConfigHandler:
             value = bot.get(key)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Set {key} in [bot] to a non-empty string.")
-        return self.config["bot"] | bot
+        config = self.config["bot"] | bot
+        if require_token:
+            media_dir = bot.get("media_dir", "~/.local/share/leonof/media")
+            if not isinstance(media_dir, str) or not media_dir.strip():
+                raise ValueError("Set media_dir in [bot] to an absolute path.")
+            try:
+                directory = Path(media_dir).expanduser()
+            except RuntimeError:
+                raise ValueError("Set media_dir in [bot] to an absolute path.") from None
+            if not directory.is_absolute():
+                raise ValueError("Set media_dir in [bot] to an absolute path.")
+            config["media_dir"] = directory
+        return config
 
 
 config_handler = ConfigHandler()

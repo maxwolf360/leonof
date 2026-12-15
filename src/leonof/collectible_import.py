@@ -6,14 +6,14 @@ from dataclasses import dataclass
 
 from PIL import Image
 
-from leonof.collectibles import HORIZONTAL_ALIGNMENT, MAX_ARTWORK_PIXELS, VERTICAL_ALIGNMENT
+from leonof.collectible_media import collectible_image_extension
+from leonof.collectibles import HORIZONTAL_ALIGNMENT, VERTICAL_ALIGNMENT
 
 
 MAX_IMPORT_BYTES = 32 * 1024 * 1024
 MAX_IMPORT_ITEMS = 50
 CSV_FIELDS = {"number", "title", "price", "image"}
 OPTIONAL_FIELDS = {"description", "horizontal_alignment", "vertical_alignment"}
-IMAGE_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
 
 
 @dataclass(frozen=True)
@@ -110,13 +110,11 @@ def read_items(archive, image_limit):
             raise ValueError(f"{label} exceeds the artwork upload limit. Resize the images or split the batch.")
         artwork = archive.read(entry)
         try:
-            with Image.open(io.BytesIO(artwork)) as image:
-                extension = IMAGE_EXTENSIONS.get(image.format)
-                if not extension or image.width * image.height > MAX_ARTWORK_PIXELS:
-                    raise ValueError(f"{label} needs a JPEG, PNG, WebP, or GIF within the artwork size limit.")
-                image.load()
+            extension = collectible_image_extension(artwork, zip_import=True)
         except (OSError, SyntaxError, Image.DecompressionBombError):
             raise ValueError(f"{label} has unreadable artwork.") from None
+        if not extension:
+            raise ValueError(f"{label} needs a JPEG, PNG, WebP, or GIF within the artwork size limit.")
         items.append(ImportItem(number, title, description, price, extension, artwork, horizontal, vertical))
         numbers.add(number)
     if not items:

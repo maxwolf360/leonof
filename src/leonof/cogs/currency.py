@@ -125,7 +125,7 @@ class Currency(commands.Cog):
                 if item and guild.me and channel.permissions_for(guild.me).attach_files:
                     try:
                         image = await load_collectible_image(
-                            self.bot, guild, item, collectible_owner(member), unique=item["unique_series"],
+                            self.bot.media_dir, guild.id, item, collectible_owner(member), unique=item["unique_series"],
                             unique_emoji=settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI),
                             budget=min(guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
                         )

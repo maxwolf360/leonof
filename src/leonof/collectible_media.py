@@ -1,42 +1,49 @@
 import asyncio
 from io import BytesIO
-from mimetypes import guess_extension, guess_type
-from urllib.parse import urlsplit
+from mimetypes import guess_extension
 
 import discord
-from aiohttp import ClientError
 from PIL import Image
 
 from leonof.collectibles import (
-    ARTWORK_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id, render_collectible_artwork, render_series_preview,
-    series_preview_thumbnail,
+    ARTWORK_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, MAX_ARTWORK_PIXELS, collectible_id, render_collectible_artwork,
+    render_series_preview, series_preview_thumbnail,
 )
-from leonof.messages import message_from_link
+from leonof.media import read_media, save_media
 from leonof.util import logger
 
 
 # Leave room for components and multipart overhead within Discord's message limit.
 COLLECTIBLE_UPLOAD_BUDGET = 24 * 1024 * 1024
+IMAGE_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
 
 
-def collectible_image_filename(filename, content_type, *, stem="collectible-image"):
-    content_type = (content_type or "").partition(";")[0].strip().lower()
-    if content_type in ("", "application/octet-stream"):
-        content_type = guess_type(filename)[0] or ""
-    if not content_type.startswith("image/"):
-        raise ValueError("Upload an image file.")
-    return f"{stem}{guess_extension(content_type) or ''}"
+def collectible_image_extension(data, *, zip_import=False):
+    with Image.open(BytesIO(data)) as image:
+        extension = IMAGE_EXTENSIONS.get(image.format)
+        if extension is None and not zip_import:
+            mime_type = Image.MIME.get(image.format, "")
+            if mime_type.startswith("image/"):
+                extension = guess_extension(mime_type)
+        if not extension:
+            return None
+        if zip_import:
+            if image.width * image.height > MAX_ARTWORK_PIXELS:
+                return None
+            image.load()
+        else:
+            image.verify()
+        return extension
 
 
-def stored_collectible_media(message):
-    # Discord returns component media separately from the message's attachments.
-    for component in message.components:
-        if not isinstance(component, discord.Container):
-            continue
-        for child in component.children:
-            if isinstance(child, discord.MediaGalleryComponent) and child.items:
-                return child.items[0].media
-    return None
+def save_collectible_media(media_dir, guild_id, data):
+    try:
+        extension = collectible_image_extension(data)
+    except (OSError, SyntaxError, Image.DecompressionBombError):
+        raise ValueError("The media is not a readable image.") from None
+    if extension is None:
+        raise ValueError("The media is not a supported image format.")
+    return save_media(media_dir, guild_id, data, extension)
 
 
 def collectible_owner(member):
@@ -44,43 +51,40 @@ def collectible_owner(member):
     return f"@{display_name}", member.name, f"ID {member.id}"
 
 
-async def load_collectible_image(bot, guild, item, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
-                                 budget=COLLECTIBLE_UPLOAD_BUDGET):
-    link = item["image"]
-    if not link.startswith("https://discord.com/channels/"):
-        return None
-    try:
-        post = await message_from_link(guild, link)
-        media = stored_collectible_media(post)
-        if (post.author.id != bot.user.id or media is None or media.attachment_id is None
-                or not media.url.startswith("https://")):
-            raise ValueError("The storage message has no Leonof gallery image.")
+async def load_collectible_image(
+    media_dir, guild_id, item, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
+    budget=COLLECTIBLE_UPLOAD_BUDGET,
+):
+    def prepare():
+        key = item["image"]
+        image = read_media(media_dir, guild_id, key)
         stem = f"collectible-{item['item_id']}"
-        filename = collectible_image_filename(urlsplit(media.url).path, media.content_type, stem=stem)
-        # discord.py does not bind a connection state to media parsed from message components.
-        image = await bot.http.get_from_cdn(media.url)
-        rendered = await asyncio.to_thread(
-            render_collectible_artwork, image, collectible_id(item), owner, unique=unique, unique_emoji=unique_emoji,
+        rendered = render_collectible_artwork(
+            image, collectible_id(item), owner, unique=unique, unique_emoji=unique_emoji,
             crop=item.get("crop_artwork", False),
             alignment=(item.get("horizontal_alignment", "center"), item.get("vertical_alignment", "center")),
             gloss=item.get("gloss", 0), tilt_x=item.get("tilt_x", 0), tilt_y=item.get("tilt_y", 0),
             drop_shadow=item.get("drop_shadow", True), rotation=item.get("rotation", 0),
         )
-        if rendered is not None:
-            image = rendered
-            filename = f"{stem}.{ARTWORK_FORMAT.lower()}"
-        if (owner and rendered is None) or len(image) > budget:
-            return media.url
-        return discord.File(BytesIO(image), filename=filename)
-    except (ValueError, discord.DiscordException, ClientError, TimeoutError) as error:
-        logger.warning(f"Could not load collectible image at {link}: {error}")
+        if rendered is not None and len(rendered) <= budget:
+            return discord.File(BytesIO(rendered), filename=f"{stem}.{ARTWORK_FORMAT.lower()}")
+        if owner is None and rendered is None and len(image) <= budget:
+            return discord.File(BytesIO(image), filename=f"{stem}.{key.rsplit('.', 1)[1]}")
+        return None
+
+    try:
+        return await asyncio.to_thread(prepare)
+    except (OSError, ValueError) as error:
+        logger.warning(f"Could not load image for collectible {item['item_id']} in guild {guild_id}: {error}")
         return None
 
 
-async def load_series_preview(bot, guild, items, *, unique_emoji, budget, layout="grid", series_total=None):
+async def load_series_preview(media_dir, guild_id, items, *, unique_emoji, budget, layout="grid", series_total=None):
     thumbnails = []
     for item in items:
-        image = await load_collectible_image(bot, guild, item, unique=item["unique_series"], unique_emoji=unique_emoji)
+        image = await load_collectible_image(
+            media_dir, guild_id, item, unique=item["unique_series"], unique_emoji=unique_emoji,
+        )
         if not isinstance(image, discord.File):
             raise ValueError(f"Could not load artwork for {collectible_id(item)}.")
         try:

@@ -179,7 +179,7 @@ def showcase_reminders(value):
     return reminders
 
 
-CHANNEL_IDS = {"channel_id", "announcements_channel_id", "verbose_messages_channel_id", "media_channel_id",
+CHANNEL_IDS = {"channel_id", "announcements_channel_id", "verbose_messages_channel_id",
                "payday_announcements_channel_id", "shop_announcements_channel_id", "destination_id"}
 CHANNEL_LISTS = {"reaction_channels", "activity_channels", "source_channels"}
 JSON_FIELDS = {"roles", "levels", "reactions", "reaction_channels", "activity_channels", "reminders"}
@@ -222,7 +222,7 @@ RULES = {
         "collectible_rotation": number(-MAX_ROTATION_DEGREES, MAX_ROTATION_DEGREES),
         "payday_amount": number(), "payday_reset_hour": number(0, 23), "payday_time_zone": time_zone,
         "payday_activity_threshold": number(),
-        "unique_badge_emoji": badge_emoji, "media_channel_id": channel,
+        "unique_badge_emoji": badge_emoji,
         "payday_announcements_channel_id": channel, "shop_announcements_channel_id": channel,
     },
     "showcase": {
@@ -363,7 +363,9 @@ async def preview_settings(db, guild, snapshots, document, selected):
                     )
         changes, references = {}, {}
         for key, value in section.items():
-            if feature == "currency" and key in {"points_per_currency", "collectible_diffuse_shadow"}:
+            if feature == "currency" and key in {
+                "points_per_currency", "collectible_diffuse_shadow", "media_channel_id",
+            }:
                 continue  # Retired settings in older exports.
             if key not in RULES[feature]:
                 raise ValueError(f"Unknown setting {ascii(key)[:100]} in {feature_name}.")
