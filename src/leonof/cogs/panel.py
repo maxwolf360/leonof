@@ -2640,9 +2640,12 @@ class PanelView(ui.LayoutView):
             await log_activity(self.bot, self.guild, "collectibles", f"{event.user.mention} deleted **{name}**.")
             return status
 
+        confirmation = f"Permanently delete **{title(item['title'])}** from the shop."
+        if item.get("series_number") is not None:
+            confirmation += " Later items in this series will be renumbered."
         return self.form(
             "Delete item", [("Type DELETE to confirm", text_input(limit=6))], delete,
-            style=discord.ButtonStyle.danger, summary=f"Permanently delete **{title(item['title'])}** from the shop.",
+            style=discord.ButtonStyle.danger, summary=confirmation,
         )
 
     def item_form(self, db, item=None):
