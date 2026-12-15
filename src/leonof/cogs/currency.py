@@ -126,8 +126,7 @@ class Currency(commands.Cog):
                 if (collection := item.get("collection_key")) and item["series_number"] is not None:
                     from leonof.cogs.panel import ShopBrowseButton
 
-                    key = ShopBrowseButton.link_key(guild.id, collection, item["series_number"])
-                    browse = ShopBrowseButton("series", key, label="Browse series")
+                    browse = ShopBrowseButton.for_series(guild.id, collection, item["series_number"])
                 if item and guild.me and channel.permissions_for(guild.me).attach_files:
                     try:
                         image = await load_collectible_image(

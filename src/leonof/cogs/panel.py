@@ -392,6 +392,10 @@ class ShopBrowseButton(
         return sha256(path.encode()).hexdigest()
 
     @classmethod
+    def for_series(cls, guild_id, collection, series):
+        return cls("series", cls.link_key(guild_id, collection, series), label="Browse series")
+
+    @classmethod
     async def from_custom_id(cls, interaction, item, match, /):
         return cls(match["scope"] or "all", match["key"], label=item.label)
 
@@ -2394,7 +2398,10 @@ class PanelView(ui.LayoutView):
                     text += f"\n**Completion role:** <@&{role_id}>"
                 if caption:
                     text += f"\n\n{caption}"
-                return "your series progress", message_view(text, thumbnail=member.display_avatar.url), None
+                view = message_view(text, thumbnail=member.display_avatar.url)
+                browse = ShopBrowseButton.for_series(self.guild.id, collection, series_number)
+                view.children[0].add_item(ui.ActionRow(browse))
+                return "your series progress", view, None
 
             await self.share_to_channel(event, channel_id, body, prepare, log_feature="collectibles")
 
