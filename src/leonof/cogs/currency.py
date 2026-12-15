@@ -22,6 +22,12 @@ def amount_label(amount, settings):
     return f"{amount:,} {discord.utils.escape_markdown(settings['symbol'])}"
 
 
+def payday_breakdown(amount, activity_bonus, settings):
+    base_pay = amount_label(amount - activity_bonus, settings)
+    bonus = amount_label(activity_bonus, settings)
+    return f"**Base pay:** {base_pay}\n**Activity bonus:** {bonus}"
+
+
 def payday_window(reset_hour, time_zone, now):
     zone = ZoneInfo(time_zone)
     today = datetime.combine(now.astimezone(zone).date(), time(reset_hour), tzinfo=zone)
@@ -114,10 +120,8 @@ class Currency(commands.Cog):
             thumbnail = None
             browse = None
             if purchase is None:
-                base_pay = amount_label(amount - activity_bonus, settings)
-                bonus = amount_label(activity_bonus, settings)
                 text = (f"💰 {member.mention} collected their payday of **{value}**!\n\n"
-                        f"**Base pay:** {base_pay}\n**Activity bonus:** {bonus}")
+                        f"{payday_breakdown(amount, activity_bonus, settings)}")
             else:
                 items = await self.db(guild.id).items(member.id, owned_only=True, item_id=purchase.item_id)
                 item = items[0] if items else {}
@@ -195,16 +199,15 @@ class Currency(commands.Cog):
                                f"{member.mention} claimed payday of {amount_label(amount, settings)}.")
             await self.announce_activity(member, amount, activity_bonus=bonus)
             result = f"💰 Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
-            if bonus:
-                result += f"\n**Activity bonus:** {amount_label(bonus, settings)}"
-            return f"{result}\n**Wallet balance:** {amount_label(balance, settings)}"
+            return (f"{result}\n\n{payday_breakdown(amount, bonus, settings)}"
+                    f"\n\n**Wallet balance:** {amount_label(balance, settings)}")
         wallet = await db.wallet(member.id)
         settings = self.settings(member.guild.id)
         if not settings.get("enabled") or not settings["payday_amount"]:
             return "Payday is disabled in this server."
         starts_at, ends_at = payday_window(settings["payday_reset_hour"], settings["payday_time_zone"], discord.utils.utcnow())
         if wallet["last_payday"] is not None and wallet["last_payday"] >= starts_at:
-            return (f"💰 You can claim your next payday {discord.utils.format_dt(ends_at, 'R')}.\n"
+            return (f"💰 You can claim your next payday {discord.utils.format_dt(ends_at, 'R')}.\n\n"
                     f"**Wallet balance:** {amount_label(wallet['balance'], settings)}")
         return "Payday availability changed. Check your wallet and try again."
 

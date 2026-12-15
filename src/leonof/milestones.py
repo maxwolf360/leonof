@@ -9,7 +9,7 @@ def level_notice(mention, level, *, previous_level=None, progress=""):
     else:
         heading, change = "🎉 Level Up", "gained a level!"
     transition = str(level) if previous_level is None else f"{previous_level} → {level}"
-    body = f"{mention} {change}\n**Level:** {transition}"
+    body = f"{mention} {change}\n\n**Level:** {transition}"
     if progress:
         body += f"\n\n*{progress}*"
     return heading, body

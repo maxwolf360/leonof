@@ -96,20 +96,27 @@ def winner_heading(source_id, per_channel):
     return f"Showcase winner in <#{source_id}>" if per_channel else "Showcase winner"
 
 
-def winner_view(message, settings, urls, *, votes, award, per_channel, currency_bonus=None):
-    emoji = message.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
-    prefix = f"{emoji} " if emoji else ""
-    heading = winner_heading(message.channel.id, per_channel)
+def winner_text(mention, source_id, link, *, votes, award, per_channel, currency_bonus=None):
+    heading = f"{winner_heading(source_id, per_channel)}!"
     text = (
-        f"## {prefix}{heading}!\n"
-        f"Congratulations, {message.author.mention}! Your message in <#{message.channel.id}> won the showcase.\n\n"
+        f"Congratulations, {mention}! Your message in <#{source_id}> won the showcase.\n\n"
         f"**Votes:** {votes:,}"
     )
     if award:
         text += f"\n**Bonus reputation points:** {award:,}"
     if currency_bonus:
         text += f"\n**Bonus currency:** {currency_bonus}"
-    view = message_view(f"{text}\n\n{message.jump_url}")
+    return heading, f"{text}\n\n{link}"
+
+
+def winner_view(message, settings, urls, *, votes, award, per_channel, currency_bonus=None):
+    emoji = message.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
+    prefix = f"{emoji} " if emoji else ""
+    heading, text = winner_text(
+        message.author.mention, message.channel.id, message.jump_url,
+        votes=votes, award=award, per_channel=per_channel, currency_bonus=currency_bonus,
+    )
+    view = message_view(f"## {prefix}{heading}\n{text}")
     spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
     view.children[0].add_item(discord.ui.MediaGallery(*(
         discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls[:10]
@@ -503,12 +510,14 @@ class Showcase:
                 logger.exception(f"Could not publish showcase winner {winner['message_id']} in guild {guild.id}")
 
     async def winning_post(self, guild_id, member_id, message_id):
-        cur = await self.db.execute(
-            """SELECT source_id, votes FROM showcase_winners
-               WHERE guild_id = %s AND author_id = %s AND message_id = %s ORDER BY round_end DESC LIMIT 1""",
-            (guild_id, member_id, message_id),
-        )
-        return await cur.fetchone()
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT source_id, votes, winner_per_channel, award, currency_award
+                   FROM showcase_winners WHERE guild_id = %s AND author_id = %s AND message_id = %s
+                     AND attempted_at IS NOT NULL ORDER BY round_end DESC LIMIT 1""",
+                (guild_id, member_id, message_id),
+            )
+            return await cur.fetchone()
 
     async def publish(self, guild, winner):
         settings = await self.settings(guild.id)

@@ -54,7 +54,8 @@ from leonof.settings_transfer import (
     read_settings,
 )
 from leonof.showcase import (
-    MAX_REMINDER_HOURS, Showcase, showcase_rules_view, showcase_schedule_label, voting_emoji_key, winner_view,
+    MAX_REMINDER_HOURS, Showcase, showcase_rules_view, showcase_schedule_label, voting_emoji_key, winner_text,
+    winner_view,
 )
 from leonof.util import logger
 
@@ -204,6 +205,13 @@ def collectible_collection_name(value):
     if not name.replace(" ", "").isalnum():
         raise ValueError("Enter a collection name using letters, digits, and spaces.")
     return name
+
+
+def series_progress_fields(owned, total, role_id):
+    fields = f"**Series progress:** {owned:,}/{total:,} collected"
+    if role_id:
+        fields += f"\n**Completion role:** <@&{role_id}>"
+    return fields
 
 
 def reaction_post_text(message):
@@ -1941,15 +1949,16 @@ class PanelView(ui.LayoutView):
 
         currency = self.bot.get_cog("Currency")
         settings = currency.settings(self.guild.id)
-        self.text(
-            f"### Confirm purchase\n"
+        details = (
+            f"### Confirm purchase\n\n"
             f"**Collectible:** {title(quote.title)}\n"
             f"**Price:** {amount_label(quote.price, settings)}\n"
             f"**Wallet before:** {amount_label(quote.balance, settings)}\n"
             f"**Wallet after:** {amount_label(quote.balance - quote.price, settings)}"
         )
         if quote.role_id:
-            self.text(f"**Included role:** <@&{quote.role_id}>")
+            details += f"\n**Included role:** <@&{quote.role_id}>"
+        self.text(details)
 
         async def confirm(event):
             await self.change(event, lambda: currency.confirm_purchase(event.user, quote))
@@ -2045,15 +2054,16 @@ class PanelView(ui.LayoutView):
                 if purchase:
                     name = title(purchase["title"])
                     refund_amount = amount_label(purchase["amount"], settings)
-                    self.text(
-                        f"### Remove collectible\n"
+                    details = (
+                        f"### Remove collectible\n\n"
                         f"**Member:** <@{member_id}>\n"
                         f"**Collectible:** {name}\n"
                         f"**Optional refund:** {refund_amount} to <@{purchase['buyer_id']}>"
                     )
                     if purchase["role_id"]:
-                        self.text(f"**Included role:** <@&{purchase['role_id']}>\n"
-                                  "The member keeps it if another collectible or completed series grants it.")
+                        details += (f"\n**Included role:** <@&{purchase['role_id']}>\n\n"
+                                    "The member keeps it if another collectible or completed series grants it.")
+                    self.text(details)
 
                     async def remove(event, *, refund):
                         removed = await db.remove_purchase(
@@ -2182,14 +2192,11 @@ class PanelView(ui.LayoutView):
             if total:
                 controls = []
                 if not items[0]["unique_series"]:
-                    summary = f"**{owned:,}/{total:,} items collected in this series**"
-                    if role_id:
-                        summary += f"\n**Completion role:** <@&{role_id}>"
-                    self.text(summary)
+                    self.text(series_progress_fields(owned, total, role_id))
                     controls.append(self.series_progress_share_button(db, series_key))
                 if collection:
                     key = ShopBrowseButton.link_key(self.guild.id, collection_key, series_number)
-                    controls.append(self.link("shop", "View series in shop", shop_link=("series", key)))
+                    controls.append(self.link("shop", "Browse series", shop_link=("series", key)))
                 if collection and owned == total:
                     controls.append(self.link("milestone", "Share series milestone", milestone=("series", series_key)))
                     items_per_page = 2  # Leave room for the milestone and each item's gift and role controls.
@@ -2262,36 +2269,36 @@ class PanelView(ui.LayoutView):
     def collectible_details(self, item, settings, *, wallet_balance=None, series_progress=None):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
-        heading = title(item["title"])
-        details = [f"### {heading}"]
+        heading = [f"### {title(item['title'])}"]
         label = collectible_id(item)
         if label:
-            details.append(f"-# {label}")
-        if series_progress is not None:
-            owned, total, completion_role = series_progress
-            details.append(f"**Series progress:** {owned:,}/{total:,} collected")
-            if completion_role:
-                details.append(f"**Completion role:** <@&{completion_role}>")
+            heading.append(f"-# {label}")
         if item.get("unique_series"):
             badge_emoji = self.unique_badge_emoji()
-            details.append(f"**{badge_emoji} Unique**" if badge_emoji else "**Unique**")
-        if description := item["description"].strip():
-            details.append(description)
+            heading.append(f"**{badge_emoji} Unique**" if badge_emoji else "**Unique**")
+        details = ["\n".join(heading)]
+        fields = []
+        if series_progress is not None:
+            fields.append(series_progress_fields(*series_progress))
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
-            details.append(f"**Included role:** <@&{role_id}>")
+            fields.append(f"**Included role:** <@&{role_id}>")
         if shop or admin:
-            details.append(f"**Price:** {amount_label(item['price'], settings)}")
+            fields.append(f"**Price:** {amount_label(item['price'], settings)}")
+        if admin:
+            status = "Draft" if item["draft"] else "Listed" if item["listed"] else "Unlisted"
+            fields.append(f"**Status:** {status}")
+        if fields:
+            details.append("\n".join(fields))
         if shop and item["owned"]:
             details.append("*Owned*")
         elif shop and item.get("sold"):
             details.append("*Sold.* Another member owns this unique collectible, so it’s unavailable to buy.")
         elif shop and wallet_balance is not None and wallet_balance < item["price"]:
             details.append(f"*You need {amount_label(item['price'] - wallet_balance, settings)} more.*")
-        if admin:
-            status = "Draft" if item["draft"] else "Listed" if item["listed"] else "Unlisted"
-            details.append(f"**{status}**")
-        return "\n".join(details)
+        if description := item["description"].strip():
+            details.append(description)
+        return "\n\n".join(details)
 
     async def show_item(self, item, details, currency, db, wallet_balance, *, share_progress=None):
         shop = self.page == "shop"
@@ -2392,10 +2399,9 @@ class PanelView(ui.LayoutView):
                 )
                 if not total:
                     raise ValueError("This series is no longer available to share.")
-                text = (f"## Series progress\n{member.mention} has collected **{owned:,}/{total:,}** items in "
-                        f"**{title(name)}**, series **{series_number}**.")
-                if role_id:
-                    text += f"\n**Completion role:** <@&{role_id}>"
+                text = (f"## Series progress\n"
+                        f"{member.mention} is collecting **{title(name)}**, series **{series_number}**."
+                        f"\n\n{series_progress_fields(owned, total, role_id)}")
                 if caption:
                     text += f"\n\n{caption}"
                 view = message_view(text, thumbnail=member.display_avatar.url)
@@ -2443,16 +2449,15 @@ class PanelView(ui.LayoutView):
                 raise ValueError("Leonof could not prepare a personalized image for this collectible.")
             details = self.collectible_details(item, settings)
             origin = "the shop. They don’t own this collectible." if shop else "their collection."
-            text = f"{event.user.mention} shared an item from {origin}"
+            text = f"{event.user.mention} shared an item from {origin}\n\n{details}"
             if caption:
                 text += f"\n\n{caption}"
-            view = message_view(f"{text}\n{details}", image=image)
+            view = message_view(text, image=image)
             actions = ui.ActionRow()
             if collection := item["collection_key"]:
                 actions.add_item(ShopBrowseButton("collection", ShopBrowseButton.link_key(self.guild.id, collection)))
                 if item["series_number"] is not None:
-                    key = ShopBrowseButton.link_key(self.guild.id, collection, item["series_number"])
-                    actions.add_item(ShopBrowseButton("series", key))
+                    actions.add_item(ShopBrowseButton.for_series(self.guild.id, collection, item["series_number"]))
             else:
                 actions.add_item(ShopBrowseButton())
             view.children[0].add_item(actions)
@@ -2563,13 +2568,19 @@ class PanelView(ui.LayoutView):
                 f"{count:,} item{'s' if count != 1 else ''}" for count in (len(collection_items), len(items))
             ]
             badge = self.unique_badge_emoji()
-            unique = f"{badge} Yes".lstrip() if items[0]["unique_series"] else "No"
-            text = (f"## {name}: Series {series}\n"
+            unique_series = items[0]["unique_series"]
+            unique = f"{badge} Yes".lstrip() if unique_series else "No"
+            text = (f"## {name}: Series {series}\n\n"
                     f"**Collection:** {name} ({collection_count})\n"
                     f"**Series:** {series} ({series_count})\n"
                     f"**Unique:** {unique}")
+            if not unique_series and (completion_role := await db.series_role(collection, series)):
+                text += f"\n**Completion role:** <@&{completion_role}>"
+            text += "\n\n-# Preview totals include drafts and unlisted items."
             if body:
-                text += f"\n{body}"
+                text += f"\n\n{body}"
+            if len(text) > 4000:
+                raise ValueError("Shorten the message so the series preview fits in 4,000 characters.")
             image = await load_series_preview(
                 self.bot.media_dir, self.guild.id, items[:limit], unique_emoji=badge,
                 budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET), layout=layout,
@@ -2581,8 +2592,7 @@ class PanelView(ui.LayoutView):
                     users=False, everyone=False, replied_user=False,
                 )
                 view = message_view(text, image=image)
-                key = ShopBrowseButton.link_key(self.guild.id, collection, series)
-                view.children[0].add_item(ui.ActionRow(ShopBrowseButton("series", key)))
+                view.children[0].add_item(ui.ActionRow(ShopBrowseButton.for_series(self.guild.id, collection, series)))
                 post = await channel.send(view=view, file=image, allowed_mentions=mentions, nonce=event.id)
             finally:
                 image.close()
@@ -2990,18 +3000,24 @@ class PanelView(ui.LayoutView):
             win = await self.cog.showcase.winning_post(self.guild.id, member.id, value)
             if win is None:
                 raise ValueError("This showcase win is unavailable.")
-            source_id, votes = win
+            source_id = win["source_id"]
             link = f"https://discord.com/channels/{self.guild.id}/{source_id}/{value}"
-            return "Showcase winner", (f"{member.mention} won the showcase.\n**Votes:** {votes:,}\n"
-                                       f"[View winning post]({link})")
+            currency_award = win["currency_award"]
+            bonus = self.cog.showcase.currency_label(self.guild.id, currency_award) if currency_award else None
+            return winner_text(
+                member.mention, source_id, link, votes=win["votes"], award=win["award"],
+                per_channel=win["winner_per_channel"], currency_bonus=bonus,
+            )
         collection, series = value
-        name, owned, total, _ = await DbCurrency(self.bot.db, self.guild.id).series_progress(
+        name, owned, total, role_id = await DbCurrency(self.bot.db, self.guild.id).series_progress(
             member.id, collection, series,
         )
         if not total or owned != total:
             raise ValueError("You need all published items in this series to share the milestone.")
-        return "Series complete", (f"{member.mention} completed **{title(name)}**, series **{series}**.\n"
-                                   f"**Collectibles:** {total:,}")
+        text = f"{member.mention} completed **{title(name)}**, series **{series}**.\n\n**Collectibles:** {total:,}"
+        if role_id:
+            text += f"\n**Completion role:** <@&{role_id}>"
+        return "Series complete", text
 
     async def show_milestone(self, interaction):
         async def details(actor):
@@ -3026,6 +3042,11 @@ class PanelView(ui.LayoutView):
                 if caption:
                     text += f"\n\n{caption}"
                 view = message_view(f"## {heading}\n{text}", thumbnail=member.display_avatar.url)
+                kind, value = self.milestone
+                if kind == "series":
+                    collection, series = value
+                    browse = ShopBrowseButton.for_series(self.guild.id, collection, series)
+                    view.children[0].add_item(ui.ActionRow(browse))
                 subject = "the level milestone" if self.member_id is not None else "your milestone"
                 return subject, view, None
 

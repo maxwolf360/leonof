@@ -73,8 +73,10 @@ class MilestoneTest(unittest.IsolatedAsyncioTestCase):
         guild.get_channel_or_thread = {origin.id: origin, destination.id: destination}.get
         bot = SimpleNamespace(db=object(), guild_settings={guild.id: {}})
         panel = Panel(bot)
-        panel.showcase.settings = AsyncMock(return_value={"enabled": True})
-        panel.showcase.winning_post = AsyncMock(return_value=(30, 8))
+        panel.showcase.settings = AsyncMock(return_value={"enabled": True, "award": 90, "currency_award": 50})
+        panel.showcase.winning_post = AsyncMock(return_value={
+            "source_id": 30, "votes": 8, "winner_per_channel": True, "award": 25, "currency_award": 10,
+        })
         bot.get_cog = {"Panel": panel}.get
         event = SimpleNamespace(
             id=44, client=bot, guild=guild, guild_id=guild.id, user=SimpleNamespace(id=12),
@@ -105,3 +107,9 @@ class MilestoneTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(sent["view"], discord.ui.LayoutView)
         self.assertTrue(sent["view"].has_components_v2())
         self.assertEqual(sent["allowed_mentions"].to_dict(), {"parse": []})
+        text = next(item.content for item in sent["view"].walk_children() if isinstance(item, discord.ui.TextDisplay))
+        self.assertIn("<#30>", text)
+        self.assertIn("**Votes:** 8", text)
+        self.assertIn("**Bonus reputation points:** 25", text)
+        self.assertIn("**Bonus currency:** 10 $$", text)
+        self.assertIn("https://discord.com/channels/20/30/43", text)
