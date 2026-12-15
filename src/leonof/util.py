@@ -31,8 +31,8 @@ class ArgHandler:
         self.parser.add_argument(
             "command",
             nargs="?",
-            choices=("update-schema", "migrate-media"),
-            help="Update the PostgreSQL schema or copy collectibles from Discord to disk. Omit to start the bot.",
+            choices=("update-schema",),
+            help="Initialize or upgrade the PostgreSQL schema and exit. Omit to start the bot.",
         )
         self.parser.add_argument(
             "-c", "--config",

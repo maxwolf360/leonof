@@ -2241,7 +2241,7 @@ class PanelView(ui.LayoutView):
         own_collection = self.page == "collection" and item["owned"]
         owner = collectible_owner(self._interaction.user) if own_collection else None
         budget = COLLECTIBLE_UPLOAD_BUDGET - sum(file.fp.getbuffer().nbytes for file in self.image_files)
-        image = await self.load_collectible_image(item, owner, budget=budget)
+        image = await self.load_collectible_image(item, owner, budget=budget, shop_preview=shop)
         if isinstance(image, discord.File):
             self.image_files.append(image)
         if image is not None:
@@ -2368,11 +2368,11 @@ class PanelView(ui.LayoutView):
 
         await self.share_to_channel(event, channel_id, body, prepare, attach_files=True, log_feature="collectibles")
 
-    async def load_collectible_image(self, item, owner=None, *, budget=COLLECTIBLE_UPLOAD_BUDGET):
+    async def load_collectible_image(self, item, owner=None, *, budget=COLLECTIBLE_UPLOAD_BUDGET, shop_preview=False):
         unique = item.get("unique_series", False)
         return await load_collectible_image(
             self.bot.media_dir, self.guild.id, item, owner, unique=unique,
-            unique_emoji=self.unique_badge_emoji() if unique else "", budget=budget,
+            unique_emoji=self.unique_badge_emoji() if unique else "", budget=budget, shop_preview=shop_preview,
         )
 
     def series_preview_button(self, db, items):

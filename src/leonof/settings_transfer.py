@@ -363,9 +363,7 @@ async def preview_settings(db, guild, snapshots, document, selected):
                     )
         changes, references = {}, {}
         for key, value in section.items():
-            if feature == "currency" and key in {
-                "points_per_currency", "collectible_diffuse_shadow", "media_channel_id",
-            }:
+            if feature == "currency" and key in {"points_per_currency", "collectible_diffuse_shadow"}:
                 continue  # Retired settings in older exports.
             if key not in RULES[feature]:
                 raise ValueError(f"Unknown setting {ascii(key)[:100]} in {feature_name}.")

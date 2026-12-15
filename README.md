@@ -146,8 +146,6 @@ The updater commits the migration and version together. It uses PostgreSQL advis
 
 Leonof saves original collectible uploads under `~/.local/share/leonof/media` by default. To use another location, set an absolute path in the `[bot]` table of `leonof.toml`, for example `media_dir = "/var/lib/leonof/media"` under systemd. The service user needs write access to the directory. Back up PostgreSQL and the media directory together, and restore both when moving hosts. Superseded originals remain on disk.
 
-If upgrading from Discord channel storage, stop all Leonof instances and back up PostgreSQL. With the new release installed, run `leonof migrate-media` as the service user with the same configuration the bot will use. The bot token must still have access to the storage posts and permission to read the channel history. If any downloads fail, correct the reported problem and rerun the command. It resumes with the items that still point to Discord. Start Leonof after the command succeeds and check that collectibles display. Keep the old posts until the new media directory is backed up.
-
 ## Register slash commands
 
 Once Leonof is online, the bot owner can run `$globalsync` to register slash commands. Run it after upgrades that add, change, or retire commands. If you previously registered commands in an individual server, run `$localsync` there to update those registrations.

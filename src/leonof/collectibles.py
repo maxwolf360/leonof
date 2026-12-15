@@ -15,6 +15,8 @@ DEFAULT_UNIQUE_BADGE_EMOJI = "✨"
 ARTWORK_FORMAT = "WEBP" if features.check("webp") else "PNG"
 THUMBNAIL_SIZE = (1024, 1024)
 PORTRAIT_SIZE = (700, 980)
+SHOP_THUMBNAIL_SIZE = (768, 768)
+SHOP_PORTRAIT_SIZE = (550, 770)
 HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
 VERTICAL_ALIGNMENT = {"top": 0.0, "center": 0.5, "bottom": 1.0}
 MAX_ARTWORK_PIXELS = 32_000_000
@@ -220,6 +222,7 @@ def tilt_artwork(image, tilt_x, tilt_y, *, rotation=0):
 def render_collectible_artwork(
     artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
     crop=False, alignment=("center", "center"), gloss=0, tilt_x=0, tilt_y=0, drop_shadow=True, rotation=0,
+    shop_preview=False,
 ):
     try:
         with Image.open(BytesIO(artwork)) as source:
@@ -230,12 +233,13 @@ def render_collectible_artwork(
                 return None
             if crop:
                 horizontal, vertical = alignment
+                size = SHOP_PORTRAIT_SIZE if shop_preview else PORTRAIT_SIZE
                 image = ImageOps.fit(
-                    ImageOps.exif_transpose(source).convert("RGBA"), PORTRAIT_SIZE, Image.Resampling.LANCZOS,
+                    ImageOps.exif_transpose(source).convert("RGBA"), size, Image.Resampling.LANCZOS,
                     centering=(HORIZONTAL_ALIGNMENT[horizontal], VERTICAL_ALIGNMENT[vertical]),
                 )
             else:
-                source.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
+                source.thumbnail(SHOP_THUMBNAIL_SIZE if shop_preview else THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
                 image = ImageOps.exif_transpose(source).convert("RGBA")
     except (OSError, Image.DecompressionBombError):
         return None

@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import unittest
@@ -57,9 +58,9 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             colors = badge.getcolors(badge.width * badge.height)
             self.assertTrue(any(red > 180 and green > 100 and blue < 90 for _, (red, green, blue) in colors))
 
-    async def test_uploaded_media_keeps_the_original_and_renders_in_the_collection(self):
+    async def test_uploaded_media_renders_at_the_size_for_each_view(self):
         artwork = io.BytesIO()
-        Image.new("RGB", (120, 180), "gold").save(artwork, format="JPEG")
+        Image.new("RGB", (800, 1200), "gold").save(artwork, format="JPEG")
         image_bytes = artwork.getvalue()
         viewer = SimpleNamespace(id=11, display_name="Collector", name="collector.11")
         guild = SimpleNamespace(id=30)
@@ -85,11 +86,25 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             section = next(component for component in payload["components"][0]["components"]
                            if component["type"] == discord.ComponentType.section.value)
             self.assertEqual(section["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
-            expected = render_collectible_artwork(image_bytes, collectible_id(item), collectible_owner(viewer),
-                                                  gloss=70, tilt_x=-8, tilt_y=14, drop_shadow=False, rotation=-12)
+            expected = await asyncio.to_thread(
+                render_collectible_artwork, image_bytes, collectible_id(item), collectible_owner(viewer),
+                gloss=70, tilt_x=-8, tilt_y=14, drop_shadow=False, rotation=-12,
+            )
             self.assertEqual(request.files[0].fp.getvalue(), expected)
             with Image.open(request.files[0].fp) as rendered:
                 self.assertEqual((rendered.format, rendered.mode), (expected_format, "RGBA"))
+
+        for crop, size in ((False, (512, 768)), (True, (550, 770))):
+            with self.subTest(crop=crop):
+                shop = PanelView(view.cog, interaction, "shop")
+                shop_item = dict(item, crop_artwork=crop, gloss=0, tilt_x=0, tilt_y=0, rotation=0)
+                await shop.show_item(shop_item, "Collectible", None, None, 0)
+                image, = shop.image_files
+                try:
+                    with Image.open(image.fp) as rendered:
+                        self.assertEqual(rendered.size, size)
+                finally:
+                    image.close()
 
     async def test_only_the_owner_can_share_a_personalized_collectible_from_the_collection(self):
         owner = SimpleNamespace(id=123456789012345678, display_name="Collector", name="collector.11")

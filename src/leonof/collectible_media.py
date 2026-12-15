@@ -53,7 +53,7 @@ def collectible_owner(member):
 
 async def load_collectible_image(
     media_dir, guild_id, item, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
-    budget=COLLECTIBLE_UPLOAD_BUDGET,
+    budget=COLLECTIBLE_UPLOAD_BUDGET, shop_preview=False,
 ):
     def prepare():
         key = item["image"]
@@ -65,6 +65,7 @@ async def load_collectible_image(
             alignment=(item.get("horizontal_alignment", "center"), item.get("vertical_alignment", "center")),
             gloss=item.get("gloss", 0), tilt_x=item.get("tilt_x", 0), tilt_y=item.get("tilt_y", 0),
             drop_shadow=item.get("drop_shadow", True), rotation=item.get("rotation", 0),
+            shop_preview=shop_preview,
         )
         if rendered is not None and len(rendered) <= budget:
             return discord.File(BytesIO(rendered), filename=f"{stem}.{ARTWORK_FORMAT.lower()}")
