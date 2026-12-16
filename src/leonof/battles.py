@@ -131,8 +131,10 @@ def battle_entries(battle):
     )
 
 
-def battle_collectible_label(member_id, item):
+def battle_collectible_label(member_id, item, *, is_test):
     title = discord.utils.escape_markdown(item["title"])
+    if is_test and not item.get("owner"):
+        return f"**{title}** representing <@{member_id}>"
     return f"**{title}** from <@{member_id}>'s collection"
 
 
@@ -168,7 +170,7 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$"):
     is_test = battle.get("is_test", True)
     prize = battle.get("winner_prize", 0)
     heading = "Test collectible battle" if is_test else "Collectible battle"
-    matchup = "\n".join(battle_collectible_label(member, item) for member, item in entries)
+    matchup = "\n".join(battle_collectible_label(member, item, is_test=is_test) for member, item in entries)
     text = f"## {heading}\n{matchup}"
     if closed:
         first, second = battle["first_votes"], battle["second_votes"]
@@ -193,6 +195,9 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$"):
         deadline = discord.utils.format_dt(battle["ends_at"], "R")
         votes_notice = "Voter names will be posted in the thread." if battle["reveal_voters"] else "Votes are private."
         text += f"\n\nVoting closes {deadline}. {votes_notice}"
+        text += "\nClick your choice again to remove your vote."
+        if is_test:
+            text += "\nParticipants can vote in test battles."
         if prize and not is_test:
             text += f"\n**Winner’s prize:** {amount_label(prize, {'symbol': currency_symbol})} (payout limits apply)"
     if is_test:
@@ -279,6 +284,7 @@ class Battles:
 
     async def create_round(self, settings, channel, member_ids, items, duration, *, is_test, scheduled=False):
         emoji = self.currency_settings(channel.guild.id).get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
+        # Save the badge details and effects used when posting or rebuilding this matchup.
         snapshots = [
             Jsonb({key: item[key] for key in ITEM_FIELDS} | {"owner": item.get("owner"), "unique_emoji": emoji})
             for item in items
@@ -454,11 +460,24 @@ class Battles:
                 await log_activity(self.bot, guild, "battles", f"Started collectible battle {battle['battle_id']}.")
 
     async def vote(self, guild_id, battle_id, message_id, voter_id, choice):
-        cur = await self.db.execute("SELECT record_battle_vote(%s, %s, %s, %s, %s::smallint)",
-                                    (guild_id, battle_id, message_id, voter_id, choice))
-        (status,) = await cur.fetchone()
+        cur = await self.db.execute(
+            """SELECT record_battle_vote(guild_id, battle_id, %(message)s, %(voter)s, %(choice)s::smallint),
+                      CASE WHEN %(choice)s = 1 THEN first_item->>'title' ELSE second_item->>'title' END
+               FROM battles WHERE (guild_id, battle_id) = (%(guild)s, %(battle)s)""",
+            {"message": message_id, "voter": voter_id, "choice": choice, "guild": guild_id, "battle": battle_id},
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return "This battle is unavailable."
+        status, title = row
+        if status in ("recorded", "changed"):
+            name = f"**{discord.utils.escape_markdown(title)}**"
+            suffix = "You may change your vote until voting closes."
+            if status == "recorded":
+                return f"🗳️ Vote for {name} recorded. {suffix}"
+            return f"🔁 Vote changed to {name}. {suffix}"
         return {
-            "accepted": "Vote recorded. You can change your vote until voting closes.",
+            "removed": "❌ Vote removed. You may vote again before voting closes.",
             "unavailable": "This battle is unavailable.",
             "closed": "Voting has closed for this battle.",
             "entrant": "Participants in the battle do not get a vote.",
@@ -516,7 +535,7 @@ class Battles:
 
     async def post_entries(self, thread, battle):
         for choice, (member, item) in enumerate(battle_entries(battle), start=1):
-            text = f"## {battle_collectible_label(member, item)}"
+            text = f"## {battle_collectible_label(member, item, is_test=battle['is_test'])}"
             if label := collectible_id(item):
                 text += f"\n**Collectible ID:** {discord.utils.escape_markdown(label)}"
             if item["description"].strip():
@@ -534,7 +553,7 @@ class Battles:
         for choice, voter in await cur.fetchall():
             votes[choice].append(f"<@{voter}>")
         for choice, (member, item) in enumerate(battle_entries(battle), start=1):
-            heading = f"Votes for {battle_collectible_label(member, item)}"
+            heading = f"Votes for {battle_collectible_label(member, item, is_test=battle['is_test'])}"
             mentions = votes[choice]
             for start in range(0, max(1, len(mentions)), 80):
                 names = ", ".join(mentions[start:start + 80]) or "None"
@@ -650,7 +669,7 @@ class Battles:
                 continue
             async with self.guild_locks[guild.id]:
                 try:
-                    # The admin panel may have updated the battle while the lock was held.
+                    # Reload under the guild lock in case the admin panel updated this battle.
                     async with self.db.cursor(row_factory=dict_row) as cur:
                         await cur.execute("SELECT * FROM battles WHERE guild_id = %s AND battle_id = %s",
                                           (guild.id, battle["battle_id"]))

@@ -49,7 +49,8 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
             "ends_at": discord.utils.utcnow() + timedelta(minutes=5), "closed_at": None, "reveal_voters": True,
             "first_votes": None, "second_votes": None, "minimum_votes": 1,
         }
-        service = SimpleNamespace(vote=AsyncMock(return_value="Vote recorded."))
+        confirmation = "🗳️ Vote for **Second** recorded. You may change your vote until voting closes."
+        service = SimpleNamespace(vote=AsyncMock(return_value=confirmation))
         user = SimpleNamespace(id=13, bot=False, system=False)
         event = SimpleNamespace(
             client=SimpleNamespace(get_cog={"Panel": SimpleNamespace(battles=service)}.get),

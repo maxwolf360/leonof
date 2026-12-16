@@ -157,10 +157,10 @@ Once Leonof is online, the bot owner can run `$globalsync` to register slash com
 - **`/points`**, **`/leaderboard`**, and **`/pointrules`** open their private views directly. Use **Share** to post your points or the leaderboard in a channel you choose, with an optional message.
 - **`/wallet`**, **`/shop`**, and **`/collection`** open the wallet, shop, and personal collection privately.
 - **`/admin`** opens the private **Admin dashboard**. **Feature switches** and **Configure features** list the same features.
-- **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to update the shortcuts after settings change.
+- **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to pick up shortcut or layout changes.
 - **Publish admin dashboard** posts the admin shortcuts and server icon. Each button checks administrator permission when clicked and opens its view privately. Dismiss the private view to return to the post. Both publishing forms accept optional introductory text, and the buttons work after a restart.
 
-Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and showcase emoji IDs before importing into another server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, and showcase history.
+Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and showcase emoji IDs before importing into another server. Selected battle collections must already exist in the destination server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, showcase history, and battle results.
 
 If a moderation list exceeds the dashboard’s field limit, the export names the omitted field. When the link policy or content blocklist is incomplete, the destination keeps all settings for those rules and keeps its moderation switch. Copy omitted rules manually in the destination server’s admin dashboard and shorten each list to fit.
 
@@ -199,7 +199,7 @@ Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation*
 
 Use **Moderate member** in Moderation to remove a post, warn a member, or do both. Supply a message ID from the current channel or a message link from this server to remove the selected member’s post and the reputation and posting or media activity points they earned from it. Leave **Warn member** unchecked for a quiet removal, or check it to post a public warning with a mention of the member and an optional note.
 
-The `/moderate` command has the same options. Select a `member` and provide `message_id` for quiet removal, set `warn` to `True` for a public warning, or do both. Add an optional `note` to the warning. A warning goes to the post’s channel if you supply a post, or the current channel otherwise. Both actions require **Manage Messages** in the target channel.
+The `/moderate` command has the same options. Select a `member` and provide `message_id` for quiet removal, set `warn` to `True` for a public warning, or do both. The optional `note` appears below the warning. A warning goes to the post’s channel if you supply a post, or the current channel otherwise. Post removal details go to the moderator privately. Both actions require **Manage Messages** in the target channel.
 
 ### Leonof activity log
 
@@ -235,7 +235,7 @@ Use **Publish showcase rules** to post the current rules in the results channel 
 
 Enable **Currency and shop** and set the name and symbol in **Currency settings**. The default is Double Dollars (`$$`). Members can claim payday from **My wallet**, `/payday`, or a published dashboard with a claim button.
 
-Turning off **Currency and shop** hides its sections on the private dashboard and blocks member access through slash commands, published buttons, and existing views. Leonof keeps wallet balances and collectible ownership so members can use them again when the feature is enabled.
+Turning off **Currency and shop** hides its sections on the private dashboard and blocks member access through slash commands, published dashboard buttons, and existing dashboard views. Leonof keeps wallet balances and collectible ownership so members can use them again when the feature is enabled.
 
 - **Edit payday** sets the base amount, reset hour (0–23), and time zone. The default reset is midnight UTC. A base amount of zero turns off payday.
 - **Activity points for full bonus** adds up to five currency units based on points earned in the previous payday window. Leonof rounds down to whole units. With a threshold of 50, 30 points earn three units and 50 or more earn five. A threshold of zero turns off the bonus.
@@ -285,18 +285,20 @@ Use JPEG, PNG, WebP, or GIF. Each ZIP can contain up to 50 items, with limits of
 
 #### Collectible battles
 
-Open **Currency and shop → Collectible battles** in the admin dashboard. Enable battles, select a text channel, and set the minimum number of votes and whether to reveal voter names. Leonof needs permission to view the channel, send messages, read message history, attach files, and create and post in public threads.
+Open **Currency and shop → Collectible battles** in the admin dashboard. Enable battles, select a text channel, and set the minimum number of votes and whether to reveal voter names. Leonof needs permission to view the channel, send messages, read message history, attach files, and create and post in public threads. To keep discussion in threads, turn off **Send Messages** for members in the battle channel and allow **Send Messages in Threads**. [Discord thread permissions](https://docs.discord.com/developers/topics/permissions#inherited-permissions-threads)
 
-Buying a collectible opts members into battles by default. Members can join or leave from **My collection**, and later purchases respect that choice. Admins can use **Opt in member** to enroll someone directly.
+A purchase opts in a member who hasn’t set a battle preference. Members can join or leave from **My collection**, and later purchases respect that choice. Admins can use **Opt in member** to enroll someone directly.
 
 In **Edit battle settings**, check **Schedule automatic battles** and choose the number of days between battles. The first draw runs after you enable the schedule, and the default cadence is daily. Each scheduled battle closes voting when the next draw is due. If a manual or test battle is still open, the draw waits for it to end.
 
 Use **Edit eligible collections** to limit automatic draws to specific collections. Leave it blank to allow all collections and standalone items. Leonof chooses two opted-in members who currently own different eligible items. It counts appearances in the last 10 posted battles, or as many battles as there are eligible members if that number is higher. It favors members with fewer appearances, then those who have waited longest, and tries other pairings before skipping. Test battles do not affect the draw. If Leonof cannot find a valid matchup, it posts a skip notice in the battle channel without pinging anyone.
 
-Use **Start a paid battle** to choose two opted-in members, two different collectibles they own by ID or exact title, and a voting duration in seconds. **Start a test battle** accepts any two server members and collectibles for testing. Leonof posts the matchup and starts a discussion thread with each collectible’s artwork and details. A server can have one open battle at a time.
+Use **Start a paid battle** to choose two opted-in members, two different collectibles they own by ID or exact title, and a voting duration in seconds. **Start a test battle** lets you pair two server members with any two distinct collectibles. A server can have one open battle at a time.
+
+The matchup image uses the server’s collectible effects and collection overrides, with larger views in the discussion thread. Unique collectibles show their badge. The owner badge appears when the participant owns the collectible.
 
 In **Edit battle prizes**, set the winner’s prize for scheduled and paid manual battles. Set it to zero to disable prizes. Leonof pays at most one battle prize per server per day, resetting at midnight UTC. An optional per-member cap counts prizes over the configured rolling number of days. Members who reach a cap can still enter and win. Test battles, ties, and battles below the minimum vote count do not pay out. Prize and member-cap changes apply to newly opened battles.
 
-Members can vote or switch their vote before the deadline. Participants can vote in test battles. In other battles, voting is open to members outside the matchup. Leonof edits the matchup post with the final totals and payout outcome, and posts the voter lists in the thread if enabled. Prizes appear in the winner’s wallet history.
+Members can cast one vote before the deadline. Click the other collectible’s button to switch votes, or click your current choice again to remove your vote. Participants can vote in test battles. In other battles, voting is open to members outside the matchup. Votes and totals stay private until voting closes, and the battle post tells voters whether their names will be revealed. Leonof edits the matchup post with the final totals and payout outcome, and posts the voter lists in the thread if enabled. Prizes appear in the winner’s wallet history.
 
-Open **Battle results** from the member dashboard to rank collectibles or server members by wins. Use **My results** or select a server member to see how their individual collectibles performed. The rankings count completed scheduled and paid battles, including appearances in ties and rounds below the vote minimum.
+Open **Battle results** from the member dashboard to rank collectibles or server members by wins. Use **My results** or select a server member to see wins and appearances for each collectible they entered. The rankings include completed scheduled and manual prize battles regardless of payout. Ties and rounds below the vote minimum count as appearances.

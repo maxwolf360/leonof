@@ -3297,7 +3297,7 @@ class PanelView(ui.LayoutView):
             wins, battles = row["wins"], row["battles"]
             lines.append(f"{rank}. {name} — {wins:,} {'win' if wins == 1 else 'wins'} "
                          f"in {battles:,} {'battle' if battles == 1 else 'battles'}")
-        self.text("\n".join(lines) or "No completed battles yet.")
+        self.text("\n".join(lines) or "No ranked battle results yet.")
 
         async def rank_by(event, values):
             await self.open_page(
