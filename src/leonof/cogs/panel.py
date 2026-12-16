@@ -1816,7 +1816,7 @@ class PanelView(ui.LayoutView):
                   f"**Minimum votes:** {settings['minimum_votes']:,}\n"
                   f"**Reveal voters:** {'Yes' if settings['reveal_voters'] else 'No'}\n"
                   f"**Winner’s prize:** {prize}\n"
-                  f"**Member payout limit:** {member_limit}\n"
+                  f"**Max payouts per member:** {member_limit}\n"
                   "**Server payout limit:** One prize per day, resetting at midnight UTC")
         if enabled and settings["scheduled"] and (next_at := settings["scheduled_at"]):
             self.text(f"**Next scheduled battle:** {discord.utils.format_dt(next_at, 'f')}")
@@ -1863,7 +1863,7 @@ class PanelView(ui.LayoutView):
         async def configure_prizes(event, amount, limit, days):
             changes = {
                 "winner_prize": integer(amount, "Winner’s prize", maximum=MAX_CURRENCY_BALANCE),
-                "member_prize_limit": integer(limit, "Prizes per member"),
+                "member_prize_limit": integer(limit, "Max payouts per member"),
                 "member_prize_days": integer(days, "Rolling window (days)", minimum=1, maximum=MAX_BATTLE_DAYS),
             }
             await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
@@ -1920,7 +1920,7 @@ class PanelView(ui.LayoutView):
         ], configure_collections, summary="Leave blank to include all collections and standalone items.")
         prizes_form = self.form("Edit battle prizes", [
             (f"Winner’s prize ({currency_settings['symbol']})", text_input(settings["winner_prize"], limit=19)),
-            ("Prizes per member (0 disables limit)", text_input(cap, limit=10)),
+            ("Max payouts per member (0 = no member cap)", text_input(cap, limit=10)),
             ("Rolling window (days)", text_input(window, limit=4)),
         ], configure_prizes, summary="Set the prize to 0 to disable payouts.")
         opt_in_form = self.form("Opt in member", [("Member", ui.UserSelect())], opt_in)
