@@ -159,17 +159,17 @@ class Reputation(commands.Cog):
                 user = self.points_user(settings, member)
                 await user.award_reaction_activity(message, reaction_key)
 
-    async def revoke_warned_post(self, member, message_id):
+    async def revoke_post_awards(self, member, message_id):
         settings = self.settings_for(member.guild.id)
         user = self.points_user(settings, member)
         async with user.lock:
-            removed = await user.db_points.revoke_warned_post(member.id, message_id)
+            removed = await user.db_points.revoke_post_awards(member.id, message_id)
             if removed and any(removed) and settings.get("enabled"):
                 try:
                     await user.read_points()
                     await user.recalculate_roles(announce=False)
                 except (discord.HTTPException, ClientError, TimeoutError, Error):
-                    logger.exception(f"Could not update level roles for warned member {member.id}")
+                    logger.exception(f"Could not update level roles for member {member.id} after post removal")
             return removed
 
     async def recalculate_guild_roles(self, guild):

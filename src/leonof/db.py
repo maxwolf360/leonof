@@ -65,14 +65,14 @@ class DbReputationPoints():
                 (points_value, member_id, self.guild_id)
             )
 
-    async def record_warned_post(self, member_id, channel_id, message_id):
+    async def record_post_removal(self, member_id, channel_id, message_id):
         await self.db.execute(
             """INSERT INTO moderation_warned_posts (guild_id, message_id, channel_id, member_id)
                VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING""",
             (self.guild_id, message_id, channel_id, member_id),
         )
 
-    async def warned_post(self, member_id, channel_id, message_id):
+    async def post_removal(self, member_id, channel_id, message_id):
         cur = await self.db.execute(
             """SELECT reputation_removed FROM moderation_warned_posts
                WHERE (guild_id, message_id, channel_id, member_id) = (%s, %s, %s, %s)""",
@@ -80,7 +80,7 @@ class DbReputationPoints():
         )
         return await cur.fetchone()
 
-    async def revoke_warned_post(self, member_id, message_id):
+    async def revoke_post_awards(self, member_id, message_id):
         cur = await self.db.execute(
             """WITH warning AS MATERIALIZED (
                    SELECT guild_id, message_id, member_id FROM moderation_warned_posts

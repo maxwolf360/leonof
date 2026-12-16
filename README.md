@@ -197,7 +197,9 @@ Set rules in **Moderation** and enable the feature. Administrators, bots, and we
 
 Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation** in the activity log settings to record actions.
 
-Use `/warn` or **Warn member** in Moderation to post a warning with a mention of the member. Add an optional note to the warning. Supply a message ID from the current channel or a message link from this server to delete the selected member’s post and remove the reputation and posting or media activity points they earned from it. The warning goes to the post’s channel, or the current channel when you leave the message field blank. This action requires **Manage Messages** in the destination channel.
+Use **Moderate member** in Moderation to remove a post, warn a member, or do both. Supply a message ID from the current channel or a message link from this server to remove the selected member’s post and the reputation and posting or media activity points they earned from it. Leave **Warn member** unchecked for a quiet removal, or check it to post a public warning with a mention of the member and an optional note.
+
+The `/moderate` command has the same options. Select a `member` and provide `message_id` for quiet removal, set `warn` to `True` for a public warning, or do both. Add an optional `note` to the warning. A warning goes to the post’s channel if you supply a post, or the current channel otherwise. Both actions require **Manage Messages** in the target channel.
 
 ### Leonof activity log
 

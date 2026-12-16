@@ -565,7 +565,7 @@ class PanelForm(ui.Modal):
         if summary:
             self.add_item(ui.TextDisplay(summary))
         for name, item in fields:
-            if not isinstance(item, (ui.TextInput, ui.FileUpload)):
+            if not isinstance(item, (ui.TextInput, ui.FileUpload, ui.Checkbox)):
                 item.required = item.min_values > 0
             self.add_item(ui.Label(text=name, component=item))
 
@@ -573,7 +573,10 @@ class PanelForm(ui.Modal):
         return await self.check(interaction)
 
     async def on_submit(self, interaction):
-        values = [item.value if isinstance(item, ui.TextInput) else item.values for _, item in self.fields]
+        values = [
+            item.value if isinstance(item, (ui.TextInput, ui.Checkbox)) else item.values
+            for _, item in self.fields
+        ]
         await self.submit(interaction, *values)
 
 
@@ -1485,17 +1488,21 @@ class PanelView(ui.LayoutView):
             *action_fields("content"),
         ], content))
 
-        async def warn(event, members, message_id, note):
+        async def moderate(event, members, message_id, warn, note):
             moderation = self.bot.get_cog("Moderation")
-            return await moderation.warn_member(event.user, members[0], event.channel_id, message_id, note)
+            return await moderation.moderate_member(
+                event.user, members[0], event.channel_id, message_id, note, warn=warn,
+            )
 
-        self.section("**Warn a member**\nPost a warning and optionally remove one of their posts.",
-                     self.form("Warn member", [
+        self.section("**Moderate a member**\nRemove a post and its points, issue a public warning, or do both.",
+                     self.form("Moderate member", [
                          ("Member", ui.UserSelect()),
-                         ("Message ID or link (optional)", text_input(limit=200, required=False)),
-                         ("Note to member (optional)",
+                         ("Message ID or link", text_input(limit=200, required=False)),
+                         ("Warn member", ui.Checkbox()),
+                         ("Warning note (optional)",
                           text_input(limit=WARNING_NOTE_LIMIT, paragraph=True, required=False)),
-                     ], warn, private_response=True))
+                     ], moderate, summary="Supply a message ID or link to remove a post. "
+                                         "Check Warn member to post a public warning.", private_response=True))
 
         async def pre_ban(event, value, reason):
             user_id = integer(value, "Discord user ID", minimum=1, maximum=2**64 - 1)

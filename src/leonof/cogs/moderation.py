@@ -257,26 +257,34 @@ class Moderation(commands.Cog):
         await log_activity(self.bot, guild, "moderation",
                            f"{moderator.mention} banned user `{user_id}` by ID{detail}")
 
-    @app_commands.command(name="warn", description="Warn a member and optionally remove one of their posts")
+    @app_commands.command(name="moderate", description="Remove a post and its points, warn a member, or do both")
     @app_commands.guild_only()
     @app_commands.default_permissions(manage_messages=True)
-    @app_commands.describe(user="Member to warn", message_id="Message ID in this channel or a Discord message link",
-                           note="Optional message to include with the warning")
-    async def warn(self, interaction: discord.Interaction, user: discord.Member,
-                   message_id: str | None = None, note: str | None = None):
+    @app_commands.describe(
+        member="Member to moderate",
+        message_id="Message ID in this channel or a Discord message link",
+        warn="Post a public warning and ping the member (defaults to False)",
+        note="Optional message to include when warning the member",
+    )
+    async def moderate_command(
+        self, interaction: discord.Interaction, member: discord.Member,
+        message_id: str | None = None, warn: bool = False, note: str | None = None,
+    ):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            result = await self.warn_member(interaction.user, user, interaction.channel_id, message_id, note)
+            result = await self.moderate_member(
+                interaction.user, member, interaction.channel_id, message_id, note, warn=warn,
+            )
         except ValueError as error:
             result = str(error)
         except Error:
-            logger.exception(f"Could not complete a warning in guild {interaction.guild_id}")
-            result = "Could not complete the warning. Try again."
+            logger.exception(f"Could not complete a moderation action in guild {interaction.guild_id}")
+            result = "Could not complete the moderation action. Try again."
         await interaction.edit_original_response(
             view=message_view(result), allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    async def warning_target(self, moderator, channel_id, message_id):
+    async def moderation_target(self, moderator, channel_id, message_id, *, warn):
         guild = moderator.guild
         target = None
         if message_id:
@@ -292,38 +300,44 @@ class Moderation(commands.Cog):
         try:
             channel = guild.get_channel_or_thread(channel_id) or await guild.fetch_channel(channel_id)
         except (discord.HTTPException, discord.InvalidData, ClientError, TimeoutError):
-            raise ValueError("Leonof couldn’t access the warning channel.") from None
+            raise ValueError("Leonof couldn’t access that channel.") from None
         if not isinstance(channel, discord.abc.Messageable) or guild.me is None:
-            raise ValueError("Choose a channel where Leonof can post a warning.")
+            raise ValueError("Choose a channel Leonof can access.")
         permissions = channel.permissions_for(moderator)
         if not (permissions.view_channel and permissions.manage_messages):
-            raise ValueError("You need Manage Messages permission in the warning channel.")
+            raise ValueError("You need Manage Messages permission in that channel.")
         if isinstance(channel, discord.Thread) and channel.is_private() and not permissions.manage_threads:
             try:
                 await channel.fetch_member(moderator.id)
             except (discord.HTTPException, ClientError, TimeoutError):
                 raise ValueError("Choose a private thread you’ve joined.") from None
         bot_permissions = channel.permissions_for(guild.me)
-        threaded = isinstance(channel, discord.Thread)
-        can_send = bot_permissions.send_messages_in_threads if threaded else bot_permissions.send_messages
-        if not bot_permissions.view_channel or not can_send or (threaded and channel.locked
-                                                               and not bot_permissions.manage_threads):
-            raise ValueError("Leonof needs permission to send messages in the warning channel.")
+        if not bot_permissions.view_channel:
+            raise ValueError("Leonof needs permission to view that channel.")
+        if warn:
+            if isinstance(channel, discord.Thread):
+                can_send = bot_permissions.send_messages_in_threads and (
+                    not channel.locked or bot_permissions.manage_threads
+                )
+            else:
+                can_send = bot_permissions.send_messages
+            if not can_send:
+                raise ValueError("Leonof needs permission to send messages in that channel to post a warning.")
         return channel, target
 
-    async def remove_warned_post(self, member, channel, message_id):
+    async def remove_member_post(self, member, channel, message_id):
         key = (member.guild.id, message_id)
         points = DbReputationPoints(self.bot.db, member.guild.id)
         try:
             message = await channel.fetch_message(message_id)
         except discord.NotFound:
-            row = await points.warned_post(member.id, channel.id, message_id)
+            row = await points.post_removal(member.id, channel.id, message_id)
             if row is None:
                 raise ValueError(
                     "Couldn’t find that message. Use a message link for a post in another channel."
                 ) from None
             if row[0] is not None:
-                raise ValueError("A warning already removed this post.") from None
+                raise ValueError("Leonof already removed this post and handled its points.") from None
         except (discord.HTTPException, ClientError, TimeoutError):
             raise ValueError("Leonof couldn’t read that message.") from None
         else:
@@ -331,8 +345,8 @@ class Moderation(commands.Cog):
                 raise ValueError("That message was written by a different member.")
             if not channel.permissions_for(member.guild.me).manage_messages:
                 raise ValueError("Leonof needs Manage Messages permission to delete that post.")
-            # Save the verified target so an interrupted warning can resume after deletion.
-            await points.record_warned_post(member.id, channel.id, message_id)
+            # Save the verified target so an interrupted removal can resume after deletion.
+            await points.record_post_removal(member.id, channel.id, message_id)
             already_rejected = key in self.rejected
             self.rejected.setdefault(key, None)
             try:
@@ -347,49 +361,56 @@ class Moderation(commands.Cog):
         try:
             reputation = self.bot.get_cog("Reputation")
             if reputation is not None:
-                removed = await reputation.revoke_warned_post(member, message_id)
+                removed = await reputation.revoke_post_awards(member, message_id)
             else:
-                removed = await points.revoke_warned_post(member.id, message_id)
+                removed = await points.revoke_post_awards(member.id, message_id)
         except Error as error:
-            logger.exception(f"Could not remove points for warned post {message_id} in guild {member.guild.id}")
+            logger.exception(f"Could not remove points for deleted post {message_id} in guild {member.guild.id}")
             raise ValueError(
                 "The post is gone. Retry with the same message ID or link to remove its points."
             ) from error
         if removed is None:
-            raise ValueError("A warning already removed this post.")
+            raise ValueError("Leonof already removed this post and handled its points.")
         return removed
 
-    async def warn_member(self, moderator, member, channel_id, message_id=None, note=None):
+    async def moderate_member(self, moderator, member, channel_id, message_id=None, note=None, *, warn):
         if not isinstance(moderator, discord.Member) or not isinstance(member, discord.Member):
             raise ValueError("Choose a member of this server.")
         guild = moderator.guild
         if member.guild.id != guild.id or member.id in (moderator.id, guild.owner_id) or member.bot or member.system:
             raise ValueError("Choose a different member of this server.")
         if moderator.id != guild.owner_id and moderator.top_role <= member.top_role:
-            raise ValueError("You can only warn members below your highest role.")
-        note = (note or "").strip()
+            raise ValueError("You can only moderate members below your highest role.")
+        message_id = (message_id or "").strip()
+        note = (note or "").strip() if warn else ""
+        if not warn and not message_id:
+            raise ValueError("Enter a message ID or link to remove a post, or enable the warning.")
         if len(note) > WARNING_NOTE_LIMIT:
             raise ValueError(f"Use up to {WARNING_NOTE_LIMIT:,} characters in the warning note.")
-        channel, message_id = await self.warning_target(moderator, channel_id, (message_id or "").strip())
-        text = f"{member.mention} was warned."
-        if note:
-            text += f" {note}"
-        details = ""
+        channel, message_id = await self.moderation_target(moderator, channel_id, message_id, warn=warn)
+        result = []
         if message_id is not None:
-            reputation, activity = await self.remove_warned_post(member, channel, message_id)
-            text += "\n\nTheir post was removed."
-            details = f"\nPost removed. Removed {reputation:,} reputation points and {activity:,} activity points."
-        try:
-            mentions = discord.AllowedMentions(users=[member], roles=False, everyone=False, replied_user=False)
-            post = await channel.send(view=message_view(text), allowed_mentions=mentions)
-            result = f"Warned {member.mention}. [View warning]({post.jump_url})"
-        except (discord.HTTPException, ClientError, TimeoutError):
-            result = f"Couldn’t post the warning for {member.mention}."
-        logged = f"{moderator.mention} requested a warning in {channel.mention}. {result}{details}"
+            reputation, activity = await self.remove_member_post(member, channel, message_id)
+            result.append(
+                f"Removed {member.mention}’s post and deducted "
+                f"{reputation:,} reputation points and {activity:,} activity points."
+            )
+        if warn:
+            text = f"{member.mention} was warned."
+            if note:
+                text += f"\n\n{note}"
+            try:
+                mentions = discord.AllowedMentions(users=[member], roles=False, everyone=False, replied_user=False)
+                post = await channel.send(view=message_view(text), allowed_mentions=mentions)
+                result.append(f"Warned {member.mention}. [View warning]({post.jump_url})")
+            except (discord.HTTPException, ClientError, TimeoutError):
+                result.append(f"Couldn’t post the warning for {member.mention}.")
+        confirmation = "\n".join(result)
+        logged = f"{moderator.mention} acted in {channel.mention}. {confirmation}"
         if note:
             logged += f" Note: {note}"
         await log_activity(self.bot, guild, "moderation", logged)
-        return result + details
+        return confirmation
 
     def message_settings(self, message):
         member = message.author
