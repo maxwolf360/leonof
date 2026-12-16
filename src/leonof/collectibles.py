@@ -340,49 +340,57 @@ def series_grid(thumbnails):
     return grid
 
 
-def series_fan(thumbnails, remaining):
+def series_fan(thumbnails, remaining, *, spacing=None):
     middle = (len(thumbnails) - 1) / 2
     tight_spread = len(thumbnails) > 5
-    step = round(max(image.width for image in thumbnails) * (0.46 if tight_spread else 0.65))
+    spacing = spacing if spacing is not None else (0.46 if tight_spread else 0.65)
+    # Rotate and composite at 2×, then downsample to smooth the edges.
+    samples = 2
+    step = round(max(image.width for image in thumbnails) * spacing * samples)
     layers = []
     for index, image in enumerate(thumbnails):
         offset = (index - middle) / max(2, middle)
         angle = -16 * offset
+        image = image.resize((image.width * samples, image.height * samples), Image.Resampling.BICUBIC)
         rotated = image.rotate(angle, Image.Resampling.BICUBIC, expand=True)
         face = rotated.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0).getbbox()
         left = index * step - rotated.width // 2
         # Overlap exposes the raised inner corners on a tighter fan.
         drop = 42 * offset**2 + (32 * offset**4 if tight_spread else 0)
-        top = round(drop) - (face[1] if face else 0)
+        top = round(drop * samples) - (face[1] if face else 0)
         layers.append((rotated, left, top))
 
     # Draw from right to left so each collectible overlaps the one to its right.
     layers.reverse()
     if remaining:
         image, x, y = layers[0]
-        face = image.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0)
+        face = image.getchannel("A")
         back = Image.new("RGBA", image.size, "#596c88")
+        back.paste("#23324a", mask=face.filter(ImageFilter.MinFilter(4 * samples + 1)))
         back.putalpha(face)
-        back.paste("#23324a", mask=face.filter(ImageFilter.MinFilter(5)))
-        layers[:0] = [(back, x + 8 * depth, y + 9 * depth) for depth in range(min(remaining, 3), 0, -1)]
+        layers[:0] = [
+            (back, x + 8 * samples * depth, y + 9 * samples * depth) for depth in range(min(remaining, 3), 0, -1)
+        ]
 
     left = min(x for _, x, _ in layers)
     top = min(y for _, _, y in layers)
     right = max(x + image.width for image, x, _ in layers)
     bottom = max(y + image.height for image, _, y in layers)
-    margin = 24
+    margin = 24 * samples
     preview = Image.new("RGBA", (right - left + 2 * margin, bottom - top + 2 * margin))
     for image, x, y in layers:
         preview.alpha_composite(image, (x - left + margin, y - top + margin))
-    return preview
+    return preview.resize((ceil(preview.width / samples), ceil(preview.height / samples)), Image.Resampling.BOX)
 
 
-def render_series_preview(thumbnails, *, layout="grid", series_total=None, budget=None, max_size=None):
+def render_series_preview(
+    thumbnails, *, layout="grid", series_total=None, budget=None, max_size=None, fan_spacing=None, lossless=False,
+):
     remaining = (series_total or len(thumbnails)) - len(thumbnails)
-    preview = series_fan(thumbnails, remaining) if layout == "fan" else series_grid(thumbnails)
+    preview = series_fan(thumbnails, remaining, spacing=fan_spacing) if layout == "fan" else series_grid(thumbnails)
     if max_size is not None:
         preview.thumbnail(max_size, Image.Resampling.LANCZOS)
-    options = {"quality": 85} if ARTWORK_FORMAT == "WEBP" else {}
+    options = {"quality": 85, "lossless": lossless} if ARTWORK_FORMAT == "WEBP" else {}
     output = BytesIO()
     preview.save(output, format=ARTWORK_FORMAT, **options)
     if budget is not None and output.tell() > budget:

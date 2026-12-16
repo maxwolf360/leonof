@@ -103,15 +103,17 @@ async def load_series_preview(media_dir, guild_id, items, *, unique_emoji, budge
     return discord.File(preview, filename=f"series-preview.{ARTWORK_FORMAT.lower()}")
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=64)
 def render_shop_series_preview(media_dir, guild_id, sources, series_total):
     thumbnails = [
         series_preview_thumbnail(
-            read_media(media_dir, guild_id, key), size=(160, 224) if alignment else (176, 224), alignment=alignment,
+            read_media(media_dir, guild_id, key), size=(300, 420) if alignment else (330, 420), alignment=alignment,
         )
         for key, alignment in sources
     ]
-    return render_series_preview(thumbnails, layout="fan", series_total=series_total, max_size=(320, 320)).getvalue()
+    return render_series_preview(
+        thumbnails, layout="fan", series_total=series_total, max_size=(640, 640), fan_spacing=0.52, lossless=True,
+    ).getvalue()
 
 
 async def load_shop_series_preview(media_dir, guild_id, items):
