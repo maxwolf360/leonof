@@ -112,7 +112,7 @@ def render_shop_series_preview(media_dir, guild_id, sources, series_total):
         for key, alignment in sources
     ]
     return render_series_preview(
-        thumbnails, layout="fan", series_total=series_total, max_size=(640, 640), fan_spacing=0.52, lossless=True,
+        thumbnails, layout="fan", series_total=series_total, max_size=(640, 640), fan_spacing=0.26, lossless=True,
     ).getvalue()
 
 
