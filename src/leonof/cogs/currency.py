@@ -44,6 +44,7 @@ class Purchase:
     price: int
     role_id: int | None
     balance: int
+    completion_bonus: int = 0
 
 
 @dataclass(frozen=True)
@@ -104,7 +105,7 @@ class Currency(commands.Cog):
         await LeonofGuildMember(self.bot.db, member, member.guild).async_init()
         await db.create_wallet(member.id)
 
-    async def announce_activity(self, member, amount, *, purchase=None, activity_bonus=0):
+    async def announce_activity(self, member, amount, *, purchase=None, activity_bonus=0, series_bonus=None):
         guild = member.guild
         settings = self.settings(guild.id)
         field = "payday_announcements_channel_id" if purchase is None else "shop_announcements_channel_id"
@@ -127,6 +128,11 @@ class Currency(commands.Cog):
                 item = items[0] if items else {}
                 title = discord.utils.escape_markdown(purchase.title)
                 text = f"💸 {member.mention} bought **{title}** for {value}!"
+                if series_bonus:
+                    name, series, bonus = series_bonus
+                    name = discord.utils.escape_markdown(name)
+                    text += (f"\n\n{member.mention} completed **{name}**, series **{series}**."
+                             f"\n**Completion bonus:** {amount_label(bonus, settings)}")
                 if (collection := item.get("collection_key")) and item["series_number"] is not None:
                     from leonof.cogs.panel import ShopBrowseButton
 
@@ -237,31 +243,50 @@ class Currency(commands.Cog):
         balance = (await db.wallet(member.id))["balance"]
         if balance < item["price"]:
             raise ValueError("You don’t have enough currency for this collectible.")
-        return Purchase(item_id, item["title"], item["price"], item["role_id"], balance)
+        completion_bonus = 0
+        if item["collection_key"] and not item["unique_series"]:
+            _, owned, total, _, bonus, paid = await db.series_progress(
+                member.id, item["collection_key"], item["series_number"],
+            )
+            if not paid and owned + 1 == total and balance - item["price"] + bonus <= MAX_CURRENCY_BALANCE:
+                completion_bonus = bonus
+        return Purchase(item_id, item["title"], item["price"], item["role_id"], balance, completion_bonus)
 
     async def confirm_purchase(self, member, quote):
         guild_id = member.guild.id
         db = self.db(guild_id)
         await self.ensure_wallet(member, db)
         try:
-            bought = await db.purchase(member.id, quote.item_id, quote.price, quote.role_id, quote.balance, quote.title)
+            transaction_id = await db.purchase(
+                member.id, quote.item_id, quote.price, quote.role_id, quote.balance, quote.title,
+            )
         except UniqueViolation:
-            bought = False
+            transaction_id = None
         except ForeignKeyViolation as error:
             if error.diag.constraint_name not in {
                 "currency_transactions_guild_id_item_id_fkey", "shop_purchases_guild_id_item_id_fkey",
             }:
                 raise
-            bought = False
-        if not bought:
+            transaction_id = None
+        if transaction_id is None:
             raise ValueError("Your wallet or the listing changed. Review a new purchase preview before confirming.")
         title = discord.utils.escape_markdown(quote.title)
-        value = amount_label(quote.price, self.settings(guild_id))
+        settings = self.settings(guild_id)
+        value = amount_label(quote.price, settings)
+        series_bonus = await db.series_bonus_for_purchase(member.id, transaction_id)
         await log_activity(self.bot, member.guild, "collectibles", f"{member.mention} bought {title} for {value}.")
-        await self.announce_activity(member, quote.price, purchase=quote)
+        await self.announce_activity(member, quote.price, purchase=quote, series_bonus=series_bonus)
+        status = f"Added **{title}** to your collection."
+        if series_bonus:
+            name, series, bonus = series_bonus
+            value = amount_label(bonus, settings)
+            status += (f"\n\nYou completed **{discord.utils.escape_markdown(name)}**, series **{series}**."
+                       f"\n**Completion bonus:** {value}")
+            await log_activity(self.bot, member.guild, "collectibles",
+                               f"{member.mention} earned {value} for completing {name}, series {series}.")
         if quote.role_id is not None and not await self.deliver_role(member, quote.item_id):
-            return f"Added **{title}** to your collection. You can retry the role grant from your collection."
-        return f"Added **{title}** to your collection."
+            status += "\n\nYou can retry the role grant from your collection."
+        return status
 
     async def deliver_role(self, member, item_id):
         db = self.db(member.guild.id)

@@ -164,16 +164,26 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
+    async def shop_collection_order(self):
+        cur = await self.db.execute(
+            """SELECT lower(replace(collection_name, ' ', '')) AS collection_key, min(item_id)
+               FROM shop_items WHERE guild_id = %s AND collection_name IS NOT NULL AND NOT draft
+               GROUP BY collection_key""",
+            (self.guild_id,),
+        )
+        return dict(await cur.fetchall())
+
     async def series_progress(self, member_id, collection_key, series_number, *, shareable=False):
         key = (collection_key, series_number)
         series = await self.series_progress_by_key(member_id, [key], shareable=shareable)
-        return series.get(key, (None, 0, 0, None))
+        return series.get(key, (None, 0, 0, None, 0, 0))
 
     async def series_progress_by_key(self, member_id, keys, *, shareable=False):
         collection_keys, series_numbers = zip(*keys)
         cur = await self.db.execute(
             """SELECT series.collection_key, series.series_number,
-                      min(item.collection_name), count(purchase.item_id), count(*), max(award.role_id)
+                      min(item.collection_name), count(purchase.item_id), count(*), max(award.role_id),
+                      COALESCE(max(bonus.amount), 0), COALESCE(max(paid.amount), 0)
                FROM unnest(%(collections)s::text[], %(numbers)s::int[]) AS series(collection_key, series_number)
                JOIN shop_items AS item ON (lower(replace(item.collection_name, ' ', '')), item.series_number) =
                                           (series.collection_key, series.series_number)
@@ -183,6 +193,12 @@ class DbCurrency:
                LEFT JOIN shop_series_roles AS award
                  ON (award.guild_id, award.collection_key, award.series_number) =
                     (item.guild_id, series.collection_key, series.series_number)
+               LEFT JOIN shop_series_bonuses AS bonus
+                 ON (bonus.guild_id, bonus.collection_key, bonus.series_number) =
+                    (item.guild_id, series.collection_key, series.series_number)
+               LEFT JOIN currency_transactions AS paid
+                 ON (paid.guild_id, paid.member_id, paid.series_bonus_id) =
+                    (item.guild_id, %(member)s, bonus.bonus_id)
                WHERE item.guild_id = %(guild)s AND NOT item.draft
                  AND (NOT %(shareable)s OR NOT EXISTS (
                      SELECT 1 FROM shop_unique_series AS unique_series
@@ -195,17 +211,40 @@ class DbCurrency:
              "guild": self.guild_id, "shareable": shareable},
         )
         return {
-            (key, number): (name, owned, total, role)
-            for key, number, name, owned, total, role in await cur.fetchall()
+            (key, number): (name, owned, total, role, bonus, paid)
+            for key, number, name, owned, total, role, bonus, paid in await cur.fetchall()
         }
 
-    async def series_role(self, collection_key, series_number):
+    async def series_rewards(self, collection_key, series_number):
         cur = await self.db.execute(
-            "SELECT role_id FROM shop_series_roles WHERE (guild_id, collection_key, series_number) = (%s, %s, %s)",
+            """WITH series(guild_id, collection_key, series_number) AS (VALUES (%s::bigint, %s::text, %s::int))
+               SELECT role_id, COALESCE(bonus.amount, 0) FROM series
+               LEFT JOIN shop_series_roles USING (guild_id, collection_key, series_number)
+               LEFT JOIN shop_series_bonuses AS bonus USING (guild_id, collection_key, series_number)""",
             (self.guild_id, collection_key, series_number),
         )
-        row = await cur.fetchone()
-        return row[0] if row else None
+        return await cur.fetchone()
+
+    async def save_series_bonus(self, collection_key, series_number, amount):
+        cur = await self.db.execute(
+            "SELECT shop_save_series_bonus(%s, %s, %s, %s)",
+            (self.guild_id, collection_key, series_number, amount),
+        )
+        return (await cur.fetchone())[0]
+
+    async def series_bonus_for_purchase(self, member_id, transaction_id):
+        cur = await self.db.execute(
+            """SELECT COALESCE(item.collection_name, bonus.collection_key), bonus.series_number, paid.amount
+               FROM currency_transactions AS paid
+               JOIN shop_series_bonuses AS bonus
+                 ON (bonus.guild_id, bonus.bonus_id) = (paid.guild_id, paid.series_bonus_id)
+               JOIN currency_transactions AS purchase
+                 ON (purchase.guild_id, purchase.transaction_id) = (paid.guild_id, paid.series_bonus_purchase_id)
+               LEFT JOIN shop_items AS item ON (item.guild_id, item.item_id) = (purchase.guild_id, purchase.item_id)
+               WHERE (paid.guild_id, paid.member_id, paid.series_bonus_purchase_id) = (%s, %s, %s)""",
+            (self.guild_id, member_id, transaction_id),
+        )
+        return await cur.fetchone()
 
     async def save_series_role(self, collection_key, series_number, role_id):
         if role_id is None:
@@ -365,15 +404,16 @@ class DbCurrency:
                        SELECT paid.guild_id, paid.member_id, paid.item_id, paid.role_id,
                               paid.role_id IS NOT NULL, charged.transaction_id
                        FROM paid JOIN charged USING (guild_id, member_id, item_id)
-                       RETURNING guild_id, member_id, item_id, role_id
+                       RETURNING guild_id, member_id, item_id, role_id, purchase_transaction_id
                    ), pending AS (
                        INSERT INTO shop_role_updates SELECT guild_id, member_id, role_id FROM recorded
                        WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING
                    )
-                   SELECT item_id FROM recorded""",
+                   SELECT purchase_transaction_id FROM recorded""",
                 (self.guild_id, item_id, price, role_id, title, member_id, balance),
             )
-            return await cur.fetchone() is not None
+            row = await cur.fetchone()
+            return row["purchase_transaction_id"] if row else None
 
     async def refundable_purchases(self, member_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
