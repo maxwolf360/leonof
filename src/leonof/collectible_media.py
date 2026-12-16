@@ -1,4 +1,5 @@
 import asyncio
+from functools import lru_cache
 from io import BytesIO
 from mimetypes import guess_extension
 
@@ -100,3 +101,29 @@ async def load_series_preview(media_dir, guild_id, items, *, unique_emoji, budge
     if preview.getbuffer().nbytes > budget:
         raise ValueError("The series preview exceeds this server’s upload limit.")
     return discord.File(preview, filename=f"series-preview.{ARTWORK_FORMAT.lower()}")
+
+
+@lru_cache(maxsize=128)
+def render_shop_series_preview(media_dir, guild_id, sources, series_total):
+    thumbnails = [
+        series_preview_thumbnail(
+            read_media(media_dir, guild_id, key), size=(160, 224) if alignment else (176, 224), alignment=alignment,
+        )
+        for key, alignment in sources
+    ]
+    return render_series_preview(thumbnails, layout="fan", series_total=series_total, max_size=(320, 320)).getvalue()
+
+
+async def load_shop_series_preview(media_dir, guild_id, items):
+    selected = sorted(items, key=lambda item: item["collectible_number"])[:3]
+    sources = tuple(
+        (item["image"], (item["horizontal_alignment"], item["vertical_alignment"]) if item["crop_artwork"] else None)
+        for item in selected
+    )
+    item_id = selected[0]["item_id"]
+    try:
+        preview = await asyncio.to_thread(render_shop_series_preview, media_dir, guild_id, sources, len(items))
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        logger.warning(f"Could not load a shop series preview for collectible {item_id} in guild {guild_id}: {error}")
+        return None
+    return discord.File(BytesIO(preview), filename=f"series-{item_id}-preview.{ARTWORK_FORMAT.lower()}")

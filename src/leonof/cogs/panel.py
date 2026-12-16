@@ -29,7 +29,8 @@ from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
 from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
 from leonof.collectible_media import (
-    COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image, load_series_preview, save_collectible_media,
+    COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image, load_series_preview,
+    load_shop_series_preview, save_collectible_media,
 )
 from leonof.collectibles import (
     DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES,
@@ -150,7 +151,7 @@ MESSAGE_CHANNELS = [
 NO_MENTIONS = discord.AllowedMentions.none()
 PANEL_TIMEOUT = 14 * 60
 PAGE_SIZE = 15
-SHOP_SERIES_PER_PAGE = 7
+SHOP_SERIES_PER_PAGE = 4
 COLLECTIBLES_PER_PAGE = 3
 # Reserve space for headings, status messages, and navigation within Discord's 4,000-character limit.
 COLLECTIBLE_PAGE_TEXT_BUDGET = 3600
@@ -2098,8 +2099,14 @@ class PanelView(ui.LayoutView):
             elif key in progress:
                 _, owned, total, role_id, bonus, paid = progress[key]
                 text += f"\n{series_progress_fields(owned, total, role_id, bonus, paid, settings)}"
+            preview = await load_shop_series_preview(self.bot.media_dir, self.guild.id, listings)
+            if preview is None:
+                self.text(text)
+            else:
+                self.image_files.append(preview)
+                self.section(text, ui.Thumbnail(preview, description=f"{item['collection_name']} series {key[1]}"))
             filters = replace(self.shop_filters, selected_series=key, series_page=self.index)
-            self.section(text, self.link("shop", "Browse series", shop_filters=filters))
+            self.row(self.link("shop", "Browse series", shop_filters=filters))
         self.collectible_page_controls(final)
 
     def shop_filter_select(self, field, values):

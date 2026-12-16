@@ -305,14 +305,25 @@ def render_collectible_artwork(
     return output.getvalue()
 
 
-def series_preview_thumbnail(artwork):
+def series_preview_thumbnail(artwork, *, size=None, alignment=None):
     with Image.open(BytesIO(artwork)) as source:
         if source.width * source.height > MAX_ARTWORK_PIXELS:
             raise ValueError("Artwork is too large to preview.")
-        image = ImageOps.exif_transpose(source).convert("RGBA")
-    width, height = SERIES_PREVIEW_CELL
-    image.thumbnail((width - 24, height - 24), Image.Resampling.LANCZOS)
-    return image
+        image = ImageOps.exif_transpose(source)
+    if image.mode not in ("RGB", "RGBA"):
+        image = image.convert("RGBA")
+    if size is None:
+        width, height = SERIES_PREVIEW_CELL
+        size = (width - 24, height - 24)
+    if alignment is not None:
+        horizontal, vertical = alignment
+        image = ImageOps.fit(
+            image, size, Image.Resampling.LANCZOS,
+            centering=(HORIZONTAL_ALIGNMENT[horizontal], VERTICAL_ALIGNMENT[vertical]),
+        )
+    else:
+        image.thumbnail(size, Image.Resampling.LANCZOS)
+    return image.convert("RGBA")
 
 
 def series_grid(thumbnails):
@@ -345,13 +356,15 @@ def series_fan(thumbnails, remaining):
         top = round(drop) - (face[1] if face else 0)
         layers.append((rotated, left, top))
 
+    # Draw from right to left so each collectible overlaps the one to its right.
+    layers.reverse()
     if remaining:
-        image, x, y = layers[-1]
+        image, x, y = layers[0]
         face = image.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0)
         back = Image.new("RGBA", image.size, "#596c88")
         back.putalpha(face)
         back.paste("#23324a", mask=face.filter(ImageFilter.MinFilter(5)))
-        layers[-1:-1] = [(back, x + 8 * depth, y + 9 * depth) for depth in range(min(remaining, 3), 0, -1)]
+        layers[:0] = [(back, x + 8 * depth, y + 9 * depth) for depth in range(min(remaining, 3), 0, -1)]
 
     left = min(x for _, x, _ in layers)
     top = min(y for _, _, y in layers)
@@ -364,9 +377,11 @@ def series_fan(thumbnails, remaining):
     return preview
 
 
-def render_series_preview(thumbnails, *, layout="grid", series_total=None, budget=None):
+def render_series_preview(thumbnails, *, layout="grid", series_total=None, budget=None, max_size=None):
     remaining = (series_total or len(thumbnails)) - len(thumbnails)
     preview = series_fan(thumbnails, remaining) if layout == "fan" else series_grid(thumbnails)
+    if max_size is not None:
+        preview.thumbnail(max_size, Image.Resampling.LANCZOS)
     options = {"quality": 85} if ARTWORK_FORMAT == "WEBP" else {}
     output = BytesIO()
     preview.save(output, format=ARTWORK_FORMAT, **options)
