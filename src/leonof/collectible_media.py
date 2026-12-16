@@ -132,14 +132,14 @@ async def load_shop_series_preview(media_dir, guild_id, items):
 
 
 def render_battle_preview(images):
-    preview = Image.new("RGBA", (744, 440))
-    for data, center in zip(images, (170, 574)):
+    preview = Image.new("RGBA", (1116, 660))
+    for data, center in zip(images, (255, 861)):
         if data is not None:
-            face = series_preview_thumbnail(data, size=(320, 420))
+            face = series_preview_thumbnail(data, size=(480, 630))
             preview.alpha_composite(face, (center - face.width // 2, (preview.height - face.height) // 2))
-    font = ImageFont.truetype(BytesIO(INTER_FONT.read_bytes()), 24)
-    ImageDraw.Draw(preview).text((372, 220), "VS.", font=font, anchor="mm", fill="white", stroke_width=2,
-                                 stroke_fill="#20232c")
+    font = ImageFont.truetype(BytesIO(INTER_FONT.read_bytes()), 36)
+    ImageDraw.Draw(preview).text((preview.width // 2, preview.height // 2), "VS.", font=font, anchor="mm",
+                                 fill="white", stroke_width=3, stroke_fill="#20232c")
     output = BytesIO()
     options = {"quality": 85} if ARTWORK_FORMAT == "WEBP" else {}
     preview.save(output, format=ARTWORK_FORMAT, **options)
@@ -147,11 +147,18 @@ def render_battle_preview(images):
     return output
 
 
+async def load_battle_collectible(media_dir, guild_id, item, *, budget):
+    return await load_collectible_image(
+        media_dir, guild_id, item, owner=item.get("owner"), unique=item.get("unique_series", False),
+        unique_emoji=item.get("unique_emoji", DEFAULT_UNIQUE_BADGE_EMOJI), budget=budget,
+    )
+
+
 async def load_battle_preview(media_dir, guild, items):
     images = []
     budget = min(guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET)
     for item in items:
-        file = await load_collectible_image(media_dir, guild.id, item, budget=budget, shop_preview=True)
+        file = await load_battle_collectible(media_dir, guild.id, item, budget=budget)
         try:
             images.append(file.fp.getvalue() if file is not None else None)
         finally:

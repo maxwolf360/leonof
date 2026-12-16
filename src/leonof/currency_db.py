@@ -122,7 +122,7 @@ class DbCurrency:
         )
         return await cur.fetchone()
 
-    async def items(self, member_id=None, *, owned_only=False, admin=False, item_id=None):
+    async def items(self, member_id=None, *, owned_only=False, admin=False, item_id=None, standalone_effects=False):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 """SELECT item.*, purchase.item_id IS NOT NULL AS owned, purchase.role_pending,
@@ -152,7 +152,7 @@ class DbCurrency:
                    LEFT JOIN shop_cropped_series AS crop ON (crop.guild_id, crop.collection_key, crop.series_number)
                      = (item.guild_id, lower(replace(item.collection_name, ' ', '')), item.series_number)
                    LEFT JOIN currency_settings AS settings
-                     ON settings.guild_id = item.guild_id AND item.collection_name IS NOT NULL
+                     ON settings.guild_id = item.guild_id AND (item.collection_name IS NOT NULL OR %s)
                    LEFT JOIN shop_collection_effects AS effects ON (effects.guild_id, effects.collection_key)
                      = (item.guild_id, lower(replace(item.collection_name, ' ', '')))
                    WHERE item.guild_id = %s
@@ -160,7 +160,7 @@ class DbCurrency:
                      AND (NOT %s OR purchase.item_id IS NOT NULL)
                      AND (%s::bigint IS NULL OR item.item_id = %s)
                    ORDER BY item.item_id""",
-                (admin, member_id, self.guild_id, admin, owned_only, item_id, item_id),
+                (admin, member_id, standalone_effects, self.guild_id, admin, owned_only, item_id, item_id),
             )
             return await cur.fetchall()
 

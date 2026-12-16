@@ -297,6 +297,6 @@ Use **Start a paid battle** to choose two opted-in members, two different collec
 
 In **Edit battle prizes**, set the winner’s prize for scheduled and paid manual battles. Set it to zero to disable prizes. Leonof pays at most one battle prize per server per day, resetting at midnight UTC. An optional per-member cap counts prizes over the configured rolling number of days. Members who reach a cap can still enter and win. Test battles, ties, and battles below the minimum vote count do not pay out. Prize and member-cap changes apply to newly opened battles.
 
-Members can vote or switch their vote before the deadline. Participants in the battle do not get a vote. Leonof edits the matchup post with the final totals and payout outcome, and posts the voter lists in the thread if enabled. Prizes appear in the winner’s wallet history.
+Members can vote or switch their vote before the deadline. Participants can vote in test battles. In other battles, voting is open to members outside the matchup. Leonof edits the matchup post with the final totals and payout outcome, and posts the voter lists in the thread if enabled. Prizes appear in the winner’s wallet history.
 
 Open **Battle results** from the member dashboard to rank collectibles or server members by wins. Use **My results** or select a server member to see how their individual collectibles performed. The rankings count completed scheduled and paid battles, including appearances in ties and rounds below the vote minimum.

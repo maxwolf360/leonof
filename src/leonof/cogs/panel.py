@@ -1899,7 +1899,7 @@ class PanelView(ui.LayoutView):
         def start_form(*, is_test):
             async def start(event, first, second, first_item, second_item, duration):
                 seconds = integer(duration, "Voting duration", minimum=1)
-                items = await DbCurrency(self.bot.db, self.guild.id).items(admin=True)
+                items = await DbCurrency(self.bot.db, self.guild.id).items(admin=True, standalone_effects=True)
                 selected = (battle_item(items, first_item), battle_item(items, second_item))
                 return await self.cog.battles.start_manual(
                     self.guild, (first[0], second[0]), selected, seconds, is_test=is_test,
@@ -1934,10 +1934,10 @@ class PanelView(ui.LayoutView):
              text_input("\n".join(included) or None, limit=BATTLE_COLLECTIONS_LIMIT, paragraph=True, required=False)),
         ], configure_collections, summary="Leave blank to include all collections and standalone items.")
         prizes_form = self.form("Edit battle prizes", [
-            ("Winner’s prize (0 disables prizes)", text_input(settings["winner_prize"], limit=19)),
+            (f"Winner’s prize ({currency_settings['symbol']})", text_input(settings["winner_prize"], limit=19)),
             ("Prizes per member (0 disables limit)", text_input(cap, limit=10)),
             ("Rolling window (days)", text_input(window, limit=4)),
-        ], configure_prizes)
+        ], configure_prizes, summary="Set the prize to 0 to disable payouts.")
         opt_in_form = self.form("Opt in member", [("Member", ui.UserSelect())], opt_in)
         opt_in_form.disabled = not (enabled and currency and currency.settings.get("enabled"))
         self.row(self.button("Disable battles" if enabled else "Enable battles", toggle),

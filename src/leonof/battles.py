@@ -14,8 +14,10 @@ from psycopg.types.json import Jsonb
 
 from leonof.activity_log import log_activity
 from leonof.cogs.currency import amount_label
-from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, load_battle_preview, load_collectible_image
-from leonof.collectibles import collectible_id
+from leonof.collectible_media import (
+    COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_battle_collectible, load_battle_preview,
+)
+from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id
 from leonof.currency_db import DbCurrency
 from leonof.messages import message_view
 from leonof.util import logger
@@ -38,7 +40,7 @@ PRIZE_DENIALS = {
 }
 ITEM_FIELDS = (
     "item_id", "title", "description", "image", "collection_name", "series_number", "collectible_number",
-    "crop_artwork", "horizontal_alignment", "vertical_alignment",
+    "crop_artwork", "horizontal_alignment", "vertical_alignment", "unique_series",
     "gloss", "tilt_x", "tilt_y", "drop_shadow", "rotation",
 )
 
@@ -216,6 +218,10 @@ class Battles:
             await cur.execute("SELECT * FROM battles_settings WHERE guild_id = %s", (guild_id,))
             return await cur.fetchone() or DEFAULT_SETTINGS.copy()
 
+    def currency_settings(self, guild_id):
+        extension = self.bot.guild_settings.get(guild_id, {}).get("currency")
+        return extension.settings if extension and extension.settings else {}
+
     async def rankings(self, guild_id, *, by_member, member_id=None, limit, offset):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
@@ -272,7 +278,11 @@ class Battles:
         return "You joined collectible battles." if enabled else "You left collectible battles."
 
     async def create_round(self, settings, channel, member_ids, items, duration, *, is_test, scheduled=False):
-        snapshots = [Jsonb({key: item[key] for key in ITEM_FIELDS}) for item in items]
+        emoji = self.currency_settings(channel.guild.id).get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
+        snapshots = [
+            Jsonb({key: item[key] for key in ITEM_FIELDS} | {"owner": item.get("owner"), "unique_emoji": emoji})
+            for item in items
+        ]
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 """WITH eligible AS MATERIALIZED (
@@ -334,18 +344,20 @@ class Battles:
         if items[0]["item_id"] == items[1]["item_id"]:
             raise ValueError("Choose two different collectibles.")
 
-        if not is_test:
-            if not settings["winner_prize"]:
-                raise ValueError("Configure a winner’s prize before starting a paid battle.")
-            db = DbCurrency(self.db, guild.id)
-            for member, item in zip(members, items):
-                if not await self.opted_in(guild.id, member.id):
-                    raise ValueError(f"{member.mention} must opt in to collectible battles first.")
-                if item["draft"] or not await db.items(member.id, owned_only=True, item_id=item["item_id"]):
-                    raise ValueError(f"Choose a published collectible owned by {member.mention}.")
+        if not is_test and not settings["winner_prize"]:
+            raise ValueError("Configure a winner’s prize before starting a paid battle.")
+        db = DbCurrency(self.db, guild.id)
+        entries = []
+        for member, item in zip(members, items):
+            if not is_test and not await self.opted_in(guild.id, member.id):
+                raise ValueError(f"{member.mention} must opt in to collectible battles first.")
+            owned = await db.items(member.id, owned_only=True, item_id=item["item_id"], standalone_effects=True)
+            if not is_test and (item["draft"] or not owned):
+                raise ValueError(f"Choose a published collectible owned by {member.mention}.")
+            entries.append(owned[0] | {"owner": collectible_owner(member)} if owned else item)
 
         battle = await self.create_round(
-            settings, channel, tuple(member.id for member in members), items, timedelta(seconds=seconds),
+            settings, channel, tuple(member.id for member in members), entries, timedelta(seconds=seconds),
             is_test=is_test,
         )
         if battle is None:
@@ -425,10 +437,16 @@ class Battles:
         db = DbCurrency(self.db, guild.id)
         items = []
         for member_id, item_id in zip(members, item_ids):
-            owned = await db.items(member_id, item_id=item_id, owned_only=True)
+            owned = await db.items(member_id, item_id=item_id, owned_only=True, standalone_effects=True)
             if not owned:
                 return  # The collection changed during the draw. Try again on the next pass.
-            items.append(owned[0])
+            member = guild.get_member(member_id)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(member_id)
+                except discord.NotFound:
+                    return  # Recheck the eligible members on the next pass.
+            items.append(owned[0] | {"owner": collectible_owner(member)})
         battle = await self.create_round(settings, channel, members, items, duration, is_test=False, scheduled=True)
         if battle is not None:
             await self.sync(guild, battle)
@@ -468,7 +486,7 @@ class Battles:
             return
         image = None
         if item is not None:
-            image = await load_collectible_image(
+            image = await load_battle_collectible(
                 self.bot.media_dir, battle["guild_id"], item,
                 budget=min(thread.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
             )
@@ -525,9 +543,7 @@ class Battles:
     def view(self, battle, artwork):
         symbol = "$$"
         if battle.get("winner_prize"):
-            currency = self.bot.guild_settings.get(battle["guild_id"], {}).get("currency")
-            if currency and currency.settings:
-                symbol = currency.settings["symbol"]
+            symbol = self.currency_settings(battle["guild_id"]).get("symbol", "$$")
         return battle_view(battle, artwork, currency_symbol=symbol)
 
     async def publish_result(self, guild, battle, message):
