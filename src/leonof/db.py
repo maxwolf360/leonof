@@ -65,6 +65,63 @@ class DbReputationPoints():
                 (points_value, member_id, self.guild_id)
             )
 
+    async def record_warned_post(self, member_id, channel_id, message_id):
+        await self.db.execute(
+            """INSERT INTO moderation_warned_posts (guild_id, message_id, channel_id, member_id)
+               VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+            (self.guild_id, message_id, channel_id, member_id),
+        )
+
+    async def warned_post(self, member_id, channel_id, message_id):
+        cur = await self.db.execute(
+            """SELECT reputation_removed FROM moderation_warned_posts
+               WHERE (guild_id, message_id, channel_id, member_id) = (%s, %s, %s, %s)""",
+            (self.guild_id, message_id, channel_id, member_id),
+        )
+        return await cur.fetchone()
+
+    async def revoke_warned_post(self, member_id, message_id):
+        cur = await self.db.execute(
+            """WITH warning AS MATERIALIZED (
+                   SELECT guild_id, message_id, member_id FROM moderation_warned_posts
+                   WHERE (guild_id, message_id, member_id) = (%s, %s, %s) AND reputation_removed IS NULL
+                   FOR UPDATE
+               ), balance AS MATERIALIZED (
+                   SELECT points.guild_id, points.member_id, COALESCE(points.points_received, 0) AS reputation,
+                          points.activity_points AS activity, warning.message_id
+                   FROM reputation_points AS points JOIN warning USING (guild_id, member_id)
+                   FOR NO KEY UPDATE OF points
+               ), reputation_awards AS (
+                   DELETE FROM reputation_reaction_history AS history USING balance
+                   WHERE (history.guild_id, history.author_id, history.message_id) =
+                         (balance.guild_id, balance.member_id, balance.message_id) AND history.points > 0
+                   RETURNING history.points
+               ), activity_awards AS (
+                   DELETE FROM activity_history AS history USING balance
+                   WHERE (history.guild_id, history.member_id, history.message_id) =
+                         (balance.guild_id, balance.member_id, balance.message_id) AND history.reaction = ''
+                   RETURNING history.points
+               ), removed AS (
+                   SELECT guild_id, member_id,
+                          LEAST(reputation, COALESCE((SELECT sum(points) FROM reputation_awards), 0)) AS reputation,
+                          LEAST(activity, COALESCE((SELECT sum(points) FROM activity_awards), 0)) AS activity
+                   FROM balance
+               ), adjusted AS (
+                   UPDATE reputation_points AS points
+                   SET points_received = COALESCE(points.points_received, 0) - removed.reputation,
+                       activity_points = points.activity_points - removed.activity
+                   FROM removed WHERE (points.guild_id, points.member_id) = (removed.guild_id, removed.member_id)
+                   RETURNING removed.reputation, removed.activity
+               )
+               UPDATE moderation_warned_posts AS post
+               SET reputation_removed = COALESCE((SELECT reputation FROM adjusted), 0),
+                   activity_removed = COALESCE((SELECT activity FROM adjusted), 0)
+               FROM warning WHERE (post.guild_id, post.message_id) = (warning.guild_id, warning.message_id)
+               RETURNING post.reputation_removed, post.activity_removed""",
+            (self.guild_id, message_id, member_id),
+        )
+        return await cur.fetchone()
+
 
 class DbActivityHistory:
     def __init__(self, db: psycopg.AsyncConnection, guild_id: int, member_id: int):

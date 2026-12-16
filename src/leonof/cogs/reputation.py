@@ -2,6 +2,7 @@ import asyncio
 import bisect
 import discord
 
+from aiohttp import ClientError
 from datetime import datetime, timedelta, timezone
 from discord.ext import commands
 from leonof.activity_log import log_activity
@@ -10,6 +11,7 @@ from leonof.emojis import matching_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, embed_media_urls, media_urls, message_view
 from leonof.milestones import MilestoneButton, level_notice
 from leonof.util import LeonofGuildMember, logger
+from psycopg import Error
 from weakref import WeakValueDictionary
 
 
@@ -156,6 +158,19 @@ class Reputation(commands.Cog):
                     return
                 user = self.points_user(settings, member)
                 await user.award_reaction_activity(message, reaction_key)
+
+    async def revoke_warned_post(self, member, message_id):
+        settings = self.settings_for(member.guild.id)
+        user = self.points_user(settings, member)
+        async with user.lock:
+            removed = await user.db_points.revoke_warned_post(member.id, message_id)
+            if removed and any(removed) and settings.get("enabled"):
+                try:
+                    await user.read_points()
+                    await user.recalculate_roles(announce=False)
+                except (discord.HTTPException, ClientError, TimeoutError, Error):
+                    logger.exception(f"Could not update level roles for warned member {member.id}")
+            return removed
 
     async def recalculate_guild_roles(self, guild):
         settings = self.settings_for(guild.id)

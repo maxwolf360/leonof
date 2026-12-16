@@ -197,6 +197,8 @@ Set rules in **Moderation** and enable the feature. Administrators, bots, and we
 
 Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation** in the activity log settings to record actions.
 
+Use `/warn` or **Warn member** in Moderation to post a warning with a mention of the member. Add an optional note to the warning. Supply a message ID from the current channel or a message link from this server to delete the selected member’s post and remove the reputation and posting or media activity points they earned from it. The warning goes to the post’s channel, or the current channel when you leave the message field blank. This action requires **Manage Messages** in the destination channel.
+
 ### Leonof activity log
 
 Enable **Leonof activity log** and select a text or announcement channel hidden from `@everyone`. Leonof needs permission to view the channel and send messages there. Use Discord’s channel permissions to grant access to staff and other bots. Use **Choose actions to log** to select what Leonof records. Each entry starts with the feature name and sends no pings. Turn the switch off to pause logging and keep the channel and selected actions. Previously configured logs are enabled on upgrade.
@@ -285,4 +287,4 @@ Open **Currency and shop → Collectible battles** in the admin dashboard. Enabl
 
 Use **Start a test battle** to choose two members, two collectibles by ID or exact title, and a voting duration in seconds. Leonof posts their matchup and starts a discussion thread with each collectible’s artwork and details. A server can have one open test battle at a time.
 
-Members can vote or switch their vote before the deadline. The entrants sit out the vote. Leonof edits the matchup post with the final totals and posts the voter lists in the thread if enabled. Test battles award no currency.
+Members can vote or switch their vote before the deadline. Participants in the battle do not get a vote. Leonof edits the matchup post with the final totals and posts the voter lists in the thread if enabled. Test battles award no currency.

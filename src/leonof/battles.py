@@ -89,8 +89,8 @@ def battle_view(battle, artwork=None):
     closed = battle["closed_at"] is not None
     text = (
         "## Test collectible battle\n"
-        f"**{names[0]}** · <@{entries[0][0]}>\n"
-        f"**{names[1]}** · <@{entries[1][0]}>"
+        f"**{names[0]}** (<@{entries[0][0]}>)\n"
+        f"**{names[1]}** (<@{entries[1][0]}>)"
     )
     if closed:
         first, second = battle["first_votes"], battle["second_votes"]
@@ -158,7 +158,7 @@ class Battles:
         if battle["message_id"] is None:
             return "The test battle reached its deadline before it could be posted."
         jump = f"https://discord.com/channels/{guild.id}/{channel.id}/{battle['message_id']}"
-        await log_activity(self.bot, guild, "battles", f"Started test battle {battle['battle_id']} · [Battle]({jump})")
+        await log_activity(self.bot, guild, "battles", f"Started test battle {battle['battle_id']}. [Battle]({jump})")
         return f"Test battle started in {channel.mention}. [Open battle]({jump})"
 
     async def vote(self, guild_id, battle_id, message_id, voter_id, choice):
@@ -169,7 +169,7 @@ class Battles:
             "accepted": "Vote recorded. You can change your vote until voting closes.",
             "unavailable": "This battle is unavailable.",
             "closed": "Voting has closed for this battle.",
-            "entrant": "Entrants sit out the vote for their own battle.",
+            "entrant": "Participants in the battle do not get a vote.",
         }[status]
 
     async def save(self, battle, **changes):
@@ -224,7 +224,7 @@ class Battles:
 
     async def post_entries(self, thread, battle):
         for choice, (member, item) in enumerate(battle_entries(battle), start=1):
-            text = f"## {discord.utils.escape_markdown(item['title'])}\n**Entrant:** <@{member}>"
+            text = f"## {discord.utils.escape_markdown(item['title'])}\n**Collector:** <@{member}>"
             if label := collectible_id(item):
                 text += f"\n**Collectible ID:** {discord.utils.escape_markdown(label)}"
             if item["description"].strip():
@@ -242,11 +242,36 @@ class Battles:
         for choice, voter in await cur.fetchall():
             votes[choice].append(f"<@{voter}>")
         for choice, (member, item) in enumerate(battle_entries(battle), start=1):
-            heading = f"**Votes for {discord.utils.escape_markdown(item['title'])}** · <@{member}>"
+            heading = f"**Votes for {discord.utils.escape_markdown(item['title'])}** (<@{member}>)"
             mentions = votes[choice]
             for start in range(0, max(1, len(mentions)), 80):
                 names = ", ".join(mentions[start:start + 80]) or "None"
                 await self.thread_post(thread, battle, f"voters-{choice}-{start}", f"{heading}\n{names}")
+
+    async def publish_result(self, guild, battle, message):
+        attachments = message.attachments
+        preview = None
+        if attachments:
+            artwork = f"attachment://{attachments[0].filename}"
+        else:
+            items = [item for _, item in battle_entries(battle)]
+            preview = await load_battle_preview(self.bot.media_dir, guild, items)
+            artwork = preview
+            if preview is not None:
+                attachments = [preview]
+            else:
+                artwork = next(
+                    (item.media.url for container in message.components if isinstance(container, discord.Container)
+                     for child in container.children if isinstance(child, discord.MediaGalleryComponent)
+                     for item in child.items),
+                    None,
+                )
+        try:
+            edits = {"attachments": attachments} if attachments else {}
+            await message.edit(view=battle_view(battle, artwork), allowed_mentions=NO_MENTIONS, **edits)
+        finally:
+            if preview is not None:
+                preview.close()
 
     async def sync(self, guild, battle):
         channel = guild.get_channel(battle["channel_id"])
@@ -286,8 +311,7 @@ class Battles:
         closed = battle["closed_at"] is not None
         if message is not None:
             if closed:
-                artwork = message.attachments[0].url if message.attachments else None
-                await message.edit(view=battle_view(battle, artwork), allowed_mentions=NO_MENTIONS)
+                await self.publish_result(guild, battle, message)
             if not battle["entries_posted"] or (closed and battle["reveal_voters"]):
                 try:
                     thread = await self.discussion(guild, battle, message)

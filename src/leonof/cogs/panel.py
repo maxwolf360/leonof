@@ -24,7 +24,7 @@ from leonof.battles import BattleVoteButton, Battles, battle_channel, battle_ite
 from leonof.cogs.currency import CurrencyGift, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
-    MODERATION_LIST_LIMIT, moderation_list_fits, parse_link_rules,
+    MODERATION_LIST_LIMIT, WARNING_NOTE_LIMIT, moderation_list_fits, parse_link_rules,
 )
 from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
@@ -1484,6 +1484,18 @@ class PanelView(ui.LayoutView):
                                                           limit=MODERATION_LIST_LIMIT, paragraph=True, required=False)),
             *action_fields("content"),
         ], content))
+
+        async def warn(event, members, message_id, note):
+            moderation = self.bot.get_cog("Moderation")
+            return await moderation.warn_member(event.user, members[0], event.channel_id, message_id, note)
+
+        self.section("**Warn a member**\nPost a warning and optionally remove one of their posts.",
+                     self.form("Warn member", [
+                         ("Member", ui.UserSelect()),
+                         ("Message ID or link (optional)", text_input(limit=200, required=False)),
+                         ("Note to member (optional)",
+                          text_input(limit=WARNING_NOTE_LIMIT, paragraph=True, required=False)),
+                     ], warn, private_response=True))
 
         async def pre_ban(event, value, reason):
             user_id = integer(value, "Discord user ID", minimum=1, maximum=2**64 - 1)
