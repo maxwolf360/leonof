@@ -12,6 +12,7 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
 from leonof.activity_log import log_activity
 from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image
+from leonof.collectible_views import ShopBrowseButton
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.messages import message_view
@@ -134,7 +135,6 @@ class Currency(commands.Cog):
                     text += (f"\n\n{member.mention} completed **{name}**, series **{series}**."
                              f"\n**Completion bonus:** {amount_label(bonus, settings)}")
                 if (collection := item.get("collection_key")) and item["series_number"] is not None:
-                    from leonof.cogs.panel import ShopBrowseButton
 
                     browse = ShopBrowseButton.for_series(guild.id, collection, item["series_number"])
                 if item and guild.me and channel.permissions_for(guild.me).attach_files:

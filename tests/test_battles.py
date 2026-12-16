@@ -1,13 +1,14 @@
 import unittest
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import discord
 from discord.http import handle_message_parameters
 
 from leonof.battles import DEFAULT_SETTINGS, BattleVoteButton, Battles, battle_view, draw_matchup
 from leonof.cogs.panel import PanelView
+from leonof.collectible_views import ShopBrowseButton
 
 
 class BattleTest(unittest.IsolatedAsyncioTestCase):
@@ -70,6 +71,34 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         battle.update(closed_at=discord.utils.utcnow(), first_votes=1, second_votes=2)
         buttons = [item for item in battle_view(battle).walk_children() if isinstance(item, BattleVoteButton)]
         self.assertTrue(all(item.item.disabled for item in buttons))
+
+    async def test_thread_collectible_opens_its_series_in_the_shop(self):
+        thread = SimpleNamespace(guild=SimpleNamespace(filesize_limit=10_000_000), send=AsyncMock())
+        item = {
+            "title": "First", "collection_name": "Best Players", "collection_key": "bestplayers",
+            "series_number": 2, "collectible_number": 3, "description": "Example", "role_id": 50,
+        }
+        battle = {
+            "guild_id": 1, "battle_id": 43, "is_test": False, "first_member_id": 11, "second_member_id": 12,
+            "first_item": item, "second_item": item | {"title": "Second", "collectible_number": 4},
+        }
+        service = Battles(SimpleNamespace(db=None, media_dir=None), {})
+        service.find_post = AsyncMock(return_value=None)
+        service.save = AsyncMock()
+        with patch("leonof.battles.load_battle_collectible", return_value=None):
+            await service.post_entries(thread, battle)
+
+        panel = SimpleNamespace(open_panel=AsyncMock())
+        event = SimpleNamespace(client=SimpleNamespace(get_cog={"Panel": panel}.get))
+        for post in thread.send.await_args_list:
+            view = post.kwargs["view"]
+            button = next(child for child in view.walk_children()
+                          if isinstance(child, ShopBrowseButton) and child.scope == "series")
+            match = button.template.fullmatch(button.custom_id)
+            restored = await ShopBrowseButton.from_custom_id(event, button.item, match)
+            await restored.callback(event)
+        key = ShopBrowseButton.link_key(1, "bestplayers", 2)
+        self.assertEqual(panel.open_panel.await_args_list, [call(event, "shop", shop_link=("series", key))] * 2)
 
     async def test_result_edit_retains_the_matchup_attachment(self):
         url = "https://cdn.discordapp.com/attachments/20/45/battle.webp"

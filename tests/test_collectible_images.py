@@ -12,8 +12,9 @@ import discord
 from discord.http import handle_message_parameters
 from PIL import Image, features
 
-from leonof.cogs.panel import PanelView, ShopBrowseButton
+from leonof.cogs.panel import PanelView
 from leonof.collectible_media import collectible_owner
+from leonof.collectible_views import ShopBrowseButton
 from leonof.collectibles import collectible_id, render_collectible_artwork, tilt_artwork
 from leonof.media import read_media
 

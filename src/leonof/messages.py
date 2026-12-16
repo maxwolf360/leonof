@@ -87,6 +87,14 @@ def message_view(text: str, *, thumbnail: str | discord.File | None = None, file
     return view
 
 
+async def ephemeral(interaction, text):
+    params = {"view": message_view(text), "ephemeral": True, "allowed_mentions": discord.AllowedMentions.none()}
+    if interaction.response.is_done():
+        await interaction.followup.send(**params)
+    else:
+        await interaction.response.send_message(**params)
+
+
 async def message_from_link(guild, link):
     match = DISCORD_MESSAGE_URL.fullmatch(link.strip())
     if not match or int(match[1]) != guild.id:

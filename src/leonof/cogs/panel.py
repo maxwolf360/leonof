@@ -8,7 +8,6 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
-from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -36,15 +35,16 @@ from leonof.collectible_media import (
     COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image, load_series_preview,
     load_shop_series_preview, save_collectible_media,
 )
+from leonof.collectible_views import ShopBrowseButton, collectible_post_view, collectible_text
 from leonof.collectibles import (
     DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES,
-    SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, collectible_id, supports_badge_emoji,
+    SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, supports_badge_emoji,
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.media import delete_media, save_media
 from leonof.emojis import matching_emoji, parse_unicode_emoji
-from leonof.messages import ACTIVITY_CHANNEL_TYPES, media_urls, message_from_link, message_view
+from leonof.messages import ACTIVITY_CHANNEL_TYPES, ephemeral, media_urls, message_from_link, message_view
 from leonof.milestones import MilestoneButton, level_notice
 from leonof.scheduled_messages import (
     FREQUENCIES, SKIPPED_WHILE_DISABLED, ScheduledMessages, delivery_channel, next_send, parse_schedule_time,
@@ -304,14 +304,6 @@ def validated_scheduled_post_text(body, role_ids):
     return text
 
 
-async def ephemeral(interaction, text):
-    params = {"view": message_view(text), "ephemeral": True, "allowed_mentions": NO_MENTIONS}
-    if interaction.response.is_done():
-        await interaction.followup.send(**params)
-    else:
-        await interaction.response.send_message(**params)
-
-
 def member_dashboard_sections(*, points, currency, payday):
     sections = []
     if points:
@@ -410,39 +402,6 @@ class DashboardPost(ui.LayoutView):
         else:
             container.add_item(ui.TextDisplay(NO_DASHBOARD_FEATURES))
         self.add_item(container)
-
-
-class ShopBrowseButton(
-    ui.DynamicItem[ui.Button], template=r"leonof:shop-(?:(?P<scope>series|collection):(?P<key>[0-9a-f]{64})|all)",
-):
-    def __init__(self, scope="all", key=None, *, label=None):
-        self.scope = scope
-        self.key = key
-        label = label or ("Browse shop" if scope == "all" else f"View {scope} in shop")
-        custom_id = f"leonof:shop-{scope}:{key}" if key else "leonof:shop-all"
-        super().__init__(ui.Button(label=label, custom_id=custom_id))
-
-    @staticmethod
-    def link_key(guild_id, collection, series=None):
-        path = f"{guild_id}/{collection}"
-        if series is not None:
-            path += f"/{series}"
-        return sha256(path.encode()).hexdigest()
-
-    @classmethod
-    def for_series(cls, guild_id, collection, series):
-        return cls("series", cls.link_key(guild_id, collection, series), label="Browse series")
-
-    @classmethod
-    async def from_custom_id(cls, interaction, item, match, /):
-        return cls(match["scope"] or "all", match["key"], label=item.label)
-
-    async def callback(self, interaction):
-        panel = interaction.client.get_cog("Panel")
-        if panel is None:
-            await ephemeral(interaction, "The shop is unavailable right now.")
-            return
-        await panel.open_panel(interaction, "shop", shop_link=(self.scope, self.key) if self.key else None)
 
 
 class Panel(commands.Cog):
@@ -2578,36 +2537,24 @@ class PanelView(ui.LayoutView):
     def collectible_details(self, item, settings, *, wallet_balance=None, series_progress=None, show_price=False):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
-        heading = [f"### {title(item['title'])}"]
-        label = collectible_id(item)
-        if label:
-            heading.append(f"-# {label}")
-        if item.get("unique_series"):
-            badge_emoji = self.unique_badge_emoji()
-            heading.append(f"**{badge_emoji} Unique**" if badge_emoji else "**Unique**")
-        details = ["\n".join(heading)]
-        fields = []
-        if series_progress is not None:
-            fields.append(series_progress_fields(*series_progress, settings))
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
-        if role_id:
-            fields.append(f"**Included role:** <@&{role_id}>")
+        progress = series_progress_fields(*series_progress, settings) if series_progress is not None else None
+        fields = []
         if admin or show_price:
             fields.append(f"**Price:** {amount_label(item['price'], settings)}")
         if admin:
             status = "Draft" if item["draft"] else "Listed" if item["listed"] else "Unlisted"
             fields.append(f"**Status:** {status}")
-        if fields:
-            details.append("\n".join(fields))
+        notice = None
         if shop and item["owned"]:
-            details.append("*Owned*")
+            notice = "*Owned*"
         elif shop and item.get("sold"):
-            details.append("*Sold.* Another member owns this unique collectible, so it’s unavailable to buy.")
+            notice = "*Sold.* Another member owns this unique collectible, so it’s unavailable to buy."
         elif shop and wallet_balance is not None and wallet_balance < item["price"]:
-            details.append(f"*You need {amount_label(item['price'] - wallet_balance, settings)} more.*")
-        if description := item["description"].strip():
-            details.append(description)
-        return "\n\n".join(details)
+            notice = f"*You need {amount_label(item['price'] - wallet_balance, settings)} more.*"
+        unique_emoji = self.unique_badge_emoji() if item.get("unique_series") else ""
+        return collectible_text(item, unique_emoji=unique_emoji, role_id=role_id,
+                                progress=progress, fields=fields, notice=notice)
 
     async def show_item(self, item, details, currency, db, wallet_balance, *, share_progress=None):
         shop = self.page == "shop"
@@ -2763,16 +2710,7 @@ class PanelView(ui.LayoutView):
             text = f"{event.user.mention} shared an item from {origin}\n\n{details}"
             if caption:
                 text += f"\n\n{caption}"
-            view = message_view(text, image=image)
-            actions = ui.ActionRow()
-            if collection := item["collection_key"]:
-                actions.add_item(ShopBrowseButton("collection", ShopBrowseButton.link_key(self.guild.id, collection)))
-                if item["series_number"] is not None:
-                    actions.add_item(ShopBrowseButton.for_series(self.guild.id, collection, item["series_number"]))
-            else:
-                actions.add_item(ShopBrowseButton())
-            view.children[0].add_item(actions)
-            return title(item["title"]), view, image
+            return title(item["title"]), collectible_post_view(self.guild.id, item, text, image), image
 
         await self.share_to_channel(event, channel_id, body, prepare, attach_files=True, log_feature="collectibles")
 

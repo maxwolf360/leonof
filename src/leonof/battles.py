@@ -17,6 +17,7 @@ from leonof.cogs.currency import amount_label
 from leonof.collectible_media import (
     COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_battle_collectible, load_battle_preview,
 )
+from leonof.collectible_views import collectible_post_view, collectible_text
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id
 from leonof.currency_db import DbCurrency
 from leonof.messages import message_view
@@ -39,7 +40,8 @@ PRIZE_DENIALS = {
     "balance_limit": "The prize would exceed the winner’s wallet limit.",
 }
 ITEM_FIELDS = (
-    "item_id", "title", "description", "image", "collection_name", "series_number", "collectible_number",
+    "item_id", "title", "description", "image", "collection_name", "collection_key", "series_number",
+    "collectible_number",
     "crop_artwork", "horizontal_alignment", "vertical_alignment", "unique_series",
     "gloss", "tilt_x", "tilt_y", "drop_shadow", "rotation",
 )
@@ -169,20 +171,20 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$"):
     closed = battle["closed_at"] is not None
     is_test = battle.get("is_test", True)
     prize = battle.get("winner_prize", 0)
-    heading = "Test collectible battle" if is_test else "Collectible battle"
-    matchup = "\n".join(battle_collectible_label(member, item, is_test=is_test) for member, item in entries)
-    text = f"## {heading}\n{matchup}"
+    titles = [discord.utils.escape_markdown(item["title"]) for _, item in entries]
+    heading = f"🥊 Battle: {titles[0]} vs. {titles[1]}"
+    text = "\n".join(battle_collectible_label(member, item, is_test=is_test) for member, item in entries)
     if closed:
         first, second = battle["first_votes"], battle["second_votes"]
+        text += f"\n\n**Final score:** {first:,}–{second:,}"
         if first + second < battle["minimum_votes"]:
-            outcome = f"Fewer than {battle['minimum_votes']:,} members voted."
+            heading = "🥊 Battle Ended"
+            text += f"\nFewer than {battle['minimum_votes']:,} members voted."
         elif first == second:
-            outcome = "The battle ended in a tie."
+            heading = "🥊 Battle Tied"
         else:
             winner = 0 if first > second else 1
-            title = discord.utils.escape_markdown(entries[winner][1]["title"])
-            outcome = f"**{title}** won the {'test battle' if is_test else 'battle'}."
-        text += f"\n\n{outcome}\n**Final score:** {first:,}–{second:,}"
+            heading = f"🥊 {titles[winner]} from <@{entries[winner][0]}> wins!"
         if not is_test and first != second and first + second >= battle["minimum_votes"]:
             status = battle.get("prize_status")
             if status == "paid":
@@ -202,7 +204,7 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$"):
             text += f"\n**Winner’s prize:** {amount_label(prize, {'symbol': currency_symbol})} (payout limits apply)"
     if is_test:
         text += "\nTest battles award no currency."
-    view = message_view(text)
+    view = message_view(f"## {heading}\n{text}")
     if artwork is not None:
         view.children[0].add_item(ui.MediaGallery(discord.MediaGalleryItem(artwork, description="Collectible matchup")))
     view.children[0].add_item(ui.ActionRow(*(
@@ -286,7 +288,10 @@ class Battles:
         emoji = self.currency_settings(channel.guild.id).get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
         # Save the badge details and effects used when posting or rebuilding this matchup.
         snapshots = [
-            Jsonb({key: item[key] for key in ITEM_FIELDS} | {"owner": item.get("owner"), "unique_emoji": emoji})
+            Jsonb({key: item[key] for key in ITEM_FIELDS} | {
+                "owner": item.get("owner"), "unique_emoji": emoji,
+                "role_id": item["purchased_role_id"] if item["owned"] else item["role_id"],
+            })
             for item in items
         ]
         async with self.db.cursor(row_factory=dict_row) as cur:
@@ -510,8 +515,9 @@ class Battles:
                 budget=min(thread.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
             )
         try:
-            await thread.send(view=message_view(text, image=image), files=[image] if image else [],
-                              allowed_mentions=NO_MENTIONS,
+            view = (collectible_post_view(battle["guild_id"], item, text, image)
+                    if item is not None else message_view(text))
+            await thread.send(view=view, files=[image] if image else [], allowed_mentions=NO_MENTIONS,
                               nonce=battle_nonce(battle, purpose))
         finally:
             if image is not None:
@@ -535,12 +541,11 @@ class Battles:
 
     async def post_entries(self, thread, battle):
         for choice, (member, item) in enumerate(battle_entries(battle), start=1):
-            text = f"## {battle_collectible_label(member, item, is_test=battle['is_test'])}"
-            if label := collectible_id(item):
-                text += f"\n**Collectible ID:** {discord.utils.escape_markdown(label)}"
-            if item["description"].strip():
-                text += f"\n\n{item['description']}"
-            await self.thread_post(thread, battle, f"collectible-{choice}", text, item=item)
+            intro = (f"Battle entry for <@{member}>." if battle["is_test"] and not item.get("owner")
+                     else f"From <@{member}>’s collection.")
+            details = collectible_text(item, unique_emoji=item.get("unique_emoji", DEFAULT_UNIQUE_BADGE_EMOJI),
+                                       role_id=item.get("role_id"))
+            await self.thread_post(thread, battle, f"collectible-{choice}", f"{intro}\n\n{details}", item=item)
         await self.save(battle, entries_posted=True)
 
     async def post_voters(self, thread, battle):
