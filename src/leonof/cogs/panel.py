@@ -20,7 +20,10 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from leonof.activity_log import LOG_FEATURES, log_activity, log_channel
-from leonof.battles import BattleVoteButton, Battles, battle_channel, battle_item
+from leonof.battles import (
+    BATTLE_COLLECTIONS_LIMIT, MAX_BATTLE_DAYS, BattleVoteButton, Battles,
+    battle_channel, battle_collection_keys, battle_collections, battle_item,
+)
 from leonof.cogs.currency import CurrencyGift, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
@@ -70,6 +73,7 @@ PAGES = {
     "wallet": "My wallet",
     "shop": "Shop",
     "collection": "My collection",
+    "battle_results": "Battle results",
     "milestone": "Milestone",
     "status": "Ping bot",
     "settings": "Admin dashboard",
@@ -132,8 +136,9 @@ SETTINGS_PARENTS = {
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"settings"}
 MEMBER_FEATURES = {
     "points": "reputation", "leaderboard": "reputation", "rules": "reputation",
-    "wallet": "currency", "shop": "currency", "collection": "currency",
+    "wallet": "currency", "shop": "currency", "collection": "currency", "battle_results": "currency",
 }
+PRIMARY_DASHBOARD_BUTTONS = {"payday": discord.ButtonStyle.primary, "shop": discord.ButtonStyle.primary}
 MILESTONE_FEATURES = {"level": "reputation", "level_notice": "reputation", "series": "currency"}
 FEATURES = {
     "moderation": ("moderation", "Set spam limits, filter links and content, and manage moderation actions."),
@@ -322,7 +327,7 @@ def member_dashboard_sections(*, points, currency, payday):
         wallet_buttons = [("wallet", PAGES["wallet"])]
         if payday:
             wallet_text = f"Claim your daily allowance. {wallet_text} You can also use `/wallet` and `/payday`."
-            wallet_buttons.append(("payday", "Claim payday"))
+            wallet_buttons.insert(0, ("payday", "Claim payday"))
         else:
             wallet_text += " You can also use `/wallet`."
         sections.extend([
@@ -331,7 +336,8 @@ def member_dashboard_sections(*, points, currency, payday):
                 "Collectibles",
                 "Buy items with server currency and see what you own. "
                 "You can also use `/collection` and `/shop`.",
-                [("collection", PAGES["collection"]), ("shop", PAGES["shop"])],
+                [("shop", PAGES["shop"]), ("collection", PAGES["collection"]),
+                 ("battle_results", PAGES["battle_results"])],
             ),
         ])
     return sections
@@ -389,14 +395,15 @@ class DashboardPost(ui.LayoutView):
                 container.add_item(ui.TextDisplay(f"### {heading}\n{description}"))
                 actions = ui.ActionRow()
                 for page, label in entries:
+                    style = PRIMARY_DASHBOARD_BUTTONS.get(page, discord.ButtonStyle.secondary)
                     if page == "payday":
-                        button = ui.Button(label=label, custom_id="leonof:claim-payday")
+                        button = ui.Button(label=label, style=style, custom_id="leonof:claim-payday")
                         button.callback = panel.claim_payday
                     else:
                         async def open_page(interaction, *, page=page):
                             await panel.open_panel(interaction, page, from_dashboard_post=True)
 
-                        button = ui.Button(label=label, custom_id=f"leonof:dashboard:{page}")
+                        button = ui.Button(label=label, style=style, custom_id=f"leonof:dashboard:{page}")
                         button.callback = open_page
                     actions.add_item(button)
                 container.add_item(actions)
@@ -603,7 +610,7 @@ class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
                  purchase=None, gift=None, collection_receipt_id=None, before=None, schedule_id=None,
                  shop_filters=None, channel_id=None, shop_link=None, collection_item_id=None, milestone=None,
-                 session=None):
+                 battle_results_by_member=False, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -628,6 +635,7 @@ class PanelView(ui.LayoutView):
         self.shop_link = shop_link
         self.collection_item_id = collection_item_id
         self.milestone = milestone
+        self.battle_results_by_member = battle_results_by_member
         self.image_files = []
         self.container = ui.Container(accent_color=discord.Color.blurple())
         self.add_item(self.container)
@@ -1122,10 +1130,13 @@ class PanelView(ui.LayoutView):
             self.text(NO_DASHBOARD_FEATURES)
         for heading, description, entries in sections:
             self.text(f"### {heading}\n{description}")
-            self.row(*(
-                self.button(label, self.claim_dashboard_payday) if page == "payday" else self.link(page, label)
-                for page, label in entries
-            ))
+            buttons = []
+            for page, label in entries:
+                style = PRIMARY_DASHBOARD_BUTTONS.get(page, discord.ButtonStyle.secondary)
+                button = (self.button(label, self.claim_dashboard_payday, style=style)
+                          if page == "payday" else self.link(page, label, style=style))
+                buttons.append(button)
+            self.row(*buttons)
 
     async def claim_dashboard_payday(self, interaction):
         if await self.interaction_check(interaction):
@@ -1808,17 +1819,36 @@ class PanelView(ui.LayoutView):
         self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
         self.section("**Member collections**\nRemove a purchased collectible and refund its original price.",
                      self.link("manage_collections"))
-        self.section("**Collectible battles**\nConfigure the battle channel and start a test battle.",
+        self.section("**Collectible battles**\nSchedule battles, set prizes, or start a battle manually.",
                      self.link("battles"))
 
     async def show_battles(self, interaction):
         settings = await self.cog.battles.settings(self.guild.id)
         enabled = settings["enabled"]
         channel = self.guild.get_channel(settings["channel_id"])
+        collections = await battle_collections(self.bot.db, self.guild.id) if settings["collection_keys"] else {}
+        included = [collections.get(key, key) for key in settings["collection_keys"]]
+        names = ", ".join(title(name) for name in included[:5])
+        if len(included) > 5:
+            names += f" and {len(included) - 5:,} more"
+        days = settings["round_days"]
+        cadence = "Daily" if days == 1 else f"Every {days:,} days"
+        currency = self.extension("currency")
+        currency_settings = currency.settings if currency else {"symbol": "$$"}
+        prize = amount_label(settings["winner_prize"], currency_settings) if settings["winner_prize"] else "None"
+        cap, window = settings["member_prize_limit"], settings["member_prize_days"]
+        member_limit = f"{cap:,} in {window:,} days" if cap else "Off"
         self.text(f"**Status:** {toggle_status(enabled)}\n"
                   f"**Battle channel:** {channel_name(settings['channel_id'])}\n"
+                  f"**Automatic battles:** {cadence if settings['scheduled'] else 'Off'}\n"
+                  f"**Eligible collections:** {names or 'All collections and standalone items'}\n"
                   f"**Minimum votes:** {settings['minimum_votes']:,}\n"
-                  f"**Reveal voters:** {'Yes' if settings['reveal_voters'] else 'No'}")
+                  f"**Reveal voters:** {'Yes' if settings['reveal_voters'] else 'No'}\n"
+                  f"**Winner’s prize:** {prize}\n"
+                  f"**Member payout limit:** {member_limit}\n"
+                  "**Server payout limit:** One prize per day, resetting at midnight UTC")
+        if enabled and settings["scheduled"] and (next_at := settings["next_battle_at"]):
+            self.text(f"**Next scheduled battle:** {discord.utils.format_dt(next_at, 'f')}")
 
         async def toggle(event):
             async def save():
@@ -1829,21 +1859,64 @@ class PanelView(ui.LayoutView):
 
             await self.change(event, save)
 
-        async def configure(event, channels, votes, reveal):
+        async def configure(event, channels, votes, reveal, scheduled, days):
             selected = battle_channel(self.guild, channels[0].id) if channels else None
+            if scheduled and selected is None:
+                raise ValueError("Choose a battle channel to schedule automatic battles.")
             changes = {
                 "channel_id": selected.id if selected else None,
                 "minimum_votes": integer(votes, "Minimum votes", minimum=1),
                 "reveal_voters": reveal[0] == "yes",
+                "scheduled": scheduled,
+                "round_days": integer(days, "Days between battles", minimum=1, maximum=MAX_BATTLE_DAYS),
             }
             await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
             return "Battle settings saved."
 
-        async def start(event, first, second, first_item, second_item, duration):
-            seconds = integer(duration, "Voting duration", minimum=1)
-            items = await DbCurrency(self.bot.db, self.guild.id).items(admin=True)
-            selected = (battle_item(items, first_item), battle_item(items, second_item))
-            return await self.cog.battles.start_test(self.guild, (first[0], second[0]), selected, seconds)
+        async def configure_collections(event, names):
+            available = await battle_collections(self.bot.db, self.guild.id)
+            keys = battle_collection_keys(names.splitlines(), available)
+            await apply_settings(self.bot.db, self.guild.id, {"battles": {"collection_keys": keys}})
+            return "Eligible battle collections saved."
+
+        async def configure_prizes(event, amount, limit, days):
+            changes = {
+                "winner_prize": integer(amount, "Winner’s prize", maximum=MAX_CURRENCY_BALANCE),
+                "member_prize_limit": integer(limit, "Prizes per member"),
+                "member_prize_days": integer(days, "Rolling window (days)", minimum=1, maximum=MAX_BATTLE_DAYS),
+            }
+            await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
+            return "Battle prize settings saved."
+
+        async def opt_in(event, members):
+            member = members[0]
+            if not isinstance(member, discord.Member) or member.guild.id != self.guild.id:
+                raise ValueError("Choose a member of this server.")
+            await self.cog.battles.set_opt_in(member, True)
+            await log_activity(self.bot, self.guild, "battles", f"{event.user.mention} opted in {member.mention}.")
+            return f"{member.mention} is opted in to collectible battles."
+
+        def start_form(*, is_test):
+            async def start(event, first, second, first_item, second_item, duration):
+                seconds = integer(duration, "Voting duration", minimum=1)
+                items = await DbCurrency(self.bot.db, self.guild.id).items(admin=True)
+                selected = (battle_item(items, first_item), battle_item(items, second_item))
+                return await self.cog.battles.start_manual(
+                    self.guild, (first[0], second[0]), selected, seconds, is_test=is_test,
+                )
+
+            label = "Start a test battle" if is_test else "Start a paid battle"
+            form = self.form(label, [
+                ("First member", ui.UserSelect()),
+                ("Second member", ui.UserSelect()),
+                ("First collectible ID or title", text_input()),
+                ("Second collectible ID or title", text_input()),
+                ("Voting duration (seconds)", text_input(60, limit=10)),
+            ], start)
+            form.disabled = not (enabled and channel and (
+                is_test or settings["winner_prize"] and currency and currency.settings.get("enabled")
+            ))
+            return form
 
         configure_form = self.form("Edit battle settings", [
             ("Battle channel", ui.ChannelSelect(
@@ -1853,16 +1926,23 @@ class PanelView(ui.LayoutView):
             ("Reveal voters after closing", ui.Select(
                 options=choices({"no": "No", "yes": "Yes"}, "yes" if settings["reveal_voters"] else "no"),
             )),
+            ("Schedule automatic battles", ui.Checkbox(default=settings["scheduled"])),
+            ("Days between battles", text_input(days, limit=4)),
         ], configure)
-        start_form = self.form("Start a test battle", [
-            ("First member", ui.UserSelect()),
-            ("Second member", ui.UserSelect()),
-            ("First collectible ID or title", text_input()),
-            ("Second collectible ID or title", text_input()),
-            ("Voting duration (seconds)", text_input(60, limit=10)),
-        ], start)
-        start_form.disabled = not (enabled and channel)
-        self.row(self.button("Disable battles" if enabled else "Enable battles", toggle), configure_form, start_form)
+        collections_form = self.form("Edit eligible collections", [
+            ("Collection names, one per line",
+             text_input("\n".join(included) or None, limit=BATTLE_COLLECTIONS_LIMIT, paragraph=True, required=False)),
+        ], configure_collections, summary="Leave blank to include all collections and standalone items.")
+        prizes_form = self.form("Edit battle prizes", [
+            ("Winner’s prize (0 disables prizes)", text_input(settings["winner_prize"], limit=19)),
+            ("Prizes per member (0 disables limit)", text_input(cap, limit=10)),
+            ("Rolling window (days)", text_input(window, limit=4)),
+        ], configure_prizes)
+        opt_in_form = self.form("Opt in member", [("Member", ui.UserSelect())], opt_in)
+        opt_in_form.disabled = not (enabled and currency and currency.settings.get("enabled"))
+        self.row(self.button("Disable battles" if enabled else "Enable battles", toggle),
+                 configure_form, collections_form, prizes_form)
+        self.row(start_form(is_test=True), start_form(is_test=False), opt_in_form)
 
     async def show_wallet_tools(self, interaction):
         currency = self.bot.get_cog("Currency")
@@ -1977,6 +2057,8 @@ class PanelView(ui.LayoutView):
                 label = "Showcase win"
             elif kind == "series_bonus":
                 label = "Series completion bonus"
+            elif kind == "battle_prize":
+                label = "Collectible battle prize"
             else:
                 label = f"Exchanged {entry['points_spent']:,} {kind} points"
             sign = "+" if entry["amount"] > 0 else "−"
@@ -2222,6 +2304,17 @@ class PanelView(ui.LayoutView):
     async def show_collection(self, interaction):
         quote = self.gift
         if quote is None:
+            battles = self.cog.battles
+            settings = await battles.settings(self.guild.id)
+            joined = await battles.opted_in(self.guild.id, self.owner)
+            if settings["enabled"] or joined:
+                async def participation(event):
+                    await self.change(event, lambda: battles.set_opt_in(event.user, not joined))
+
+                description = ("Leonof can select a collectible you own for an automatic battle."
+                               if joined else "Opt in to let Leonof select a collectible you own for a battle.")
+                self.section(f"**Collectible battles**\n{description}",
+                             self.button("Leave battles" if joined else "Join battles", participation))
             await self.show_items()
             return
 
@@ -3189,6 +3282,53 @@ class PanelView(ui.LayoutView):
         sizes = {str(size): f"Top {size}" for size in range(1, 26)}
         self.select(ui.Select(placeholder="Choose leaderboard size", options=choices(sizes, str(self.limit))), set_limit)
         self.row(self.share_button("Share leaderboard", self.share_points_view))
+
+    async def show_battle_results(self, interaction):
+        by_member = self.battle_results_by_member
+        offset = self.index * PAGE_SIZE
+        rows = await self.cog.battles.rankings(
+            self.guild.id, by_member=by_member, member_id=self.member_id, limit=PAGE_SIZE + 1, offset=offset,
+        )
+        if self.member_id is not None:
+            self.text(f"Results for <@{self.member_id}>")
+        lines = []
+        for rank, row in enumerate(rows[:PAGE_SIZE], start=offset + 1):
+            name = f"<@{row['id']}>" if by_member else f"**{title((row['title'] or 'Unknown collectible')[:100])}**"
+            wins, battles = row["wins"], row["battles"]
+            lines.append(f"{rank}. {name} — {wins:,} {'win' if wins == 1 else 'wins'} "
+                         f"in {battles:,} {'battle' if battles == 1 else 'battles'}")
+        self.text("\n".join(lines) or "No completed battles yet.")
+
+        async def rank_by(event, values):
+            await self.open_page(
+                event, self.page, member_id=self.member_id, battle_results_by_member=values[0] == "member",
+            )
+
+        async def filter_member(event, values):
+            member = values[0] if values else None
+            if member is not None and (not isinstance(member, discord.Member) or member.guild.id != self.guild.id):
+                await ephemeral(event, "Choose a member of this server.")
+                return
+            await self.open_page(event, self.page, member_id=member.id if member else None)
+
+        modes = {"collectible": "By collectible wins", "member": "By member wins"}
+        self.select(ui.Select(options=choices(modes, "member" if by_member else "collectible")), rank_by)
+        defaults = ([discord.SelectDefaultValue(id=self.member_id, type=discord.SelectDefaultValueType.user)]
+                    if self.member_id is not None else [])
+        self.select(ui.UserSelect(placeholder="Filter by server member", min_values=0, default_values=defaults),
+                    filter_member)
+        actions = []
+        if by_member or self.member_id != self.owner:
+            actions.append(self.link(self.page, "My results", member_id=self.owner))
+        if self.member_id is not None:
+            actions.append(self.link(self.page, "Clear filter", battle_results_by_member=by_member))
+        state = {"member_id": self.member_id, "battle_results_by_member": by_member}
+        if self.index:
+            actions.append(self.link(self.page, "Previous", index=self.index - 1, **state))
+        if len(rows) > PAGE_SIZE:
+            actions.append(self.link(self.page, "Next", index=self.index + 1, **state))
+        if actions:
+            self.row(*actions)
 
     async def share_points_view(self, event, channel_id, body):
         if self.page != "leaderboard" and (self.page != "points" or self.member_id != self.owner):

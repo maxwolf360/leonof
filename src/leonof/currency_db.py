@@ -311,8 +311,22 @@ class DbCurrency:
         self, item_id, old_name, name, series_number, collectible_number, unique=None, crop=None,
     ):
         cur = await self.db.execute(
-            "SELECT shop_save_series(%s, %s, %s, %s, %s, %s, %s, %s)",
-            (self.guild_id, item_id, old_name, name, series_number, collectible_number, unique, crop),
+            """WITH saved AS MATERIALIZED (
+                   SELECT shop_save_series(%s, %s, %s, %s, %s, %s, %s, %s) AS ok
+               ), rename AS (
+                   SELECT lower(replace(%s, ' ', '')) AS old_key, lower(replace(%s, ' ', '')) AS new_key
+                   FROM saved WHERE ok
+               ), battle_filter AS (
+                   UPDATE battles_settings AS settings
+                   SET collection_keys = ARRAY(
+                       SELECT DISTINCT key FROM unnest(array_replace(collection_keys, old_key, new_key)) AS key
+                       ORDER BY key
+                   )
+                   FROM rename WHERE settings.guild_id = %s AND old_key <> new_key
+                     AND old_key = ANY(settings.collection_keys)
+               ) SELECT ok FROM saved""",
+            (self.guild_id, item_id, old_name, name, series_number, collectible_number, unique, crop,
+             old_name, name, self.guild_id),
         )
         return (await cur.fetchone())[0]
 
@@ -408,12 +422,16 @@ class DbCurrency:
                    ), pending AS (
                        INSERT INTO shop_role_updates SELECT guild_id, member_id, role_id FROM recorded
                        WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING
+                   ), joined_battles AS (
+                       INSERT INTO battle_opt_ins (guild_id, member_id)
+                       SELECT guild_id, member_id FROM recorded ON CONFLICT DO NOTHING RETURNING 1
                    )
-                   SELECT purchase_transaction_id FROM recorded""",
+                   SELECT purchase_transaction_id, EXISTS (SELECT 1 FROM joined_battles) AS joined_battles
+                   FROM recorded""",
                 (self.guild_id, item_id, price, role_id, title, member_id, balance),
             )
             row = await cur.fetchone()
-            return row["purchase_transaction_id"] if row else None
+            return (row["purchase_transaction_id"], row["joined_battles"]) if row else None
 
     async def refundable_purchases(self, member_id):
         async with self.db.cursor(row_factory=dict_row) as cur:

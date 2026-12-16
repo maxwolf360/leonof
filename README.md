@@ -287,6 +287,16 @@ Use JPEG, PNG, WebP, or GIF. Each ZIP can contain up to 50 items, with limits of
 
 Open **Currency and shop → Collectible battles** in the admin dashboard. Enable battles, select a text channel, and set the minimum number of votes and whether to reveal voter names. Leonof needs permission to view the channel, send messages, read message history, attach files, and create and post in public threads.
 
-Use **Start a test battle** to choose two members, two collectibles by ID or exact title, and a voting duration in seconds. Leonof posts their matchup and starts a discussion thread with each collectible’s artwork and details. A server can have one open test battle at a time.
+Buying a collectible opts members into battles by default. Members can join or leave from **My collection**, and later purchases respect that choice. Admins can use **Opt in member** to enroll someone directly.
 
-Members can vote or switch their vote before the deadline. Participants in the battle do not get a vote. Leonof edits the matchup post with the final totals and posts the voter lists in the thread if enabled. Test battles award no currency.
+In **Edit battle settings**, check **Schedule automatic battles** and choose the number of days between battles. The first draw runs after you enable the schedule, and the default cadence is daily. Each scheduled battle closes voting when the next draw is due. If a manual or test battle is still open, the draw waits for it to end.
+
+Use **Edit eligible collections** to limit automatic draws to specific collections. Leave it blank to allow all collections and standalone items. Leonof chooses two opted-in members who currently own different eligible items. It counts appearances in the last 10 posted battles, or as many battles as there are eligible members if that number is higher. It favors members with fewer appearances, then those who have waited longest, and tries other pairings before skipping. Test battles do not affect the draw. If Leonof cannot find a valid matchup, it posts a skip notice in the battle channel without pinging anyone.
+
+Use **Start a paid battle** to choose two opted-in members, two different collectibles they own by ID or exact title, and a voting duration in seconds. **Start a test battle** accepts any two server members and collectibles for testing. Leonof posts the matchup and starts a discussion thread with each collectible’s artwork and details. A server can have one open battle at a time.
+
+In **Edit battle prizes**, set the winner’s prize for scheduled and paid manual battles. Set it to zero to disable prizes. Leonof pays at most one battle prize per server per day, resetting at midnight UTC. An optional per-member cap counts prizes over the configured rolling number of days. Members who reach a cap can still enter and win. Test battles, ties, and battles below the minimum vote count do not pay out. Prize and member-cap changes apply to newly opened battles.
+
+Members can vote or switch their vote before the deadline. Participants in the battle do not get a vote. Leonof edits the matchup post with the final totals and payout outcome, and posts the voter lists in the thread if enabled. Prizes appear in the winner’s wallet history.
+
+Open **Battle results** from the member dashboard to rank collectibles or server members by wins. Use **My results** or select a server member to see how their individual collectibles performed. The rankings count completed scheduled and paid battles, including appearances in ties and rounds below the vote minimum.

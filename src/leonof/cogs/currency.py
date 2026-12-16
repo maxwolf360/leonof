@@ -257,19 +257,20 @@ class Currency(commands.Cog):
         db = self.db(guild_id)
         await self.ensure_wallet(member, db)
         try:
-            transaction_id = await db.purchase(
+            receipt = await db.purchase(
                 member.id, quote.item_id, quote.price, quote.role_id, quote.balance, quote.title,
             )
         except UniqueViolation:
-            transaction_id = None
+            receipt = None
         except ForeignKeyViolation as error:
             if error.diag.constraint_name not in {
                 "currency_transactions_guild_id_item_id_fkey", "shop_purchases_guild_id_item_id_fkey",
             }:
                 raise
-            transaction_id = None
-        if transaction_id is None:
+            receipt = None
+        if receipt is None:
             raise ValueError("Your wallet or the listing changed. Review a new purchase preview before confirming.")
+        transaction_id, joined_battles = receipt
         title = discord.utils.escape_markdown(quote.title)
         settings = self.settings(guild_id)
         value = amount_label(quote.price, settings)
@@ -277,6 +278,8 @@ class Currency(commands.Cog):
         await log_activity(self.bot, member.guild, "collectibles", f"{member.mention} bought {title} for {value}.")
         await self.announce_activity(member, quote.price, purchase=quote, series_bonus=series_bonus)
         status = f"Added **{title}** to your collection."
+        if joined_battles:
+            status += "\n\nYou’re opted in to collectible battles. You can leave from **My collection**."
         if series_bonus:
             name, series, bonus = series_bonus
             value = amount_label(bonus, settings)

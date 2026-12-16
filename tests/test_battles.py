@@ -6,14 +6,14 @@ from unittest.mock import AsyncMock, Mock
 import discord
 from discord.http import handle_message_parameters
 
-from leonof.battles import BattleVoteButton, Battles, battle_view
+from leonof.battles import DEFAULT_SETTINGS, BattleVoteButton, Battles, battle_view, draw_matchup
 from leonof.cogs.panel import PanelView
 
 
 class BattleTest(unittest.IsolatedAsyncioTestCase):
-    async def test_admin_can_open_the_test_form(self):
+    async def test_admin_can_open_battle_forms(self):
         channel = Mock(spec=discord.TextChannel, id=20, type=discord.ChannelType.text)
-        settings = {"enabled": True, "channel_id": 20, "minimum_votes": 1, "reveal_voters": False}
+        settings = DEFAULT_SETTINGS | {"enabled": True, "channel_id": 20, "winner_prize": 15}
         battles = SimpleNamespace(settings=AsyncMock(return_value=settings))
         guild = SimpleNamespace(id=1, get_channel={20: channel}.get)
         event = SimpleNamespace(
@@ -21,13 +21,26 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
             permissions=discord.Permissions(administrator=True),
             response=SimpleNamespace(send_modal=AsyncMock()),
         )
-        panel = PanelView(SimpleNamespace(bot=SimpleNamespace(), battles=battles), event, "battles")
+        currency = SimpleNamespace(settings={"enabled": True, "symbol": "$$"})
+        bot = SimpleNamespace(guild_settings={1: {"currency": currency}})
+        panel = PanelView(SimpleNamespace(bot=bot, battles=battles), event, "battles")
         await panel.show_battles(event)
-        button = next(item for item in panel.walk_children()
-                      if isinstance(item, discord.ui.Button) and item.label == "Start a test battle")
-        await button.callback(event)
-        modal = event.response.send_modal.await_args.args[0]
-        self.assertEqual(len(modal.to_dict()["components"]), 5)
+        for label, field_count in (("Start a test battle", 5), ("Start a paid battle", 5), ("Opt in member", 1)):
+            button = next(item for item in panel.walk_children()
+                          if isinstance(item, discord.ui.Button) and item.label == label)
+            self.assertFalse(button.disabled)
+            await button.callback(event)
+            modal = event.response.send_modal.await_args.args[0]
+            self.assertEqual(len(modal.to_dict()["components"]), field_count)
+
+    def test_draw_considers_other_members_when_the_first_two_own_the_same_item(self):
+        eligible = {11: {1}, 12: {1}, 13: {2, 3}}
+        history = [(12, 13)]
+        members, items = draw_matchup(eligible, history)
+        self.assertEqual(set(members), {11, 13})
+        self.assertNotEqual(*items)
+        self.assertTrue(all(item in eligible[member] for member, item in zip(members, items)))
+        self.assertIsNone(draw_matchup({11: {1}, 12: {1}}, history))
 
     async def test_battle_post_button_routes_a_private_vote_to_its_message(self):
         battle = {
@@ -80,3 +93,26 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual([attachment["id"] for attachment in payload["attachments"]], [image.id])
             self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{image.filename}")
+
+    async def test_result_retry_uses_the_settled_prize(self):
+        message = object()
+        channel = SimpleNamespace(fetch_message=AsyncMock(side_effect=[OSError("Discord unavailable"), message]))
+        guild = SimpleNamespace(id=1, get_channel=lambda _: channel)
+        cur = SimpleNamespace(fetchone=AsyncMock(return_value=("paid",)))
+        db = SimpleNamespace(execute=AsyncMock(return_value=cur))
+        service = Battles(SimpleNamespace(db=db, guild_settings={}), {})
+        service.publish_result = AsyncMock()
+        service.save = AsyncMock()
+        battle = {
+            "battle_id": 43, "channel_id": 20, "message_id": 45, "entries_posted": True, "reveal_voters": False,
+            "closed_at": discord.utils.utcnow(), "is_test": False, "winner_prize": 15, "prize_status": None,
+        }
+
+        with self.assertRaises(OSError):
+            await service.sync(guild, battle)
+        self.assertEqual(battle["prize_status"], "paid")
+        service.publish_result.assert_not_awaited()
+
+        await service.sync(guild, battle)
+        db.execute.assert_awaited_once_with("SELECT settle_battle_prize(%s, %s)", (1, 43))
+        service.publish_result.assert_awaited_once_with(guild, battle, message)

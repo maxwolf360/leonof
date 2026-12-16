@@ -1,4 +1,9 @@
+import random
+
+from collections import Counter, defaultdict
+from datetime import timedelta
 from hashlib import sha256
+from itertools import combinations
 
 import discord
 from discord import ui
@@ -8,14 +13,29 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from leonof.activity_log import log_activity
+from leonof.cogs.currency import amount_label
 from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, load_battle_preview, load_collectible_image
 from leonof.collectibles import collectible_id
+from leonof.currency_db import DbCurrency
 from leonof.messages import message_view
 from leonof.util import logger
 
 
-DEFAULT_SETTINGS = {"enabled": False, "channel_id": None, "minimum_votes": 1, "reveal_voters": False}
+DEFAULT_SETTINGS = {
+    "enabled": False, "channel_id": None, "minimum_votes": 1, "reveal_voters": False,
+    "scheduled": False, "round_days": 1, "collection_keys": [], "next_battle_at": None,
+    "winner_prize": 0, "member_prize_limit": 0, "member_prize_days": 7,
+}
+MAX_BATTLE_DAYS = 3650
+BATTLE_COLLECTIONS_LIMIT = 3500
+SKIP_NOTICE = "⏭️ Couldn't find a valid match-up. Battle skipped."
 NO_MENTIONS = discord.AllowedMentions.none()
+PRIZE_DENIALS = {
+    "daily_limit": "The server has already paid a battle prize today (UTC).",
+    "member_limit": "The winner reached their battle prize limit.",
+    "currency_disabled": "Currency is disabled in this server.",
+    "balance_limit": "The prize would exceed the winner’s wallet limit.",
+}
 ITEM_FIELDS = (
     "item_id", "title", "description", "image", "collection_name", "series_number", "collectible_number",
     "crop_artwork", "horizontal_alignment", "vertical_alignment",
@@ -50,11 +70,68 @@ def battle_item(items, query):
     raise ValueError("Enter the ID or exact title of a collectible in this server.")
 
 
+def draw_matchup(eligible, history):
+    """Draw a member pair first. History contains member pairs, newest first."""
+    appearances = Counter(member for pair in history[:max(10, len(eligible))] for member in pair)
+    last_member, last_pair = {}, {}
+    for index, pair in enumerate(history):
+        last_pair.setdefault(tuple(sorted(pair)), index)
+        for member in pair:
+            last_member.setdefault(member, index)
+
+    priority = {member: (appearances[member], -last_member.get(member, len(history))) for member in eligible}
+    pairs = (
+        (a, b) for a, b in combinations(sorted(eligible), 2)
+        if len(eligible[a]) > 1 or len(eligible[b]) > 1 or eligible[a] != eligible[b]
+    )
+    members = min(pairs, key=lambda pair: (
+        sorted(priority[member] for member in pair), -last_pair.get(pair, len(history)), random.random(),
+    ), default=None)
+    if members is None:
+        return None
+    members = random.choice((members, members[::-1]))
+    first, second = (eligible[member] for member in members)
+    options = sorted(first)
+    item = random.choices(options, weights=[len(second) - (option in second) for option in options])[0]
+    return members, (item, random.choice(sorted(second - {item})))
+
+
+async def battle_collections(db, guild_id):
+    cur = await db.execute(
+        """SELECT lower(replace(collection_name, ' ', '')) AS key, min(collection_name)
+           FROM shop_items WHERE guild_id = %s AND collection_name IS NOT NULL GROUP BY key ORDER BY key""",
+        (guild_id,),
+    )
+    return dict(await cur.fetchall())
+
+
+def battle_collection_keys(names, collections):
+    by_name = {name.casefold().replace(" ", ""): key for key, name in collections.items()}
+    keys = set()
+    for name in names:
+        name = name.strip()
+        if not name:
+            continue
+        key = name if name in collections else by_name.get(name.casefold().replace(" ", ""))
+        if key is None:
+            raise ValueError(f"Collection {name!r} does not exist in this server.")
+        keys.add(key)
+    selection = "\n".join(collections[key] for key in keys)
+    if len(selection.encode("utf-16-le")) > 2 * BATTLE_COLLECTIONS_LIMIT:
+        raise ValueError("The collection names are too long for the battle settings form.")
+    return sorted(keys)
+
+
 def battle_entries(battle):
     return (
         (battle["first_member_id"], battle["first_item"]),
         (battle["second_member_id"], battle["second_item"]),
     )
+
+
+def battle_collectible_label(member_id, item):
+    title = discord.utils.escape_markdown(item["title"])
+    return f"**{title}** from <@{member_id}>'s collection"
 
 
 def battle_nonce(battle, purpose):
@@ -83,15 +160,14 @@ class BattleVoteButton(
         await interaction.response.send_message(view=message_view(status), ephemeral=True, allowed_mentions=NO_MENTIONS)
 
 
-def battle_view(battle, artwork=None):
+def battle_view(battle, artwork=None, *, currency_symbol="$$"):
     entries = battle_entries(battle)
-    names = [discord.utils.escape_markdown(item["title"]) for _, item in entries]
     closed = battle["closed_at"] is not None
-    text = (
-        "## Test collectible battle\n"
-        f"**{names[0]}** (<@{entries[0][0]}>)\n"
-        f"**{names[1]}** (<@{entries[1][0]}>)"
-    )
+    is_test = battle.get("is_test", True)
+    prize = battle.get("winner_prize", 0)
+    heading = "Test collectible battle" if is_test else "Collectible battle"
+    matchup = "\n".join(battle_collectible_label(member, item) for member, item in entries)
+    text = f"## {heading}\n{matchup}"
     if closed:
         first, second = battle["first_votes"], battle["second_votes"]
         if first + second < battle["minimum_votes"]:
@@ -100,13 +176,25 @@ def battle_view(battle, artwork=None):
             outcome = "The battle ended in a tie."
         else:
             winner = 0 if first > second else 1
-            outcome = f"**{names[winner]}** won the test battle."
+            title = discord.utils.escape_markdown(entries[winner][1]["title"])
+            outcome = f"**{title}** won the {'test battle' if is_test else 'battle'}."
         text += f"\n\n{outcome}\n**Final score:** {first:,}–{second:,}"
+        if not is_test and first != second and first + second >= battle["minimum_votes"]:
+            status = battle.get("prize_status")
+            if status == "paid":
+                text += f"\n**Prize awarded:** {amount_label(prize, {'symbol': currency_symbol})}"
+            elif status in PRIZE_DENIALS:
+                text += f"\n**Prize:** {PRIZE_DENIALS[status]}"
+            elif not prize:
+                text += "\n**Prize:** None configured for this battle."
     else:
         deadline = discord.utils.format_dt(battle["ends_at"], "R")
         votes_notice = "Voter names will be posted in the thread." if battle["reveal_voters"] else "Votes are private."
         text += f"\n\nVoting closes {deadline}. {votes_notice}"
-    text += "\nTest battles award no currency."
+        if prize and not is_test:
+            text += f"\n**Winner’s prize:** {amount_label(prize, {'symbol': currency_symbol})} (payout limits apply)"
+    if is_test:
+        text += "\nTest battles award no currency."
     view = message_view(text)
     if artwork is not None:
         view.children[0].add_item(ui.MediaGallery(discord.MediaGalleryItem(artwork, description="Collectible matchup")))
@@ -128,7 +216,113 @@ class Battles:
             await cur.execute("SELECT * FROM battles_settings WHERE guild_id = %s", (guild_id,))
             return await cur.fetchone() or DEFAULT_SETTINGS.copy()
 
-    async def start_test(self, guild, members, items, seconds):
+    async def rankings(self, guild_id, *, by_member, member_id=None, limit, offset):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """WITH ranked AS (
+                       SELECT CASE WHEN %(by_member)s THEN entry.member_id
+                                   ELSE (entry.item->>'item_id')::bigint END AS id,
+                              (array_agg(entry.item->>'title' ORDER BY battle.battle_id DESC))[1] AS title,
+                              count(*) AS battles,
+                              count(*) FILTER (
+                                  WHERE entry.votes > entry.opponent_votes
+                                    AND entry.votes + entry.opponent_votes >= battle.minimum_votes
+                              ) AS wins
+                       FROM battles AS battle
+                       CROSS JOIN LATERAL (VALUES
+                           (battle.first_member_id, battle.first_item, battle.first_votes, battle.second_votes),
+                           (battle.second_member_id, battle.second_item, battle.second_votes, battle.first_votes)
+                       ) AS entry(member_id, item, votes, opponent_votes)
+                       WHERE battle.guild_id = %(guild)s AND NOT battle.is_test
+                         AND battle.closed_at IS NOT NULL AND battle.message_id IS NOT NULL
+                         AND (%(member)s::bigint IS NULL OR entry.member_id = %(member)s)
+                       GROUP BY id ORDER BY wins DESC, id
+                       LIMIT %(limit)s OFFSET %(offset)s
+                   )
+                   SELECT ranked.id, COALESCE(item.title, ranked.title) AS title, ranked.battles, ranked.wins
+                   FROM ranked LEFT JOIN shop_items AS item
+                     ON NOT %(by_member)s AND (item.guild_id, item.item_id) = (%(guild)s, ranked.id)
+                   ORDER BY ranked.wins DESC, ranked.id""",
+                {"guild": guild_id, "by_member": by_member, "member": member_id, "limit": limit, "offset": offset},
+            )
+            return await cur.fetchall()
+
+    async def opted_in(self, guild_id, member_id):
+        cur = await self.db.execute(
+            "SELECT 1 FROM battle_opt_ins WHERE (guild_id, member_id) = (%s, %s) AND opted_in",
+            (guild_id, member_id),
+        )
+        return await cur.fetchone() is not None
+
+    async def set_opt_in(self, member, enabled):
+        if not isinstance(member, discord.Member) or member.bot or member.system:
+            raise ValueError("Collectible battles are available to server members.")
+        cur = await self.db.execute(
+            """INSERT INTO battle_opt_ins (guild_id, member_id, opted_in)
+               SELECT %(guild)s, %(member)s, %(enabled)s
+               WHERE NOT %(enabled)s OR EXISTS (
+                   SELECT 1 FROM battles_settings AS settings JOIN currency_settings AS currency USING (guild_id)
+                   WHERE settings.guild_id = %(guild)s AND settings.enabled AND currency.enabled
+               )
+               ON CONFLICT (guild_id, member_id) DO UPDATE SET opted_in = EXCLUDED.opted_in""",
+            {"guild": member.guild.id, "member": member.id, "enabled": enabled},
+        )
+        if not cur.rowcount:
+            raise ValueError("Collectible battles are disabled in this server.")
+        return "You joined collectible battles." if enabled else "You left collectible battles."
+
+    async def create_round(self, settings, channel, member_ids, items, duration, *, is_test, scheduled=False):
+        snapshots = [Jsonb({key: item[key] for key in ITEM_FIELDS}) for item in items]
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """WITH eligible AS MATERIALIZED (
+                       SELECT settings.guild_id FROM battles_settings AS settings
+                       JOIN currency_settings AS currency USING (guild_id)
+                       WHERE NOT %(is_test)s AND settings.guild_id = %(guild)s AND settings.channel_id = %(channel)s
+                         AND settings.enabled AND currency.enabled
+                         AND (NOT %(scheduled)s OR (
+                             settings.scheduled AND settings.next_battle_at IS NOT DISTINCT FROM %(due_at)s
+                             AND (settings.next_battle_at IS NULL OR settings.next_battle_at <= clock_timestamp())
+                             AND settings.collection_keys = %(collections)s AND settings.round_days = %(days)s
+                         ))
+                         AND settings.winner_prize = %(prize)s AND settings.member_prize_limit = %(member_limit)s
+                         AND settings.member_prize_days = %(member_days)s
+                         AND (
+                             SELECT count(*) FROM battle_opt_ins AS opt_in
+                             JOIN shop_purchases AS owned USING (guild_id, member_id)
+                             JOIN shop_items AS item USING (guild_id, item_id)
+                             WHERE opt_in.guild_id = settings.guild_id AND opt_in.opted_in AND NOT item.draft
+                               AND (NOT %(scheduled)s OR cardinality(settings.collection_keys) = 0
+                                    OR lower(replace(item.collection_name, ' ', '')) = ANY(settings.collection_keys))
+                               AND (owned.member_id, owned.item_id) IN ((%(first)s, %(first_id)s),
+                                                                        (%(second)s, %(second_id)s))
+                         ) = 2
+                       FOR UPDATE OF settings
+                   ), added AS (
+                       INSERT INTO battles (guild_id, channel_id, first_member_id, second_member_id,
+                                            first_item, second_item, minimum_votes, reveal_voters, ends_at, is_test,
+                                            winner_prize, member_prize_limit, member_prize_days)
+                       SELECT %(guild)s, %(channel)s, %(first)s, %(second)s, %(first_item)s, %(second_item)s,
+                              %(votes)s, %(reveal)s, clock_timestamp() + %(duration)s, %(is_test)s,
+                              %(prize)s, %(member_limit)s, %(member_days)s
+                       WHERE %(is_test)s OR EXISTS (SELECT 1 FROM eligible)
+                       ON CONFLICT (guild_id) WHERE closed_at IS NULL DO NOTHING RETURNING *
+                   ), advanced AS (
+                       UPDATE battles_settings AS settings SET next_battle_at = added.ends_at
+                       FROM added WHERE settings.guild_id = added.guild_id AND %(scheduled)s
+                   ) SELECT * FROM added""",
+                {"guild": channel.guild.id, "channel": channel.id, "first": member_ids[0], "second": member_ids[1],
+                 "first_item": snapshots[0], "second_item": snapshots[1], "first_id": items[0]["item_id"],
+                 "second_id": items[1]["item_id"], "votes": settings["minimum_votes"],
+                 "reveal": settings["reveal_voters"],
+                 "duration": duration, "is_test": is_test, "scheduled": scheduled, "due_at": settings["next_battle_at"],
+                 "collections": settings["collection_keys"], "days": settings["round_days"],
+                 "prize": 0 if is_test else settings["winner_prize"], "member_limit": settings["member_prize_limit"],
+                 "member_days": settings["member_prize_days"]},
+            )
+            return await cur.fetchone()
+
+    async def start_manual(self, guild, members, items, seconds, *, is_test):
         settings = await self.settings(guild.id)
         if not settings["enabled"]:
             raise ValueError("Enable collectible battles first.")
@@ -140,26 +334,106 @@ class Battles:
         if items[0]["item_id"] == items[1]["item_id"]:
             raise ValueError("Choose two different collectibles.")
 
-        snapshots = [Jsonb({key: item[key] for key in ITEM_FIELDS}) for item in items]
+        if not is_test:
+            if not settings["winner_prize"]:
+                raise ValueError("Configure a winner’s prize before starting a paid battle.")
+            db = DbCurrency(self.db, guild.id)
+            for member, item in zip(members, items):
+                if not await self.opted_in(guild.id, member.id):
+                    raise ValueError(f"{member.mention} must opt in to collectible battles first.")
+                if item["draft"] or not await db.items(member.id, owned_only=True, item_id=item["item_id"]):
+                    raise ValueError(f"Choose a published collectible owned by {member.mention}.")
+
+        battle = await self.create_round(
+            settings, channel, tuple(member.id for member in members), items, timedelta(seconds=seconds),
+            is_test=is_test,
+        )
+        if battle is None:
+            raise ValueError("A battle is already open, or the battle settings or collectible ownership changed.")
+        await self.sync(guild, battle)
+        label = "test battle" if is_test else "paid battle"
+        if battle["message_id"] is None:
+            return f"The {label} reached its deadline before it could be posted."
+        jump = f"https://discord.com/channels/{guild.id}/{channel.id}/{battle['message_id']}"
+        await log_activity(self.bot, guild, "battles", f"Started {label} {battle['battle_id']}. [Battle]({jump})")
+        return f"{label.capitalize()} started in {channel.mention}. [Open battle]({jump})"
+
+    async def due_schedules(self, guild_id=None):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """INSERT INTO battles (guild_id, channel_id, first_member_id, second_member_id,
-                                         first_item, second_item,
-                                         minimum_votes, reveal_voters, ends_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp() + %s * interval '1 second')
-                   ON CONFLICT (guild_id) WHERE closed_at IS NULL DO NOTHING RETURNING *""",
-                (guild.id, channel.id, members[0].id, members[1].id, *snapshots,
-                 settings["minimum_votes"], settings["reveal_voters"], seconds),
+                """SELECT settings.* FROM battles_settings AS settings
+                   JOIN currency_settings AS currency USING (guild_id)
+                   WHERE (%s::bigint IS NULL OR settings.guild_id = %s)
+                     AND settings.enabled AND settings.scheduled AND currency.enabled
+                     AND settings.channel_id IS NOT NULL
+                     AND (settings.next_battle_at IS NULL OR settings.next_battle_at <= clock_timestamp())
+                     AND NOT EXISTS (SELECT 1 FROM battles WHERE guild_id = settings.guild_id AND closed_at IS NULL)""",
+                (guild_id, guild_id),
             )
-            battle = await cur.fetchone()
-        if battle is None:
-            raise ValueError("A battle is already open in this server.")
-        await self.sync(guild, battle)
-        if battle["message_id"] is None:
-            return "The test battle reached its deadline before it could be posted."
-        jump = f"https://discord.com/channels/{guild.id}/{channel.id}/{battle['message_id']}"
-        await log_activity(self.bot, guild, "battles", f"Started test battle {battle['battle_id']}. [Battle]({jump})")
-        return f"Test battle started in {channel.mention}. [Open battle]({jump})"
+            return await cur.fetchall()
+
+    async def eligible_items(self, guild, collections):
+        cur = await self.db.execute(
+            """SELECT owned.member_id, owned.item_id FROM shop_purchases AS owned
+               JOIN battle_opt_ins AS opt_in USING (guild_id, member_id)
+               JOIN shop_items AS item USING (guild_id, item_id)
+               WHERE owned.guild_id = %s AND opt_in.opted_in AND NOT item.draft AND (
+                   cardinality(%s::text[]) = 0 OR lower(replace(item.collection_name, ' ', '')) = ANY(%s)
+               )""",
+            (guild.id, collections, collections),
+        )
+        eligible = defaultdict(set)
+        for member_id, item_id in await cur.fetchall():
+            eligible[member_id].add(item_id)
+        for member_id in tuple(eligible):
+            member = guild.get_member(member_id)
+            if member is None and not guild.chunked:
+                try:
+                    member = await guild.fetch_member(member_id)
+                except discord.NotFound:
+                    pass
+            if member is None or member.bot or member.system:
+                del eligible[member_id]
+        return eligible
+
+    async def start_scheduled(self, guild):
+        schedules = await self.due_schedules(guild.id)
+        if not schedules:
+            return
+        settings = schedules[0]
+        channel = battle_channel(guild, settings["channel_id"])
+        duration = timedelta(days=settings["round_days"])
+        eligible = await self.eligible_items(guild, settings["collection_keys"])
+        cur = await self.db.execute(
+            """SELECT first_member_id, second_member_id FROM battles
+               WHERE guild_id = %s AND NOT is_test AND message_id IS NOT NULL ORDER BY battle_id DESC""",
+            (guild.id,),
+        )
+        matchup = draw_matchup(eligible, await cur.fetchall())
+        if matchup is None:
+            # Keep the same nonce if Discord accepted the notice but saving the next date failed.
+            nonce = sha256(f"battle/skip/{guild.id}/{settings['next_battle_at']}".encode()).hexdigest()[:25]
+            await channel.send(view=message_view(SKIP_NOTICE), allowed_mentions=NO_MENTIONS, nonce=nonce)
+            await self.db.execute(
+                """UPDATE battles_settings SET next_battle_at = clock_timestamp() + %s
+                   WHERE guild_id = %s AND next_battle_at IS NOT DISTINCT FROM %s""",
+                (duration, guild.id, settings["next_battle_at"]),
+            )
+            return
+
+        members, item_ids = matchup
+        db = DbCurrency(self.db, guild.id)
+        items = []
+        for member_id, item_id in zip(members, item_ids):
+            owned = await db.items(member_id, item_id=item_id, owned_only=True)
+            if not owned:
+                return  # The collection changed during the draw. Try again on the next pass.
+            items.append(owned[0])
+        battle = await self.create_round(settings, channel, members, items, duration, is_test=False, scheduled=True)
+        if battle is not None:
+            await self.sync(guild, battle)
+            if battle["message_id"] is not None:
+                await log_activity(self.bot, guild, "battles", f"Started collectible battle {battle['battle_id']}.")
 
     async def vote(self, guild_id, battle_id, message_id, voter_id, choice):
         cur = await self.db.execute("SELECT record_battle_vote(%s, %s, %s, %s, %s::smallint)",
@@ -224,7 +498,7 @@ class Battles:
 
     async def post_entries(self, thread, battle):
         for choice, (member, item) in enumerate(battle_entries(battle), start=1):
-            text = f"## {discord.utils.escape_markdown(item['title'])}\n**Collector:** <@{member}>"
+            text = f"## {battle_collectible_label(member, item)}"
             if label := collectible_id(item):
                 text += f"\n**Collectible ID:** {discord.utils.escape_markdown(label)}"
             if item["description"].strip():
@@ -242,11 +516,19 @@ class Battles:
         for choice, voter in await cur.fetchall():
             votes[choice].append(f"<@{voter}>")
         for choice, (member, item) in enumerate(battle_entries(battle), start=1):
-            heading = f"**Votes for {discord.utils.escape_markdown(item['title'])}** (<@{member}>)"
+            heading = f"Votes for {battle_collectible_label(member, item)}"
             mentions = votes[choice]
             for start in range(0, max(1, len(mentions)), 80):
                 names = ", ".join(mentions[start:start + 80]) or "None"
                 await self.thread_post(thread, battle, f"voters-{choice}-{start}", f"{heading}\n{names}")
+
+    def view(self, battle, artwork):
+        symbol = "$$"
+        if battle.get("winner_prize"):
+            currency = self.bot.guild_settings.get(battle["guild_id"], {}).get("currency")
+            if currency and currency.settings:
+                symbol = currency.settings["symbol"]
+        return battle_view(battle, artwork, currency_symbol=symbol)
 
     async def publish_result(self, guild, battle, message):
         attachments = message.attachments
@@ -268,12 +550,23 @@ class Battles:
                 )
         try:
             edits = {"attachments": attachments} if attachments else {}
-            await message.edit(view=battle_view(battle, artwork), allowed_mentions=NO_MENTIONS, **edits)
+            await message.edit(view=self.view(battle, artwork), allowed_mentions=NO_MENTIONS, **edits)
         finally:
             if preview is not None:
                 preview.close()
 
     async def sync(self, guild, battle):
+        if battle["closed_at"] is None and battle["ends_at"] <= discord.utils.utcnow():
+            async with self.db.cursor(row_factory=dict_row) as cur:
+                await cur.execute("SELECT * FROM close_battle(%s, %s)", (guild.id, battle["battle_id"]))
+                battle.update(await cur.fetchone())
+        closed = battle["closed_at"] is not None
+        if closed and battle["winner_prize"] and battle["prize_status"] is None:
+            cur = await self.db.execute(
+                "SELECT settle_battle_prize(%s, %s)", (guild.id, battle["battle_id"]),
+            )
+            battle["prize_status"] = (await cur.fetchone())[0]
+
         channel = guild.get_channel(battle["channel_id"])
         if channel is None:
             try:
@@ -291,7 +584,7 @@ class Battles:
                 items = [item for _, item in battle_entries(battle)]
                 artwork = await load_battle_preview(self.bot.media_dir, guild, items)
                 try:
-                    message = await channel.send(view=battle_view(battle, artwork), files=[artwork] if artwork else [],
+                    message = await channel.send(view=self.view(battle, artwork), files=[artwork] if artwork else [],
                                                  allowed_mentions=NO_MENTIONS, nonce=battle_nonce(battle, "post"))
                 finally:
                     if artwork:
@@ -304,11 +597,6 @@ class Battles:
             except discord.NotFound:
                 pass
 
-        if battle["closed_at"] is None and battle["ends_at"] <= discord.utils.utcnow():
-            async with self.db.cursor(row_factory=dict_row) as cur:
-                await cur.execute("SELECT * FROM close_battle(%s, %s)", (guild.id, battle["battle_id"]))
-                battle = await cur.fetchone()
-        closed = battle["closed_at"] is not None
         if message is not None:
             if closed:
                 await self.publish_result(guild, battle, message)
@@ -324,7 +612,8 @@ class Battles:
                     await self.save(battle, entries_posted=True)
         if closed:
             await self.save(battle, results_posted=True)
-            await log_activity(self.bot, guild, "battles", f"Closed test battle {battle['battle_id']}.")
+            label = "test battle" if battle["is_test"] else "collectible battle"
+            await log_activity(self.bot, guild, "battles", f"Closed {label} {battle['battle_id']}.")
 
     @tasks.loop(seconds=15)
     async def dispatch(self):
@@ -354,6 +643,22 @@ class Battles:
                         await self.sync(guild, current)
                 except Exception:
                     logger.exception(f"Could not update battle {battle['battle_id']} in guild {guild.id}")
+        try:
+            due = await self.due_schedules()
+        except Exception:
+            logger.exception("Could not check collectible battle schedules")
+            return
+        for settings in due:
+            guild = self.bot.get_guild(settings["guild_id"])
+            if guild is None or guild.unavailable:
+                continue
+            async with self.guild_locks[guild.id]:
+                try:
+                    await self.start_scheduled(guild)
+                except (ValueError, discord.Forbidden, discord.NotFound) as error:
+                    logger.warning(f"Could not start a collectible battle in guild {guild.id}. {error}")
+                except Exception:
+                    logger.exception(f"Could not start a collectible battle in guild {guild.id}")
 
     @dispatch.before_loop
     async def wait_for_discord(self):

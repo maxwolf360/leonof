@@ -10,14 +10,14 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from leonof.activity_log import LOG_FEATURES, log_channel
-from leonof.battles import battle_channel
+from leonof.battles import MAX_BATTLE_DAYS, battle_channel, battle_collection_keys, battle_collections
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
     MODERATION_LIST_LIMIT, moderation_list_fits, parse_link_rules,
 )
 from leonof.cogs.welcome import WELCOME_MESSAGE_LIMIT
 from leonof.collectibles import MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES, supports_badge_emoji
-from leonof.currency_db import DbCurrency
+from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.emojis import parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES
 from leonof.scheduled_messages import delivery_channel
@@ -238,7 +238,12 @@ RULES = {
         "enabled": boolean, "channel_id": channel, "features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
     },
     "scheduled_messages": {"enabled": boolean},
-    "battles": {"enabled": boolean, "channel_id": channel, "minimum_votes": number(1), "reveal_voters": boolean},
+    "battles": {
+        "enabled": boolean, "channel_id": channel, "minimum_votes": number(1), "reveal_voters": boolean,
+        "scheduled": boolean, "round_days": number(1, MAX_BATTLE_DAYS), "collection_keys": array(text(50)),
+        "winner_prize": number(0, MAX_CURRENCY_BALANCE), "member_prize_limit": number(),
+        "member_prize_days": number(1, MAX_BATTLE_DAYS),
+    },
 }
 
 
@@ -372,6 +377,10 @@ async def preview_settings(db, guild, snapshots, document, selected):
             try:
                 value = RULES[feature][key](value)
                 names = reference_names(guild, key, value)
+                if feature == "battles" and key == "collection_keys" and value:
+                    collections = await battle_collections(db, guild.id)
+                    value = battle_collection_keys(value, collections)
+                    names = [collections[key] for key in value]
                 if key == "roles":
                     for role_id in value:
                         role = guild.get_role(int(role_id))
@@ -391,8 +400,11 @@ async def preview_settings(db, guild, snapshots, document, selected):
             updated = old | changes
             if feature == "activity_log" and updated["channel_id"] is not None:
                 log_channel(guild, updated["channel_id"])
-            if feature == "battles" and updated["channel_id"] is not None:
-                battle_channel(guild, updated["channel_id"])
+            if feature == "battles":
+                if updated["scheduled"] and updated["channel_id"] is None:
+                    raise ValueError("Choose a battle channel to schedule automatic battles.")
+                if updated["channel_id"] is not None:
+                    battle_channel(guild, updated["channel_id"])
             if feature == "currency" and (badge := changes.get("unique_badge_emoji")):
                 if not await asyncio.to_thread(supports_badge_emoji, badge):
                     raise ValueError("unique_badge_emoji · Choose an emoji supported by the artwork font.")
