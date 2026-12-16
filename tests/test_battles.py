@@ -59,14 +59,14 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         )
         view = battle_view(battle, "attachment://battle.webp")
         buttons = [item for item in view.walk_children() if isinstance(item, BattleVoteButton)]
-        self.assertEqual([item.item.label for item in buttons], ["Vote for First", "Vote for Second"])
+        self.assertEqual([item.item.label for item in buttons], ["Vote for First", "Vote for Second", "Remove vote"])
         self.assertTrue(view.has_components_v2())
-        button = buttons[1]
-        match = button.template.fullmatch(button.custom_id)
-        restored = await BattleVoteButton.from_custom_id(event, button.item, match)
-        await restored.callback(event)
-        service.vote.assert_awaited_once_with(1, 43, 44, 13, 2)
-        self.assertTrue(event.response.send_message.await_args.kwargs["ephemeral"])
+        for button, choice in zip(buttons, (1, 2, 0)):
+            match = button.template.fullmatch(button.custom_id)
+            restored = await BattleVoteButton.from_custom_id(event, button.item, match)
+            await restored.callback(event)
+            service.vote.assert_awaited_with(1, 43, 44, 13, choice)
+            self.assertTrue(event.response.send_message.await_args.kwargs["ephemeral"])
 
         battle.update(closed_at=discord.utils.utcnow(), first_votes=1, second_votes=2)
         buttons = [item for item in battle_view(battle).walk_children() if isinstance(item, BattleVoteButton)]
@@ -113,7 +113,7 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         }
         service = Battles(SimpleNamespace(db=None), {})
 
-        await service.publish_result(None, battle, message)
+        await service.edit_post(None, battle, message)
 
         with handle_message_parameters(**message.edit.await_args.kwargs) as request:
             payload = request.payload
@@ -131,7 +131,7 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         cur = SimpleNamespace(fetchone=AsyncMock(return_value=("paid",)))
         db = SimpleNamespace(execute=AsyncMock(return_value=cur))
         service = Battles(SimpleNamespace(db=db, guild_settings={}), {})
-        service.publish_result = AsyncMock()
+        service.edit_post = AsyncMock()
         service.save = AsyncMock()
         battle = {
             "battle_id": 43, "channel_id": 20, "message_id": 45, "entries_posted": True, "reveal_voters": False,
@@ -141,8 +141,8 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OSError):
             await service.sync(guild, battle)
         self.assertEqual(battle["prize_status"], "paid")
-        service.publish_result.assert_not_awaited()
+        service.edit_post.assert_not_awaited()
 
         await service.sync(guild, battle)
         db.execute.assert_awaited_once_with("SELECT settle_battle_prize(%s, %s)", (1, 43))
-        service.publish_result.assert_awaited_once_with(guild, battle, message)
+        service.edit_post.assert_awaited_once_with(guild, battle, message)

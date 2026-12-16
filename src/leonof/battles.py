@@ -145,7 +145,7 @@ def battle_nonce(battle, purpose):
 
 
 class BattleVoteButton(
-    ui.DynamicItem[ui.Button], template=r"leonof:battle:(?P<battle>[0-9]{1,20}):(?P<choice>[12])",
+    ui.DynamicItem[ui.Button], template=r"leonof:battle:(?P<battle>[0-9]{1,20}):(?P<choice>[012])",
 ):
     def __init__(self, battle_id, choice, *, label, disabled=False):
         self.battle_id = battle_id
@@ -172,7 +172,7 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$"):
     is_test = battle.get("is_test", True)
     prize = battle.get("winner_prize", 0)
     titles = [discord.utils.escape_markdown(item["title"]) for _, item in entries]
-    heading = f"🥊 Battle: {titles[0]} vs. {titles[1]}"
+    heading = f"🥊 {titles[0]} vs. {titles[1]}"
     text = "\n".join(battle_collectible_label(member, item, is_test=is_test) for member, item in entries)
     if closed:
         first, second = battle["first_votes"], battle["second_votes"]
@@ -197,7 +197,7 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$"):
         deadline = discord.utils.format_dt(battle["ends_at"], "R")
         votes_notice = "Voter names will be posted in the thread." if battle["reveal_voters"] else "Votes are private."
         text += f"\n\nVoting closes {deadline}. {votes_notice}"
-        text += "\nClick your choice again to remove your vote."
+        text += "\nUse **Remove vote** to withdraw your vote."
         if is_test:
             text += "\nParticipants can vote in test battles."
         if prize and not is_test:
@@ -207,10 +207,12 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$"):
     view = message_view(f"## {heading}\n{text}")
     if artwork is not None:
         view.children[0].add_item(ui.MediaGallery(discord.MediaGalleryItem(artwork, description="Collectible matchup")))
-    view.children[0].add_item(ui.ActionRow(*(
+    buttons = [
         BattleVoteButton(battle["battle_id"], choice, label=f"Vote for {item['title']}"[:80], disabled=closed)
         for choice, (_, item) in enumerate(entries, start=1)
-    )))
+    ]
+    buttons.append(BattleVoteButton(battle["battle_id"], 0, label="Remove vote", disabled=closed))
+    view.children[0].add_item(ui.ActionRow(*buttons))
     return view
 
 
@@ -219,6 +221,8 @@ class Battles:
         self.bot = bot
         self.db = bot.db
         self.guild_locks = guild_locks
+        # Refresh vote controls on battles that were already open when the cog started.
+        self.refresh_open_posts = True
 
     async def settings(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
@@ -467,7 +471,7 @@ class Battles:
     async def vote(self, guild_id, battle_id, message_id, voter_id, choice):
         cur = await self.db.execute(
             """SELECT record_battle_vote(guild_id, battle_id, %(message)s, %(voter)s, %(choice)s::smallint),
-                      CASE WHEN %(choice)s = 1 THEN first_item->>'title' ELSE second_item->>'title' END
+                      CASE %(choice)s WHEN 1 THEN first_item->>'title' WHEN 2 THEN second_item->>'title' END
                FROM battles WHERE (guild_id, battle_id) = (%(guild)s, %(battle)s)""",
             {"message": message_id, "voter": voter_id, "choice": choice, "guild": guild_id, "battle": battle_id},
         )
@@ -475,14 +479,17 @@ class Battles:
         if row is None:
             return "This battle is unavailable."
         status, title = row
-        if status in ("recorded", "changed"):
+        if status in ("recorded", "changed", "already_voted"):
             name = f"**{discord.utils.escape_markdown(title)}**"
-            suffix = "You may change your vote until voting closes."
+            if status == "already_voted":
+                return f"✔️ You already voted for {name}. Use the button to remove your vote."
+            deadline = "You may change your vote until voting closes."
             if status == "recorded":
-                return f"🗳️ Vote for {name} recorded. {suffix}"
-            return f"🔁 Vote changed to {name}. {suffix}"
+                return f"🗳️ Vote for {name} recorded. {deadline}"
+            return f"🔁 Vote changed to {name}. {deadline}"
         return {
             "removed": "❌ Vote removed. You may vote again before voting closes.",
+            "no_vote": "You haven’t voted in this battle yet.",
             "unavailable": "This battle is unavailable.",
             "closed": "Voting has closed for this battle.",
             "entrant": "Participants in the battle do not get a vote.",
@@ -545,7 +552,7 @@ class Battles:
                      else f"From <@{member}>’s collection.")
             details = collectible_text(item, unique_emoji=item.get("unique_emoji", DEFAULT_UNIQUE_BADGE_EMOJI),
                                        role_id=item.get("role_id"))
-            await self.thread_post(thread, battle, f"collectible-{choice}", f"{intro}\n\n{details}", item=item)
+            await self.thread_post(thread, battle, f"collectible-{choice}", f"{intro}\n{details}", item=item)
         await self.save(battle, entries_posted=True)
 
     async def post_voters(self, thread, battle):
@@ -570,7 +577,7 @@ class Battles:
             symbol = self.currency_settings(battle["guild_id"]).get("symbol", "$$")
         return battle_view(battle, artwork, currency_symbol=symbol)
 
-    async def publish_result(self, guild, battle, message):
+    async def edit_post(self, guild, battle, message):
         attachments = message.attachments
         preview = None
         if attachments:
@@ -595,7 +602,7 @@ class Battles:
             if preview is not None:
                 preview.close()
 
-    async def sync(self, guild, battle):
+    async def sync(self, guild, battle, *, refresh_post=False):
         if battle["closed_at"] is None and battle["ends_at"] <= discord.utils.utcnow():
             async with self.db.cursor(row_factory=dict_row) as cur:
                 await cur.execute("SELECT * FROM close_battle(%s, %s)", (guild.id, battle["battle_id"]))
@@ -638,8 +645,8 @@ class Battles:
                 pass
 
         if message is not None:
-            if closed:
-                await self.publish_result(guild, battle, message)
+            if closed or refresh_post:
+                await self.edit_post(guild, battle, message)
             if not battle["entries_posted"] or (closed and battle["reveal_voters"]):
                 try:
                     thread = await self.discussion(guild, battle, message)
@@ -657,14 +664,17 @@ class Battles:
 
     @tasks.loop(seconds=15)
     async def dispatch(self):
+        refresh_posts = self.refresh_open_posts
         try:
             async with self.db.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """SELECT * FROM battles WHERE NOT results_posted
-                       AND (message_id IS NULL OR NOT entries_posted OR ends_at <= clock_timestamp())
+                       AND (%s OR message_id IS NULL OR NOT entries_posted OR ends_at <= clock_timestamp())
                        ORDER BY ends_at""",
+                    (refresh_posts,),
                 )
                 rounds = await cur.fetchall()
+            self.refresh_open_posts = False
         except Exception:
             logger.exception("Could not check collectible battles")
             return
@@ -680,7 +690,8 @@ class Battles:
                                           (guild.id, battle["battle_id"]))
                         current = await cur.fetchone()
                     if current and not current["results_posted"]:
-                        await self.sync(guild, current)
+                        refresh_post = refresh_posts and current["message_id"] is not None
+                        await self.sync(guild, current, refresh_post=refresh_post)
                 except Exception:
                     logger.exception(f"Could not update battle {battle['battle_id']} in guild {guild.id}")
         try:
