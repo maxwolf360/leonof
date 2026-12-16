@@ -17,19 +17,18 @@ def level_notice(mention, level, *, previous_level=None, progress=""):
 
 class MilestoneButton(
     ui.DynamicItem[ui.Button],
-    template=r"leonof:milestone:(?P<guild>\d{1,20}):(?P<owner>\d{1,20}):(?P<kind>level|showcase):(?P<value>\d{1,20})",
+    template=r"leonof:milestone:(?P<guild>\d{1,20}):(?P<owner>\d{1,20}):level:(?P<level>\d{1,20})",
 ):
-    def __init__(self, guild_id, owner_id, kind, value):
+    def __init__(self, guild_id, owner_id, level):
         self.guild_id = guild_id
         self.owner_id = owner_id
-        self.kind = kind
-        self.value = value
+        self.level = level
         super().__init__(ui.Button(label="Share milestone",
-                                   custom_id=f"leonof:milestone:{guild_id}:{owner_id}:{kind}:{value}"))
+                                   custom_id=f"leonof:milestone:{guild_id}:{owner_id}:level:{level}"))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match, /):
-        return cls(int(match["guild"]), int(match["owner"]), match["kind"], int(match["value"]))
+        return cls(int(match["guild"]), int(match["owner"]), int(match["level"]))
 
     async def callback(self, interaction):
         if interaction.guild_id != self.guild_id or interaction.user.id != self.owner_id:
@@ -38,8 +37,8 @@ class MilestoneButton(
             )
             return
         if panel := interaction.client.get_cog("Panel"):
-            milestone = (self.kind, self.value)
-            if self.kind == "level" and isinstance(self.view, ui.LayoutView):
+            milestone = ("level", self.level)
+            if isinstance(self.view, ui.LayoutView):
                 original = next((item.content for item in self.view.walk_children()
                                  if isinstance(item, ui.TextDisplay)), None)
                 if original:

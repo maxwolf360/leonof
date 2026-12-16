@@ -269,7 +269,7 @@ class ReputationUser:
         heading, body = level_notice(self.member.mention, self.level,
                                     previous_level=old_level, progress=self.next_level_text())
         text = f"## {heading}\n{body}"
-        milestone = (MilestoneButton(self.guild.id, self.member.id, "level", self.level)
+        milestone = (MilestoneButton(self.guild.id, self.member.id, self.level)
                      if self.level > old_level else None)
         thumbnail = self.member.display_avatar if milestone else self.member.avatar
         await self.send_notice("announcements_channel_id", text, thumbnail=thumbnail, button=milestone)

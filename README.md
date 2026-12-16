@@ -215,9 +215,11 @@ Turning the feature off pauses delivery across the server. On re-enable, recurri
 
 ### Showcase
 
-Enable the showcase in **Feature switches**, then choose source channels, a results channel, and a Unicode or server emoji. The first round opens after setup. The default schedule resets Monday at 00:00 UTC, with a minimum of three votes. **Edit schedule** sets the interval in days, time, time zone, and weekday for whole-week intervals. Schedule edits take effect after the current round.
+Enable the showcase in **Feature switches**, then choose source channels, a results destination, and a Unicode or server emoji. The first round opens after setup. The default schedule resets Monday at 00:00 UTC, with a minimum of three votes. **Edit schedule** sets the interval in days, time, time zone, and weekday for whole-week intervals. Schedule edits take effect after the current round.
 
-Leonof adds the voting emoji to posts with image or video attachments, direct media links that Discord recognizes, or animated `gifv` embeds with a video URL. At round close, Leonof counts one vote per member per post and ignores votes from bots and the author. The highest count wins, with earlier posts breaking ties. **Edit winners** can choose one winner per source channel. Each winner gets a separate announcement in the same destination, with media and a link to the original post. The winner can use **Share milestone** to share the result and a link to their post.
+Leonof adds the voting emoji to posts with image or video attachments, direct media links that Discord recognizes, or animated `gifv` embeds with a video URL. At round close, Leonof counts one vote per member per post and ignores votes from bots and the author. The highest count wins, with earlier posts breaking ties. Each winner gets a separate announcement with media and a link to the original post.
+
+In **Edit winners**, choose **One per eligible channel** to enable **Announce in each winning channel**. With that option on, Leonof posts each result in the winning post’s channel and needs permission to send messages in every eligible channel. Otherwise, announcements go to the results channel selected in **Edit channels**.
 
 **Start round now** opens a waiting round, and **Include earlier posts** extends a shortened round back toward the scheduled start. Neither goes before the end of the latest round with a recorded winner. Members can vote on those earlier posts by adding the emoji. Changing the voting emoji requires `RESET` and voids the current round. Disabling the showcase also ends the round. After downtime, Leonof closes the overdue round and adds its emoji to eligible posts it missed in the current round.
 
@@ -227,7 +229,7 @@ Reminders show how many hours are left, which posts are eligible, any winner rew
 
 In **Edit voting**, set the minimum votes and optional reputation and currency awards. Currency must be enabled when the round closes. Leonof credits the award after publishing the announcement and records the currency in wallet history. To award reputation for votes as well, configure the same emoji under **Reputation reactions**. Use **Preview winner** with a message link and sample vote count to preview the announcement privately.
 
-If a results channel is removed, select a new one in the showcase settings. Pending announcements go to the new channel. If Leonof can still read the old channel, it checks for an earlier announcement first.
+If a shared results channel is removed, select a new one in the showcase settings. Pending announcements for the shared channel go to its replacement. If Leonof can still read the old channel, it checks for an earlier announcement first.
 
 Use **Publish showcase rules** to post the current rules in the results channel or another text or announcement channel. Select **Publish and pin** to pin the post. Leonof needs **Pin Messages** in that channel. Publish an updated post after changing the rules.
 
@@ -289,7 +291,7 @@ Open **Currency and shop → Collectible battles** in the admin dashboard. Enabl
 
 A purchase opts in a member who hasn’t set a battle preference. Members can join or leave from **My collection**, and later purchases respect that choice. Admins can use **Opt in member** to enroll someone directly.
 
-In **Edit battle settings**, check **Schedule automatic battles** and choose the number of days between battles. The first draw runs after you enable the schedule, and the default cadence is daily. Each scheduled battle closes voting when the next draw is due. If a manual or test battle is still open, the draw waits for it to end.
+In **Edit battle schedule**, check **Schedule automatic battles** and set the interval in days and the start time in UTC. The first draw runs as soon as battles are enabled and no battle is open. Voting closes before the next draw, which is due the configured number of calendar days later at the configured time. The default is daily at midnight UTC. A delay or skipped round keeps subsequent draws on the schedule. Schedule edits preserve any open battle’s voting deadline.
 
 Use **Edit eligible collections** to limit automatic draws to specific collections. Leave it blank to allow all collections and standalone items. Leonof chooses two opted-in members who currently own different eligible items. It counts appearances in the last 10 posted battles, or as many battles as there are eligible members if that number is higher. It favors members with fewer appearances, then those who have waited longest, and tries other pairings before skipping. Test battles do not affect the draw. If Leonof cannot find a valid matchup, it posts a skip notice in the battle channel without pinging anyone.
 

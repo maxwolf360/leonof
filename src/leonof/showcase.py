@@ -14,7 +14,6 @@ from leonof.activity_log import log_activity
 from leonof.cogs.currency import amount_label
 from leonof.emojis import unicode_reaction_key
 from leonof.messages import embed_media_urls, media_urls, message_view
-from leonof.milestones import MilestoneButton
 from leonof.scheduled_messages import delivery_channel
 from leonof.util import logger
 
@@ -22,7 +21,8 @@ from leonof.util import logger
 DEFAULT_SETTINGS = {
     "enabled": False, "source_channels": [], "destination_id": None, "emoji_id": None, "emoji_text": None,
     "minimum_votes": 3, "award": 0, "round_days": 7, "round_weekday": 0, "close_time": time(0), "time_zone": "UTC",
-    "starts_at": None, "ends_at": None, "winner_per_channel": False, "currency_award": 0, "reminders": {},
+    "starts_at": None, "ends_at": None, "winner_per_channel": False, "announce_in_source": False,
+    "currency_award": 0, "reminders": {},
 }
 MAX_REMINDER_HOURS = 3650 * 24
 
@@ -83,7 +83,9 @@ def showcase_rules_view(guild, settings, *, channel_id, currency_bonus=None):
         f"**Winners per round:** {winners}"
     )
     closing = []
-    if (destination := settings["destination_id"]) and destination != channel_id:
+    if settings["announce_in_source"]:
+        closing.append("Results will be posted in each winning post’s channel.")
+    elif (destination := settings["destination_id"]) and destination != channel_id:
         closing.append(f"Results will be posted in <#{destination}>.")
     if rewards := showcase_rewards(settings["award"], currency_bonus):
         closing.append(f"Members receive {rewards} for each of their winning posts.")
@@ -96,27 +98,23 @@ def winner_heading(source_id, per_channel):
     return f"Showcase winner in <#{source_id}>" if per_channel else "Showcase winner"
 
 
-def winner_text(mention, source_id, link, *, votes, award, per_channel, currency_bonus=None):
-    heading = f"{winner_heading(source_id, per_channel)}!"
+def winner_message_line(link):
+    return f"**Message**: <{link}>"
+
+
+def winner_view(message, settings, urls, *, votes, award, per_channel, currency_bonus=None):
+    emoji = message.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
+    prefix = f"{emoji} " if emoji else ""
+    heading = winner_heading(message.channel.id, per_channel)
     text = (
-        f"Congratulations, {mention}! Your message in <#{source_id}> won the showcase.\n\n"
+        f"Congratulations, {message.author.mention}! You won the showcase in <#{message.channel.id}>.\n\n"
         f"**Votes:** {votes:,}"
     )
     if award:
         text += f"\n**Bonus reputation points:** {award:,}"
     if currency_bonus:
         text += f"\n**Bonus currency:** {currency_bonus}"
-    return heading, f"{text}\n\n{link}"
-
-
-def winner_view(message, settings, urls, *, votes, award, per_channel, currency_bonus=None):
-    emoji = message.guild.get_emoji(settings["emoji_id"]) if settings["emoji_id"] else settings["emoji_text"]
-    prefix = f"{emoji} " if emoji else ""
-    heading, text = winner_text(
-        message.author.mention, message.channel.id, message.jump_url,
-        votes=votes, award=award, per_channel=per_channel, currency_bonus=currency_bonus,
-    )
-    view = message_view(f"## {prefix}{heading}\n{text}")
+    view = message_view(f"## {prefix}{heading}!\n{text}\n{winner_message_line(message.jump_url)}")
     spoilers = {attachment.url for attachment in message.attachments if attachment.is_spoiler()}
     view.children[0].add_item(discord.ui.MediaGallery(*(
         discord.MediaGalleryItem(url, spoiler=url in spoilers) for url in urls[:10]
@@ -293,6 +291,14 @@ class Showcase:
 
     async def resolve_settings_changes(self, guild, old, changes, *, start_now=False):
         changes = changes.copy()
+        if changes.get("winner_per_channel", old["winner_per_channel"]):
+            if changes.get("announce_in_source"):
+                # A settings import may upsert only the changed fields.
+                changes["winner_per_channel"] = True
+        elif changes.get("announce_in_source"):
+            raise ValueError("Choose one winner per channel to announce in each winning channel.")
+        elif old["announce_in_source"]:
+            changes["announce_in_source"] = False
         if "source_channels" in changes and "reminders" not in changes:
             scopes = {"overall", *(str(channel_id) for channel_id in changes["source_channels"])}
             reminders = old["reminders"]
@@ -307,10 +313,15 @@ class Showcase:
                     raise ValueError("Choose a custom emoji from this server that Leonof can use.")
             for channel_id in new["source_channels"]:
                 showcase_channel(guild, channel_id, action="add_reactions")
-            if new["destination_id"]:
+                if new["announce_in_source"]:
+                    showcase_channel(guild, channel_id, action="send_messages")
+            if new["destination_id"] and not new["announce_in_source"]:
                 showcase_channel(guild, new["destination_id"], action="send_messages")
 
-        ready = new["enabled"] and new["source_channels"] and new["destination_id"] and vote_key
+        ready = (
+            new["enabled"] and new["source_channels"] and vote_key
+            and (new["announce_in_source"] or new["destination_id"])
+        )
         now = discord.utils.utcnow()
         starts_at = old["starts_at"]
         if start_now:
@@ -485,17 +496,20 @@ class Showcase:
             """WITH closed AS (
                    UPDATE showcase_settings SET starts_at = %s, ends_at = %s
                    WHERE guild_id = %s AND enabled AND starts_at = %s AND ends_at = %s AND winner_per_channel = %s
-                   RETURNING guild_id, currency_award
+                     AND (announce_in_source OR destination_id IS NOT NULL)
+                   RETURNING guild_id, destination_id, announce_in_source, currency_award
                )
                INSERT INTO showcase_winners (guild_id, round_end, destination_id, source_id, message_id, author_id,
-                                             votes, award, winner_per_channel, currency_award)
-               SELECT closed.guild_id, %s, %s, source_id, message_id, author_id, votes, %s, %s,
+                                             votes, award, winner_per_channel, announce_in_source, currency_award)
+               SELECT closed.guild_id, %s,
+                      CASE WHEN closed.announce_in_source THEN source_id ELSE closed.destination_id END,
+                      source_id, message_id, author_id, votes, %s, %s, closed.announce_in_source,
                       CASE WHEN currency.enabled THEN closed.currency_award ELSE 0 END
                FROM closed LEFT JOIN currency_settings AS currency USING (guild_id)
                CROSS JOIN jsonb_to_recordset(%s)
                    AS winner(source_id bigint, message_id bigint, author_id bigint, votes int)""",
             (start, end, guild.id, settings["starts_at"], settings["ends_at"], per_channel,
-             settings["ends_at"], settings["destination_id"], settings["award"], per_channel, Jsonb(selected)),
+             settings["ends_at"], settings["award"], per_channel, Jsonb(selected)),
         )
 
     async def publish_pending(self, guild):
@@ -509,16 +523,6 @@ class Showcase:
             except Exception:
                 logger.exception(f"Could not publish showcase winner {winner['message_id']} in guild {guild.id}")
 
-    async def winning_post(self, guild_id, member_id, message_id):
-        async with self.db.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                """SELECT source_id, votes, winner_per_channel, award, currency_award
-                   FROM showcase_winners WHERE guild_id = %s AND author_id = %s AND message_id = %s
-                     AND attempted_at IS NOT NULL ORDER BY round_end DESC LIMIT 1""",
-                (guild_id, member_id, message_id),
-            )
-            return await cur.fetchone()
-
     async def publish(self, guild, winner):
         settings = await self.settings(guild.id)
         link = f"https://discord.com/channels/{guild.id}/{winner['source_id']}/{winner['message_id']}"
@@ -529,7 +533,6 @@ class Showcase:
             await self.finish(guild, winner, award=award, currency_award=currency_award)
             return
 
-        destination = showcase_channel(guild, settings["destination_id"], action="send_messages")
         source = guild.get_channel(winner["source_id"])
         try:
             message = await source.fetch_message(winner["message_id"]) if source else None
@@ -543,11 +546,12 @@ class Showcase:
             await self.finish(guild, winner, award=0, currency_award=0)
             return
 
+        destination_id = (winner["source_id"] if winner["announce_in_source"]
+                          else settings["destination_id"] or winner["destination_id"])
+        destination = showcase_channel(guild, destination_id, action="send_messages")
         currency_bonus = self.currency_label(guild.id, currency_award) if currency_award else None
         view = winner_view(message, settings, urls, votes=winner["votes"], award=award,
                            per_channel=winner["winner_per_channel"], currency_bonus=currency_bonus)
-        milestone = MilestoneButton(guild.id, winner["author_id"], "showcase", message.id)
-        view.children[0].add_item(discord.ui.ActionRow(milestone))
         await self.db.execute(
             """UPDATE showcase_winners
                SET destination_id = %s,
@@ -572,7 +576,7 @@ class Showcase:
                     isinstance(child, discord.TextDisplay)
                     and child.content.startswith("## ")
                     and child.content.partition("\n")[0].endswith((heading, f"{heading}!"))
-                    and child.content.endswith(f"\n{link}")
+                    and child.content.rsplit("\n", 1)[-1] in (link, winner_message_line(link))
                     for component in post.components if isinstance(component, discord.Container)
                     for child in component.children
                 ):

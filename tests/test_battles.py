@@ -1,12 +1,12 @@
 import unittest
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import discord
 from discord.http import handle_message_parameters
 
-from leonof.battles import DEFAULT_SETTINGS, BattleVoteButton, Battles, battle_view, draw_matchup
+from leonof.battles import DEFAULT_SETTINGS, BattleVoteButton, Battles, battle_view, draw_matchup, next_battle_start
 from leonof.cogs.panel import PanelView
 from leonof.collectible_views import ShopBrowseButton
 
@@ -42,6 +42,17 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(*items)
         self.assertTrue(all(item in eligible[member] for member, item in zip(members, items)))
         self.assertIsNone(draw_matchup({11: {1}, 12: {1}}, history))
+
+    def test_battle_schedule_uses_the_configured_time_after_the_first_draw_and_delays(self):
+        now = datetime(2026, 12, 16, 20, tzinfo=UTC)
+        start_time = time(18, 30)
+        first_scheduled = datetime(2026, 12, 18, 18, 30, tzinfo=UTC)
+        self.assertEqual(next_battle_start(now, None, 2, start_time), first_scheduled)
+        delayed = datetime(2026, 12, 21, 9, tzinfo=UTC)
+        self.assertEqual(
+            next_battle_start(delayed, first_scheduled, 2, start_time),
+            datetime(2026, 12, 22, 18, 30, tzinfo=UTC),
+        )
 
     async def test_battle_post_button_routes_a_private_vote_to_its_message(self):
         battle = {

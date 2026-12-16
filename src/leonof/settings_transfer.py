@@ -114,7 +114,7 @@ def time_zone(value):
         raise ValueError("Use a time zone like America/New_York or UTC.") from None
 
 
-def close_time(value):
+def time_of_day(value):
     if isinstance(value, str) and re.fullmatch(r"[0-9]{2}:[0-9]{2}(?::[0-9]{2})?", value):
         try:
             return time.fromisoformat(value)
@@ -230,8 +230,8 @@ RULES = {
         "enabled": boolean, "source_channels": array(snowflake, maximum=25), "destination_id": channel,
         "emoji_id": channel, "emoji_text": nullable(unicode_emoji), "minimum_votes": number(1), "award": number(),
         "currency_award": number(),
-        "round_days": number(1, 3650), "round_weekday": nullable(number(0, 6)), "close_time": close_time,
-        "time_zone": time_zone, "winner_per_channel": boolean,
+        "round_days": number(1, 3650), "round_weekday": nullable(number(0, 6)), "close_time": time_of_day,
+        "time_zone": time_zone, "winner_per_channel": boolean, "announce_in_source": boolean,
         "reminders": showcase_reminders,
     },
     "activity_log": {
@@ -240,7 +240,8 @@ RULES = {
     "scheduled_messages": {"enabled": boolean},
     "battles": {
         "enabled": boolean, "channel_id": channel, "minimum_votes": number(1), "reveal_voters": boolean,
-        "scheduled": boolean, "round_days": number(1, MAX_BATTLE_DAYS), "collection_keys": array(text(50)),
+        "scheduled": boolean, "round_days": number(1, MAX_BATTLE_DAYS), "start_time": time_of_day,
+        "collection_keys": array(text(50)),
         "winner_prize": number(0, MAX_CURRENCY_BALANCE), "member_prize_limit": number(),
         "member_prize_days": number(1, MAX_BATTLE_DAYS),
     },
@@ -409,12 +410,18 @@ async def preview_settings(db, guild, snapshots, document, selected):
                 if not await asyncio.to_thread(supports_badge_emoji, badge):
                     raise ValueError("unique_badge_emoji · Choose an emoji supported by the artwork font.")
             if feature == "showcase":
+                if not updated["winner_per_channel"] and updated["announce_in_source"]:
+                    if section.get("announce_in_source"):
+                        raise ValueError("Choose one winner per channel to announce in each winning channel.")
+                    changes["announce_in_source"] = updated["announce_in_source"] = False
                 if updated["emoji_id"] is not None and updated["emoji_text"] is not None:
                     raise ValueError("Set either emoji_id or emoji_text and clear the other one.")
                 if updated["emoji_id"] and not guild.get_emoji(updated["emoji_id"]):
                     raise ValueError(f"Voting emoji {updated['emoji_id']} is missing from this server.")
                 if "reminders" in section:
                     for scope, reminder in updated["reminders"].items():
+                        if scope == "overall" and updated["announce_in_source"] and updated["destination_id"] is None:
+                            continue  # The overall reminder has no shared channel in this mode.
                         role_id = reminder["role_id"]
                         channel_ids = showcase_reminder_channels(
                             updated, scope, all_eligible=reminder.get("all_eligible", False),
@@ -431,7 +438,7 @@ async def preview_settings(db, guild, snapshots, document, selected):
                         preview.notes.append("Removing eligible channels also removes their showcase reminders.")
                 if old["starts_at"] and (
                     not updated["enabled"] or voting_emoji_key(updated) != voting_emoji_key(old)
-                    or not (updated["source_channels"] and updated["destination_id"])
+                    or not (updated["source_channels"] and (updated["announce_in_source"] or updated["destination_id"]))
                 ):
                     preview.notes.append("These showcase settings reset or end the current round.")
             if feature == "reputation" and changes.keys() & LEVEL_FIELDS:

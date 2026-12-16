@@ -50,7 +50,7 @@ class ActivityLevelTest(unittest.IsolatedAsyncioTestCase):
                     channel.send.assert_awaited_once()
                     view = channel.send.await_args.kwargs["view"]
                     button, = [item for item in view.walk_children() if isinstance(item, MilestoneButton)]
-                    self.assertEqual((button.owner_id, button.value), (member.id, 1))
+                    self.assertEqual((button.owner_id, button.level), (member.id, 1))
                     panel = SimpleNamespace(open_panel=AsyncMock())
                     event = SimpleNamespace(guild_id=guild.id, user=member,
                                             client=SimpleNamespace(get_cog={"Panel": panel}.get))

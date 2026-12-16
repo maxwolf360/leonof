@@ -57,10 +57,10 @@ from leonof.settings_transfer import (
     export_settings,
     preview_settings,
     read_settings,
+    time_of_day,
 )
 from leonof.showcase import (
-    MAX_REMINDER_HOURS, Showcase, showcase_rules_view, showcase_schedule_label, voting_emoji_key, winner_text,
-    winner_view,
+    MAX_REMINDER_HOURS, Showcase, showcase_rules_view, showcase_schedule_label, voting_emoji_key, winner_view,
 )
 from leonof.util import logger
 
@@ -1493,8 +1493,10 @@ class PanelView(ui.LayoutView):
         emoji_label = custom_emoji or settings["emoji_id"] or settings["emoji_text"]
         source_ids = settings["source_channels"]
         destination_id = settings["destination_id"]
+        announce_in_source = settings["announce_in_source"]
         destination = self.guild.get_channel(destination_id) if destination_id else None
         default_destination = [destination] if destination else []
+        results_channel = "Each winning post’s channel" if announce_in_source else channel_name(destination_id)
         sources = ", ".join(f"<#{channel_id}>" for channel_id in source_ids) or "None selected"
         winner_options = {"overall": "One overall", "per_channel": "One per eligible channel"}
         winner_mode = "per_channel" if settings["winner_per_channel"] else "overall"
@@ -1504,7 +1506,7 @@ class PanelView(ui.LayoutView):
         self.text(
             f"**Status:** {toggle_status(settings['enabled'])}\n"
             f"**Source channels:** {sources}\n"
-            f"**Results channel:** {channel_name(destination_id)}\n"
+            f"**Results channel:** {results_channel}\n"
             f"**Voting emoji:** {emoji_label or 'None selected'}\n"
             f"**Winners per round:** {winner_options[winner_mode]}\n"
             f"**Minimum votes:** {settings['minimum_votes']:,}\n"
@@ -1535,7 +1537,8 @@ class PanelView(ui.LayoutView):
                 label = "Include earlier posts" if current else "Start round now"
                 self.row(self.button(label, start_now, style=discord.ButtonStyle.primary))
         elif settings["enabled"]:
-            self.text("Choose source channels, a results channel, and a voting emoji to start the first round.")
+            self.text("Choose source channels and a voting emoji to start the first round." if announce_in_source
+                      else "Choose source channels, a results channel, and a voting emoji to start the first round.")
         if vote_key:
             self.text("-# Changing the voting emoji voids the current round. Only newer posts can enter with the new emoji.")
         if not settings["enabled"]:
@@ -1545,7 +1548,7 @@ class PanelView(ui.LayoutView):
         async def update_channels(event, sources, destinations):
             await showcase.save(self.guild, {
                 "source_channels": [channel.id for channel in sources],
-                "destination_id": destinations[0].id,
+                "destination_id": destinations[0].id if destinations else None,
             })
             return "Showcase channels saved."
 
@@ -1583,9 +1586,13 @@ class PanelView(ui.LayoutView):
             })
             return "Showcase schedule saved. Changes apply starting with the next round."
 
-        async def update_winners(event, modes):
-            await showcase.save(self.guild, {"winner_per_channel": modes[0] == "per_channel"})
-            return "Showcase winner selection saved."
+        async def update_winners(event, modes, in_source=False):
+            per_channel = modes[0] == "per_channel"
+            await showcase.save(self.guild, {
+                "winner_per_channel": per_channel,
+                "announce_in_source": per_channel and in_source,
+            })
+            return "Showcase winner settings saved."
 
         async def preview_winner(event):
             if not await self.interaction_check(event):
@@ -1602,7 +1609,10 @@ class PanelView(ui.LayoutView):
             ("Source channels", ui.ChannelSelect(channel_types=TEXT_CHANNELS, max_values=25, default_values=[
                 channel for channel_id in source_ids if (channel := self.guild.get_channel(channel_id))
             ])),
-            ("Results channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, default_values=default_destination)),
+            ("Results channel", ui.ChannelSelect(
+                channel_types=TEXT_CHANNELS, default_values=default_destination,
+                min_values=0 if announce_in_source else 1,
+            )),
         ], update_channels)
         voting_fields = [
             ("Voting emoji or custom emoji ID", text_input(emoji_label)),
@@ -1621,9 +1631,10 @@ class PanelView(ui.LayoutView):
                 options=choices(weekdays, "none" if weekday is None else str(weekday)),
             )),
         ], update_schedule)
-        winners_form = self.form("Edit winners", [
-            ("Winners per round", ui.Select(options=choices(winner_options, winner_mode))),
-        ], update_winners)
+        winner_fields = [("Winners per round", ui.Select(options=choices(winner_options, winner_mode)))]
+        if settings["winner_per_channel"]:
+            winner_fields.append(("Announce in each winning channel", ui.Checkbox(default=announce_in_source)))
+        winners_form = self.form("Edit winners", winner_fields, update_winners)
         self.row(channel_form, self.form("Edit voting", voting_fields, update_voting), schedule_form, winners_form,
                  self.button("Preview winner", preview_winner))
         pin_options = choices({"post": "Publish only", "pin": "Publish and pin"}, "post")
@@ -1792,6 +1803,7 @@ class PanelView(ui.LayoutView):
             names += f" and {len(included) - 5:,} more"
         days = settings["round_days"]
         cadence = "Daily" if days == 1 else f"Every {days:,} days"
+        schedule = f"{cadence} at {settings['start_time']:%H:%M} UTC" if settings["scheduled"] else "Off"
         currency = self.extension("currency")
         currency_settings = currency.settings if currency else {"symbol": "$$"}
         prize = amount_label(settings["winner_prize"], currency_settings) if settings["winner_prize"] else "None"
@@ -1799,14 +1811,14 @@ class PanelView(ui.LayoutView):
         member_limit = f"{cap:,} in {window:,} days" if cap else "Off"
         self.text(f"**Status:** {toggle_status(enabled)}\n"
                   f"**Battle channel:** {channel_name(settings['channel_id'])}\n"
-                  f"**Automatic battles:** {cadence if settings['scheduled'] else 'Off'}\n"
+                  f"**Automatic battles:** {schedule}\n"
                   f"**Eligible collections:** {names or 'All collections and standalone items'}\n"
                   f"**Minimum votes:** {settings['minimum_votes']:,}\n"
                   f"**Reveal voters:** {'Yes' if settings['reveal_voters'] else 'No'}\n"
                   f"**Winner’s prize:** {prize}\n"
                   f"**Member payout limit:** {member_limit}\n"
                   "**Server payout limit:** One prize per day, resetting at midnight UTC")
-        if enabled and settings["scheduled"] and (next_at := settings["next_battle_at"]):
+        if enabled and settings["scheduled"] and (next_at := settings["scheduled_at"]):
             self.text(f"**Next scheduled battle:** {discord.utils.format_dt(next_at, 'f')}")
 
         async def toggle(event):
@@ -1818,19 +1830,29 @@ class PanelView(ui.LayoutView):
 
             await self.change(event, save)
 
-        async def configure(event, channels, votes, reveal, scheduled, days):
+        async def configure(event, channels, votes, reveal):
             selected = battle_channel(self.guild, channels[0].id) if channels else None
-            if scheduled and selected is None:
-                raise ValueError("Choose a battle channel to schedule automatic battles.")
+            if selected is None and (await self.cog.battles.settings(self.guild.id))["scheduled"]:
+                raise ValueError("Turn off automatic battles before clearing the battle channel.")
             changes = {
                 "channel_id": selected.id if selected else None,
                 "minimum_votes": integer(votes, "Minimum votes", minimum=1),
                 "reveal_voters": reveal[0] == "yes",
-                "scheduled": scheduled,
-                "round_days": integer(days, "Days between battles", minimum=1, maximum=MAX_BATTLE_DAYS),
             }
             await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
             return "Battle settings saved."
+
+        async def configure_schedule(event, scheduled, days, start_time):
+            current = await self.cog.battles.settings(self.guild.id)
+            if scheduled:
+                battle_channel(self.guild, current["channel_id"])
+            changes = {
+                "scheduled": scheduled,
+                "round_days": integer(days, "Days between battles", minimum=1, maximum=MAX_BATTLE_DAYS),
+                "start_time": time_of_day(start_time.strip()),
+            }
+            await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
+            return "Battle schedule saved."
 
         async def configure_collections(event, names):
             available = await battle_collections(self.bot.db, self.guild.id)
@@ -1885,9 +1907,13 @@ class PanelView(ui.LayoutView):
             ("Reveal voters after closing", ui.Select(
                 options=choices({"no": "No", "yes": "Yes"}, "yes" if settings["reveal_voters"] else "no"),
             )),
+        ], configure)
+        schedule_form = self.form("Edit battle schedule", [
             ("Schedule automatic battles", ui.Checkbox(default=settings["scheduled"])),
             ("Days between battles", text_input(days, limit=4)),
-        ], configure)
+            ("Start time (HH:MM UTC)", text_input(f"{settings['start_time']:%H:%M}", limit=5)),
+        ], configure_schedule, summary="The first battle starts when no other battle is open. "
+                                      "Later battles start at the scheduled UTC time.")
         collections_form = self.form("Edit eligible collections", [
             ("Collection names, one per line",
              text_input("\n".join(included) or None, limit=BATTLE_COLLECTIONS_LIMIT, paragraph=True, required=False)),
@@ -1900,7 +1926,7 @@ class PanelView(ui.LayoutView):
         opt_in_form = self.form("Opt in member", [("Member", ui.UserSelect())], opt_in)
         opt_in_form.disabled = not (enabled and currency and currency.settings.get("enabled"))
         self.row(self.button("Disable battles" if enabled else "Enable battles", toggle),
-                 configure_form, collections_form, prizes_form)
+                 configure_form, schedule_form, collections_form, prizes_form)
         self.row(start_form(is_test=True), start_form(is_test=False), opt_in_form)
 
     async def show_wallet_tools(self, interaction):
@@ -3308,21 +3334,6 @@ class PanelView(ui.LayoutView):
                     raise ValueError("This member hasn’t reached level 1 yet.")
                 progress = user.next_level_text()
             return level_notice(member.mention, value, progress=progress)
-        if kind == "showcase":
-            settings = await self.cog.showcase.settings(self.guild.id)
-            if not settings["enabled"]:
-                raise ValueError("The showcase is disabled in this server.")
-            win = await self.cog.showcase.winning_post(self.guild.id, member.id, value)
-            if win is None:
-                raise ValueError("This showcase win is unavailable.")
-            source_id = win["source_id"]
-            link = f"https://discord.com/channels/{self.guild.id}/{source_id}/{value}"
-            currency_award = win["currency_award"]
-            bonus = self.cog.showcase.currency_label(self.guild.id, currency_award) if currency_award else None
-            return winner_text(
-                member.mention, source_id, link, votes=win["votes"], award=win["award"],
-                per_channel=win["winner_per_channel"], currency_bonus=bonus,
-            )
         collection, series = value
         name, owned, total, role_id, _, paid = await DbCurrency(self.bot.db, self.guild.id).series_progress(
             member.id, collection, series,

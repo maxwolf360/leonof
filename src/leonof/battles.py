@@ -1,7 +1,7 @@
 import random
 
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
 from itertools import combinations
 
@@ -26,7 +26,8 @@ from leonof.util import logger
 
 DEFAULT_SETTINGS = {
     "enabled": False, "channel_id": None, "minimum_votes": 1, "reveal_voters": False,
-    "scheduled": False, "round_days": 1, "collection_keys": [], "next_battle_at": None,
+    "scheduled": False, "round_days": 1, "start_time": time(0), "collection_keys": [],
+    "next_battle_at": None, "scheduled_at": None,
     "winner_prize": 0, "member_prize_limit": 0, "member_prize_days": 7,
 }
 MAX_BATTLE_DAYS = 3650
@@ -45,6 +46,16 @@ ITEM_FIELDS = (
     "crop_artwork", "horizontal_alignment", "vertical_alignment", "unique_series",
     "gloss", "tilt_x", "tilt_y", "drop_shadow", "rotation",
 )
+
+
+def next_battle_start(now, scheduled_at, round_days, start_time):
+    interval = timedelta(days=round_days)
+    date = (scheduled_at or now).astimezone(UTC).date()
+    next_start = datetime.combine(date + interval, start_time, UTC)
+    if next_start <= now:
+        # After downtime, advance to the next slot on the same schedule.
+        next_start += interval * ((now - next_start) // interval + 1)
+    return next_start
 
 
 def battle_channel(guild, channel_id):
@@ -226,7 +237,11 @@ class Battles:
 
     async def settings(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
-            await cur.execute("SELECT * FROM battles_settings WHERE guild_id = %s", (guild_id,))
+            await cur.execute(
+                """SELECT *, battle_start_at(next_battle_at, start_time) AS scheduled_at
+                   FROM battles_settings WHERE guild_id = %s""",
+                (guild_id,),
+            )
             return await cur.fetchone() or DEFAULT_SETTINGS.copy()
 
     def currency_settings(self, guild_id):
@@ -288,7 +303,7 @@ class Battles:
             raise ValueError("Collectible battles are disabled in this server.")
         return "You joined collectible battles." if enabled else "You left collectible battles."
 
-    async def create_round(self, settings, channel, member_ids, items, duration, *, is_test, scheduled=False):
+    async def create_round(self, settings, channel, member_ids, items, duration=None, *, is_test, next_start=None):
         emoji = self.currency_settings(channel.guild.id).get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
         # Save the badge details and effects used when posting or rebuilding this matchup.
         snapshots = [
@@ -307,8 +322,10 @@ class Battles:
                          AND settings.enabled AND currency.enabled
                          AND (NOT %(scheduled)s OR (
                              settings.scheduled AND settings.next_battle_at IS NOT DISTINCT FROM %(due_at)s
-                             AND (settings.next_battle_at IS NULL OR settings.next_battle_at <= clock_timestamp())
+                             AND (settings.next_battle_at IS NULL
+                                  OR battle_start_at(settings.next_battle_at, settings.start_time) <= clock_timestamp())
                              AND settings.collection_keys = %(collections)s AND settings.round_days = %(days)s
+                             AND settings.start_time = %(start_time)s AND %(next_start)s > clock_timestamp()
                          ))
                          AND settings.winner_prize = %(prize)s AND settings.member_prize_limit = %(member_limit)s
                          AND settings.member_prize_days = %(member_days)s
@@ -328,7 +345,9 @@ class Battles:
                                             first_item, second_item, minimum_votes, reveal_voters, ends_at, is_test,
                                             winner_prize, member_prize_limit, member_prize_days)
                        SELECT %(guild)s, %(channel)s, %(first)s, %(second)s, %(first_item)s, %(second_item)s,
-                              %(votes)s, %(reveal)s, clock_timestamp() + %(duration)s, %(is_test)s,
+                              %(votes)s, %(reveal)s,
+                              COALESCE(%(next_start)s::timestamptz, clock_timestamp() + %(duration)s::interval),
+                              %(is_test)s,
                               %(prize)s, %(member_limit)s, %(member_days)s
                        WHERE %(is_test)s OR EXISTS (SELECT 1 FROM eligible)
                        ON CONFLICT (guild_id) WHERE closed_at IS NULL DO NOTHING RETURNING *
@@ -340,7 +359,8 @@ class Battles:
                  "first_item": snapshots[0], "second_item": snapshots[1], "first_id": items[0]["item_id"],
                  "second_id": items[1]["item_id"], "votes": settings["minimum_votes"],
                  "reveal": settings["reveal_voters"],
-                 "duration": duration, "is_test": is_test, "scheduled": scheduled, "due_at": settings["next_battle_at"],
+                 "duration": duration, "is_test": is_test, "scheduled": next_start is not None,
+                 "due_at": settings["next_battle_at"], "next_start": next_start, "start_time": settings["start_time"],
                  "collections": settings["collection_keys"], "days": settings["round_days"],
                  "prize": 0 if is_test else settings["winner_prize"], "member_limit": settings["member_prize_limit"],
                  "member_days": settings["member_prize_days"]},
@@ -388,12 +408,14 @@ class Battles:
     async def due_schedules(self, guild_id=None):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT settings.* FROM battles_settings AS settings
+                """SELECT settings.*, battle_start_at(settings.next_battle_at, settings.start_time) AS scheduled_at
+                   FROM battles_settings AS settings
                    JOIN currency_settings AS currency USING (guild_id)
                    WHERE (%s::bigint IS NULL OR settings.guild_id = %s)
                      AND settings.enabled AND settings.scheduled AND currency.enabled
                      AND settings.channel_id IS NOT NULL
-                     AND (settings.next_battle_at IS NULL OR settings.next_battle_at <= clock_timestamp())
+                     AND (settings.next_battle_at IS NULL
+                          OR battle_start_at(settings.next_battle_at, settings.start_time) <= clock_timestamp())
                      AND NOT EXISTS (SELECT 1 FROM battles WHERE guild_id = settings.guild_id AND closed_at IS NULL)""",
                 (guild_id, guild_id),
             )
@@ -429,7 +451,6 @@ class Battles:
             return
         settings = schedules[0]
         channel = battle_channel(guild, settings["channel_id"])
-        duration = timedelta(days=settings["round_days"])
         eligible = await self.eligible_items(guild, settings["collection_keys"])
         cur = await self.db.execute(
             """SELECT first_member_id, second_member_id FROM battles
@@ -437,14 +458,18 @@ class Battles:
             (guild.id,),
         )
         matchup = draw_matchup(eligible, await cur.fetchall())
+        next_start = next_battle_start(
+            discord.utils.utcnow(), settings["scheduled_at"], settings["round_days"], settings["start_time"],
+        )
         if matchup is None:
             # Keep the same nonce if Discord accepted the notice but saving the next date failed.
             nonce = sha256(f"battle/skip/{guild.id}/{settings['next_battle_at']}".encode()).hexdigest()[:25]
             await channel.send(view=message_view(SKIP_NOTICE), allowed_mentions=NO_MENTIONS, nonce=nonce)
             await self.db.execute(
-                """UPDATE battles_settings SET next_battle_at = clock_timestamp() + %s
-                   WHERE guild_id = %s AND next_battle_at IS NOT DISTINCT FROM %s""",
-                (duration, guild.id, settings["next_battle_at"]),
+                """UPDATE battles_settings SET next_battle_at = %s
+                   WHERE guild_id = %s AND next_battle_at IS NOT DISTINCT FROM %s
+                     AND enabled AND scheduled AND round_days = %s AND start_time = %s""",
+                (next_start, guild.id, settings["next_battle_at"], settings["round_days"], settings["start_time"]),
             )
             return
 
@@ -462,7 +487,7 @@ class Battles:
                 except discord.NotFound:
                     return  # Recheck the eligible members on the next pass.
             items.append(owned[0] | {"owner": collectible_owner(member)})
-        battle = await self.create_round(settings, channel, members, items, duration, is_test=False, scheduled=True)
+        battle = await self.create_round(settings, channel, members, items, is_test=False, next_start=next_start)
         if battle is not None:
             await self.sync(guild, battle)
             if battle["message_id"] is not None:
