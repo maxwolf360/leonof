@@ -2183,13 +2183,11 @@ class PanelView(ui.LayoutView):
                 label = "unique collectible" if unique_count == 1 else "unique collectibles"
                 self.text(f"{self.unique_badge_emoji()} {unique_count:,} {label}".lstrip())
             items = self.filter_shop_items(items)
-        progress_by_series = {}
         series_selected = self.shop_filters.series_number is not None
         if items and not admin and series_selected:
             collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
             series_key = (collection_key, series_number)
-            progress_by_series = await db.series_progress_by_key(self.owner, [series_key])
-            _, owned, total, role_id = progress_by_series.get(series_key, (None, 0, 0, None))
+            _, owned, total, role_id = await db.series_progress(self.owner, collection_key, series_number)
             if total:
                 controls = []
                 if not items[0]["unique_series"]:
@@ -2213,7 +2211,7 @@ class PanelView(ui.LayoutView):
             details = self.collectible_details(item, settings, wallet_balance=wallet_balance)
             length = len(details) + (len(COLLECTIBLE_ARTWORK_NOTICE) if admin else 0)
             series_key = None
-            if not admin and item["collection_key"] and not item["unique_series"]:
+            if not admin and not series_selected and item["collection_key"] and not item["unique_series"]:
                 series_key = (item["collection_key"], item["series_number"])
                 length += 140  # Leave room for the counts and completion role.
             if pages[-1] and (
@@ -2229,20 +2227,17 @@ class PanelView(ui.LayoutView):
         final = len(pages) - 1
         self.index = min(self.index, final)
         page = pages[self.index]
-        missing_series = {key for _, _, key in page if key is not None and key not in progress_by_series}
-        if missing_series:
-            progress_by_series.update(await db.series_progress_by_key(self.owner, missing_series))
+        series_keys = {key for _, _, key in page if key is not None}
+        progress_by_series = await db.series_progress_by_key(self.owner, series_keys) if series_keys else {}
         series_with_share_button = set()
         for item, details, key in page:
             share_progress = None
             if progress := progress_by_series.get(key):
                 _, owned, total, role_id = progress
-                if shop and series_selected:
-                    role_id = None  # The series summary already shows the role.
                 details = self.collectible_details(
                     item, settings, wallet_balance=wallet_balance, series_progress=(owned, total, role_id),
                 )
-                if not series_selected and key not in series_with_share_button:
+                if key not in series_with_share_button:
                     share_progress = self.series_progress_share_button(db, key)
                     series_with_share_button.add(key)
             # Collection pages use the space for gift and role controls.
@@ -2269,7 +2264,7 @@ class PanelView(ui.LayoutView):
         settings = currency.settings if currency else {}
         return settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
 
-    def collectible_details(self, item, settings, *, wallet_balance=None, series_progress=None):
+    def collectible_details(self, item, settings, *, wallet_balance=None, series_progress=None, show_price=False):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         heading = [f"### {title(item['title'])}"]
@@ -2286,7 +2281,7 @@ class PanelView(ui.LayoutView):
         role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
         if role_id:
             fields.append(f"**Included role:** <@&{role_id}>")
-        if shop or admin:
+        if admin or show_price:
             fields.append(f"**Price:** {amount_label(item['price'], settings)}")
         if admin:
             status = "Draft" if item["draft"] else "Listed" if item["listed"] else "Unlisted"
@@ -2359,7 +2354,8 @@ class PanelView(ui.LayoutView):
             async def buy(event):
                 await self.change(event, lambda: currency.purchase_quote(event.user, item["item_id"]))
 
-            purchase = self.button("Buy item", buy, style=discord.ButtonStyle.primary)
+            price = f"{item['price']:,} {currency.settings(self.guild.id)['symbol']}"
+            purchase = self.button(f"Buy item ({price})", buy, style=discord.ButtonStyle.primary)
             purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
             controls = [purchase, self.collectible_share_button(db, item["item_id"])]
             if share_progress:
@@ -2450,7 +2446,7 @@ class PanelView(ui.LayoutView):
                 if shop:
                     raise ValueError("Leonof could not prepare the image for this collectible.")
                 raise ValueError("Leonof could not prepare a personalized image for this collectible.")
-            details = self.collectible_details(item, settings)
+            details = self.collectible_details(item, settings, show_price=shop)
             origin = "the shop. They don’t own this collectible." if shop else "their collection."
             text = f"{event.user.mention} shared an item from {origin}\n\n{details}"
             if caption:

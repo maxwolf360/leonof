@@ -218,7 +218,8 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         db = SimpleNamespace(items=AsyncMock(return_value=[item]))
         view = PanelView(SimpleNamespace(bot=bot), event, "shop")
         view.load_collectible_image = AsyncMock(return_value=None)
-        await view.show_item(item, view.collectible_details(item, settings), None, db, 0)
+        currency = SimpleNamespace(settings=lambda _: settings)
+        await view.show_item(item, view.collectible_details(item, settings), currency, db, 0)
         share, = [child for child in view.walk_children()
                   if isinstance(child, discord.ui.Button) and child.label.startswith("Share")]
         self.assertEqual(share.label, "Share")
