@@ -164,14 +164,14 @@ class DbCurrency:
             )
             return await cur.fetchall()
 
-    async def shop_collection_order(self):
+    async def shop_series_order(self):
         cur = await self.db.execute(
-            """SELECT lower(replace(collection_name, ' ', '')) AS collection_key, min(item_id)
+            """SELECT lower(replace(collection_name, ' ', '')) AS collection_key, series_number, min(item_id)
                FROM shop_items WHERE guild_id = %s AND collection_name IS NOT NULL AND NOT draft
-               GROUP BY collection_key""",
+               GROUP BY collection_key, series_number""",
             (self.guild_id,),
         )
-        return dict(await cur.fetchall())
+        return {(collection, series): first_item for collection, series, first_item in await cur.fetchall()}
 
     async def series_progress(self, member_id, collection_key, series_number, *, shareable=False):
         key = (collection_key, series_number)

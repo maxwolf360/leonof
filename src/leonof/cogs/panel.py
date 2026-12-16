@@ -150,6 +150,7 @@ MESSAGE_CHANNELS = [
 NO_MENTIONS = discord.AllowedMentions.none()
 PANEL_TIMEOUT = 14 * 60
 PAGE_SIZE = 15
+SHOP_SERIES_PER_PAGE = 7
 COLLECTIBLES_PER_PAGE = 3
 # Reserve space for headings, status messages, and navigation within Discord's 4,000-character limit.
 COLLECTIBLE_PAGE_TEXT_BUDGET = 3600
@@ -207,9 +208,12 @@ def collectible_collection_name(value):
     return name
 
 
+def average_price(items):
+    return sum(item["price"] for item in items) / len(items)
+
+
 def series_average_price(items, settings):
-    price = int(sum(item["price"] for item in items) / len(items) + 0.5)
-    return f"**Average price:** {amount_label(price, settings)}"
+    return f"**Average price:** {amount_label(int(average_price(items) + 0.5), settings)}"
 
 
 def series_reward_fields(role_id, bonus, settings):
@@ -580,6 +584,9 @@ class ShopFilters:
     collection_page: int = 0
     series_number_page: int = 0
     order: str = "newest"
+    selected_series: tuple[str, int] | None = None
+    all_items: bool = False
+    series_page: int = 0
 
 
 class PanelView(ui.LayoutView):
@@ -736,10 +743,18 @@ class PanelView(ui.LayoutView):
         if status and self.page != "manage_shop":
             self.text(status)
         await getattr(self, f"show_{self.page}")(interaction)
+        if self.page == "shop" and self.purchase is None and (
+            self.shop_filters.selected_series or self.shop_filters.all_items
+        ):
+            parent = "shop"
         if self.page != root and (parent != root or not self._session.from_dashboard_post):
-            navigation = [self.link(parent, f"Back to {PAGES[parent].lower()}")]
+            if parent == "shop":
+                filters = replace(self.shop_filters, selected_series=None, all_items=False)
+                navigation = [self.link("shop", "Back to series", index=filters.series_page, shop_filters=filters)]
+            else:
+                navigation = [self.link(parent, f"Back to {PAGES[parent].lower()}")]
             if self.page != "manage_shop":
-                if parent != root and not self._session.from_dashboard_post:
+                if parent not in (root, "shop") and not self._session.from_dashboard_post:
                     navigation.append(self.link(root))
                 self.container.add_item(ui.Separator())
             self.row(*navigation)
@@ -1989,6 +2004,9 @@ class PanelView(ui.LayoutView):
         )
 
     def filter_shop_items(self, items):
+        if self.page == "shop" and (series := self.shop_filters.selected_series):
+            return [item for item in items if (item["collection_key"], item["series_number"]) == series]
+
         collections = {}
         for item in items:
             if key := item["collection_key"]:
@@ -2004,6 +2022,9 @@ class PanelView(ui.LayoutView):
             return items
 
         items = [item for item in items if item["collection_key"] == self.shop_filters.collection]
+        if self.page == "shop":
+            return items
+
         numbers = {str(number): f"Series {number}" for number in sorted({item["series_number"] for item in items})}
         if self.shop_filters.series_number not in numbers:
             self.shop_filters = replace(self.shop_filters, series_number=None)
@@ -2012,9 +2033,10 @@ class PanelView(ui.LayoutView):
             items = [item for item in items if str(item["series_number"]) == self.shop_filters.series_number]
         return items
 
-    async def sort_shop_items(self, db, items):
+    def shop_sort_select(self, *, series):
+        price = "Average price" if series else "Price"
         labels = {
-            "newest": "Newest collections", "price_low": "Price (low to high)", "price_high": "Price (high to low)",
+            "newest": "Newest series", "price_low": f"{price} (low to high)", "price_high": f"{price} (high to low)",
         }
         order = self.shop_filters.order
 
@@ -2023,20 +2045,62 @@ class PanelView(ui.LayoutView):
             await self.open_page(event, self.page, shop_filters=filters)
 
         self.select(ui.Select(placeholder=labels[order], options=choices(labels, order)), change_order)
+
+    async def sort_shop_items(self, db, items):
+        self.shop_sort_select(series=False)
+        order = self.shop_filters.order
         if order != "newest":
             direction = 1 if order == "price_low" else -1
             return sorted(items, key=lambda item: (direction * item["price"], item["item_id"]))
 
-        collection_order = {}
-        if self.shop_filters.collection is None and any(item["collection_key"] for item in items):
-            collection_order = await db.shop_collection_order()
+        series_order = await db.shop_series_order() if any(item["collection_key"] for item in items) else {}
 
         def display_order(item):
-            collection = item["collection_key"]
-            first = collection_order.get(collection, 0) if collection else item["item_id"]
-            return (-first, item["series_number"] or 0, item["collectible_number"] or 0, item["item_id"])
+            key = (item["collection_key"], item["series_number"])
+            first = series_order.get(key, item["item_id"])
+            return (-first, item["collectible_number"] or 0, item["item_id"])
 
         return sorted(items, key=display_order)
+
+    async def show_shop_series(self, db, items, settings):
+        filters = replace(self.shop_filters, all_items=True, series_page=self.index)
+        self.row(self.link("shop", "All items", shop_filters=filters))
+        grouped = defaultdict(list)
+        for item in items:
+            if item["collection_key"]:
+                grouped[item["collection_key"], item["series_number"]].append(item)
+        if not grouped:
+            self.text("No series are listed.")
+            return
+
+        self.shop_sort_select(series=True)
+        order = self.shop_filters.order
+        if order == "newest":
+            series_order = await db.shop_series_order()
+            keys = sorted(grouped, key=lambda key: series_order.get(key, grouped[key][0]["item_id"]), reverse=True)
+        else:
+            direction = 1 if order == "price_low" else -1
+            keys = sorted(grouped, key=lambda key: direction * average_price(grouped[key]))
+
+        final = (len(keys) - 1) // SHOP_SERIES_PER_PAGE
+        self.index = min(self.index, final)
+        start = self.index * SHOP_SERIES_PER_PAGE
+        keys = keys[start:start + SHOP_SERIES_PER_PAGE]
+        progress = await db.series_progress_by_key(self.owner, keys)
+        for key in keys:
+            listings = grouped[key]
+            item = listings[0]
+            text = (f"### {title(item['collection_name'])} · Series {key[1]}\n"
+                    f"**Listed collectibles:** {len(listings):,}\n{series_average_price(listings, settings)}")
+            if item["unique_series"]:
+                badge = f"{self.unique_badge_emoji()} Unique".lstrip()
+                text += f"\n{badge}"
+            elif key in progress:
+                _, owned, total, role_id, bonus, paid = progress[key]
+                text += f"\n{series_progress_fields(owned, total, role_id, bonus, paid, settings)}"
+            filters = replace(self.shop_filters, selected_series=key, series_page=self.index)
+            self.section(text, self.link("shop", "Browse series", shop_filters=filters))
+        self.collectible_page_controls(final)
 
     def shop_filter_select(self, field, values):
         page_field = f"{field}_page"
@@ -2196,15 +2260,26 @@ class PanelView(ui.LayoutView):
                     self.text(f"This {scope} has no items available in the shop.")
                     self.row(self.link("shop", "Browse shop"))
                     return
-                self.shop_filters = ShopFilters(
-                    collection=selected["collection_key"],
-                    series_number=str(selected["series_number"]) if by_series else None,
-                )
+                if by_series:
+                    self.shop_filters = ShopFilters(
+                        selected_series=(selected["collection_key"], selected["series_number"]),
+                    )
+                else:
+                    self.shop_filters = ShopFilters(collection=selected["collection_key"])
             wallet_balance = (await db.wallet(self.owner))["balance"]
             self.text(f"**Wallet:** {amount_label(wallet_balance, settings)}")
             items = self.filter_shop_items(items)
+            if not self.shop_filters.all_items and self.shop_filters.selected_series is None:
+                await self.show_shop_series(db, items, settings)
+                return
             if items:
-                items = await self.sort_shop_items(db, items)
+                if self.shop_filters.selected_series:
+                    items.sort(key=lambda item: item["collectible_number"])
+                    name = title(items[0]["collection_name"])
+                    average = series_average_price(items, settings)
+                    self.text(f"### {name} · Series {items[0]['series_number']}\n{average}")
+                else:
+                    items = await self.sort_shop_items(db, items)
         if admin:
             draft_note = ui.TextDisplay("New items start as drafts. Use **Edit series** to group them, "
                                         "then **Publish series** to list them together.")
@@ -2233,9 +2308,7 @@ class PanelView(ui.LayoutView):
                 label = "unique collectible" if unique_count == 1 else "unique collectibles"
                 self.text(f"{self.unique_badge_emoji()} {unique_count:,} {label}".lstrip())
             items = self.filter_shop_items(items)
-        series_selected = self.shop_filters.series_number is not None
-        if items and shop and series_selected:
-            self.text(series_average_price(items, settings))
+        series_selected = self.shop_filters.selected_series is not None or self.shop_filters.series_number is not None
         if items and not admin and series_selected:
             collection_key, series_number = items[0]["collection_key"], items[0]["series_number"]
             series_key = (collection_key, series_number)
@@ -2297,19 +2370,23 @@ class PanelView(ui.LayoutView):
                 self.container.add_item(ui.Separator())
             await self.show_item(item, details, currency, db, wallet_balance, share_progress=share_progress)
 
-        if final:
-            page_label = f"Page {self.index + 1} of {final + 1}"
-            if draft_note is not None:
-                draft_note.content += f"\n-# {page_label}"
-            else:
-                self.container.add_item(ui.Separator())
-                self.text(page_label)
-            state = {"shop_filters": self.shop_filters}
-            back = self.link(self.page, "Previous", index=self.index - 1, **state)
-            forward = self.link(self.page, "Next", index=self.index + 1, **state)
-            back.disabled = self.index == 0
-            forward.disabled = self.index == final
-            self.row(back, forward)
+        self.collectible_page_controls(final, draft_note)
+
+    def collectible_page_controls(self, final, draft_note=None):
+        if not final:
+            return
+        page_label = f"Page {self.index + 1} of {final + 1}"
+        if draft_note is not None:
+            draft_note.content += f"\n-# {page_label}"
+        else:
+            self.container.add_item(ui.Separator())
+            self.text(page_label)
+        state = {"shop_filters": self.shop_filters}
+        back = self.link(self.page, "Previous", index=self.index - 1, **state)
+        forward = self.link(self.page, "Next", index=self.index + 1, **state)
+        back.disabled = self.index == 0
+        forward.disabled = self.index == final
+        self.row(back, forward)
 
     def unique_badge_emoji(self):
         currency = self.extension("currency")
