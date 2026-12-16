@@ -64,6 +64,17 @@ class LeonofBot(commands.Bot):
         self.dispatch("allowed_message", message)
         await super().on_message(message)
 
+    async def on_raw_message_edit(self, payload):
+        if payload.guild_id is None:
+            return
+        moderation = self.get_cog("Moderation")
+        if moderation is not None and await moderation.moderate_edit(payload):
+            return
+        if payload.data.get("embeds"):
+            if moderation is not None and await moderation.message_rejected(payload.guild_id, payload.message_id):
+                return
+            self.dispatch("allowed_message_embed", payload.message)
+
     async def on_raw_reaction_add(self, payload):
         moderation = self.get_cog("Moderation")
         if moderation is not None:

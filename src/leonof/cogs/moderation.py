@@ -4,6 +4,7 @@ import re
 import sys
 
 from collections import deque
+from contextlib import contextmanager
 from datetime import timedelta
 from time import monotonic
 from urllib.parse import unquote, urlsplit
@@ -27,6 +28,7 @@ DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-
 MODERATION_LIST_LIMIT = 2000
 REGEX_TIMEOUT = 0.5
 REGEX_WORKERS = asyncio.Semaphore(4)
+DELETED_REJECTION_SECONDS = 60
 REGEX_MATCH = """
 import json
 import re
@@ -138,7 +140,8 @@ class Moderation(commands.Cog):
         self.recent = {}
         self.recent_reactions = {}
         self.enforcing = set()
-        self.rejected = set()
+        self.message_checks = {}
+        self.rejected = {}
         self.rejected_reactions = {}
 
     async def cog_load(self):
@@ -157,6 +160,8 @@ class Moderation(commands.Cog):
         self.recent = {key: history for key, history in self.recent.items() if history[0] > now - MAX_WINDOW_SECONDS}
         self.recent_reactions = {key: times for key, times in self.recent_reactions.items()
                                  if times[-1] > now - MAX_REACTION_WINDOW_MINUTES * 60}
+        self.rejected = {key: deleted_at for key, deleted_at in self.rejected.items()
+                         if deleted_at is None or deleted_at > now - DELETED_REJECTION_SECONDS}
 
     def spam_rules(self, key, channel_id, settings):
         message_limit, channel_limit = settings["message_limit"], settings["channel_limit"]
@@ -254,30 +259,59 @@ class Moderation(commands.Cog):
             return {}
         return self.settings(message.guild.id)
 
-    async def blocks_message_content(self, message):
-        if message.guild is not None and (message.guild.id, message.id) in self.rejected:
-            return True
-        settings = self.message_settings(message)
-        return settings.get("enabled", False) and bool(await content_rules(message.content, settings, message.guild.id))
+    @contextmanager
+    def checking_message(self, key):
+        checks = self.message_checks.setdefault(key, set())
+        done = asyncio.Event()
+        checks.add(done)
+        try:
+            yield
+        finally:
+            checks.remove(done)
+            if not checks:
+                del self.message_checks[key]
+            done.set()
 
-    async def moderate(self, message, *, edited=False, checked_rules=None):
+    async def message_rejected(self, guild_id, message_id):
+        key = (guild_id, message_id)
+        while key not in self.rejected and (checks := self.message_checks.get(key)):
+            await asyncio.gather(*(done.wait() for done in checks))
+        return key in self.rejected
+
+    async def blocks_message(self, message, *, check_content=False):
+        guild_id = message.guild.id
+        if await self.message_rejected(guild_id, message.id):
+            return True
+        if check_content:
+            settings = self.message_settings(message)
+            if settings.get("enabled"):
+                return (bool(await content_rules(message.content, settings, guild_id))
+                        or await self.message_rejected(guild_id, message.id))
+        return False
+
+    async def moderate(self, message):
         settings = self.message_settings(message)
         if not settings.get("enabled"):
             return False
-        member = message.author
-        key = (message.guild.id, member.id)
-        rules = [] if edited else self.spam_rules(key, message.channel.id, settings)
-        rules.extend(checked_rules if checked_rules is not None
-                     else await content_rules(message.content, settings, message.guild.id))
-        if not rules:
-            return False
+        guild_id = message.guild.id
+        message_key = (guild_id, message.id)
+        with self.checking_message(message_key):
+            rules = self.spam_rules((guild_id, message.author.id), message.channel.id, settings)
+            rules.extend(await content_rules(message.content, settings, guild_id))
+            if not rules:
+                return False
+            self.rejected[message_key] = None
+        await self.enforce_message(message, settings, rules)
+        return True
+
+    async def enforce_message(self, message, settings, rules):
         action, minutes, rule = max((self.action(settings, prefix, reason) for prefix, reason in rules),
                                     key=lambda action: (ACTION_PRIORITY[action[0]], action[1]))
-        message_key = (message.guild.id, message.id)
-        self.rejected.add(message_key)
-        if await self.enforce(member, message.channel.id, action, minutes, rule, message.delete, item="message"):
-            self.rejected.discard(message_key)
-        return True
+        removed = await self.enforce(message.author, message.channel.id, action, minutes, rule,
+                                     message.delete, item="message")
+        if removed:
+            # Other handlers can still hold a copy of the deleted message.
+            self.rejected[message.guild.id, message.id] = monotonic()
 
     def reaction_key(self, user_id, emoji, kind):
         return user_id, getattr(emoji, "id", None) or unicode_reaction_key(str(emoji)), kind
@@ -323,36 +357,50 @@ class Moderation(commands.Cog):
                            lambda: message.remove_reaction(payload.emoji, member), item="reaction")
         return True
 
-    @commands.Cog.listener()
-    async def on_raw_message_edit(self, payload):
+    async def moderate_edit(self, payload):
         settings = self.settings(payload.guild_id)
         if not settings.get("enabled") or "content" not in payload.data:
-            return
-        checked_rules = await content_rules(payload.data["content"], settings, payload.guild_id)
-        if not checked_rules:
-            return
-        try:
-            channel = self.bot.get_channel(payload.channel_id) or await self.bot.fetch_channel(payload.channel_id)
-            message = await channel.fetch_message(payload.message_id)
-        except discord.NotFound:
-            return
-        except discord.HTTPException as error:
-            logger.warning(f"Could not check edited message {payload.message_id} in guild {payload.guild_id}. {error}")
-            return
-        if message.content != payload.data["content"] or self.settings(payload.guild_id) is not settings:
-            checked_rules = None
-        await self.moderate(message, edited=True, checked_rules=checked_rules)
+            return False
+        key = (payload.guild_id, payload.message_id)
+        with self.checking_message(key):
+            content = payload.data["content"]
+            rules = await content_rules(content, settings, payload.guild_id)
+            if not rules:
+                return False
+            try:
+                channel = self.bot.get_channel(payload.channel_id) or await self.bot.fetch_channel(payload.channel_id)
+                message = await channel.fetch_message(payload.message_id)
+            except discord.NotFound:
+                self.rejected[key] = monotonic()
+                return True
+            except discord.HTTPException as error:
+                logger.warning(f"Could not check edited message {payload.message_id} in guild {payload.guild_id}. "
+                               f"{error}")
+                return True
+            current_settings = self.message_settings(message)
+            if not current_settings.get("enabled"):
+                return False
+            if message.content != content or current_settings is not settings:
+                rules = await content_rules(message.content, current_settings, payload.guild_id)
+            if not rules:
+                return False
+            self.rejected[key] = None
+        await self.enforce_message(message, current_settings, rules)
+        return True
+
+    def forget_deleted_message(self, key):
+        if key in self.rejected:
+            self.rejected[key] = monotonic()
+        self.rejected_reactions.pop(key, None)
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
-        self.rejected.discard((payload.guild_id, payload.message_id))
-        self.rejected_reactions.pop((payload.guild_id, payload.message_id), None)
+        self.forget_deleted_message((payload.guild_id, payload.message_id))
 
     @commands.Cog.listener()
     async def on_raw_bulk_message_delete(self, payload):
-        self.rejected.difference_update((payload.guild_id, message_id) for message_id in payload.message_ids)
         for message_id in payload.message_ids:
-            self.rejected_reactions.pop((payload.guild_id, message_id), None)
+            self.forget_deleted_message((payload.guild_id, message_id))
 
 
 async def setup(bot):

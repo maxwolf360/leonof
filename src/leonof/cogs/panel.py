@@ -444,8 +444,8 @@ class Panel(commands.Cog):
         await self.showcase.seed(message)
 
     @commands.Cog.listener()
-    async def on_raw_message_edit(self, payload):
-        await self.showcase.seed_embed(payload.message)
+    async def on_allowed_message_embed(self, message):
+        await self.showcase.seed(message, delayed=True)
 
     @app_commands.command(name="dashboard", description="Open your personal dashboard")
     @app_commands.guild_only()

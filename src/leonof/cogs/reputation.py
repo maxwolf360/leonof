@@ -60,9 +60,8 @@ class Reputation(commands.Cog):
         await self.award_post_activity(message)
 
     @commands.Cog.listener()
-    async def on_raw_message_edit(self, payload):
-        if payload.data.get("embeds"):
-            await self.award_post_activity(payload.message, delayed=True)
+    async def on_allowed_message_embed(self, message):
+        await self.award_post_activity(message, delayed=True)
 
     async def award_post_activity(self, message, *, delayed=False):
         if (
@@ -78,15 +77,14 @@ class Reputation(commands.Cog):
         media_points = settings["activity_media_points"]
         if media_points and not any(embed_media_urls(message) if delayed else media_urls(message)):
             media_points = 0
-        if delayed:
-            if not media_points:
-                return
-            moderation = self.bot.get_cog("Moderation")
-            if moderation is not None and await moderation.blocks_message_content(message):
-                return
+        if delayed and not media_points:
+            return
 
         points = settings["activity_message_points"] + media_points
         if points:
+            moderation = self.bot.get_cog("Moderation")
+            if moderation is not None and await moderation.blocks_message(message, check_content=delayed):
+                return
             user = self.points_user(settings, message.author)
             await user.award_message_activity(message, points, media_points=media_points, delayed=delayed)
 
@@ -137,12 +135,12 @@ class Reputation(commands.Cog):
             ):
                 return
             moderation = self.bot.get_cog("Moderation")
-            if moderation is not None and (payload.guild_id, payload.message_id) in moderation.rejected:
-                return
 
             if reputation and (removed or self.reputation_message_eligible(settings, message)):
                 author = await self.fetch_member(message.guild, message.author.id)
                 if author:
+                    if not removed and moderation is not None and await moderation.blocks_message(message):
+                        return
                     user = self.points_user(settings, author)
                     label = str(payload.emoji)
                     if removed:
@@ -154,6 +152,8 @@ class Reputation(commands.Cog):
                         )
 
             if activity and message.channel.type in ACTIVITY_CHANNEL_TYPES:
+                if moderation is not None and await moderation.blocks_message(message):
+                    return
                 user = self.points_user(settings, member)
                 await user.award_reaction_activity(message, reaction_key)
 

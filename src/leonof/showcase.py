@@ -338,8 +338,8 @@ class Showcase:
 
         return changes
 
-    async def seed(self, message):
-        if message.guild is None or not is_entry(message):
+    async def seed(self, message, *, delayed=False):
+        if message.guild is None or not is_entry(message) or (delayed and not any(embed_media_urls(message))):
             return
         settings = await self.settings(message.guild.id)
         start, end = settings["starts_at"], settings["ends_at"]
@@ -348,6 +348,9 @@ class Showcase:
         if message.created_at >= end:
             start, _ = round_bounds(settings, message.created_at, end)
         if message.created_at >= start:
+            moderation = self.bot.get_cog("Moderation")
+            if moderation is not None and await moderation.blocks_message(message, check_content=delayed):
+                return
             await self.add_voting_reaction(message, settings)
 
     async def add_voting_reaction(self, message, settings):
@@ -357,13 +360,6 @@ class Showcase:
             await message.add_reaction(emoji)
             await log_activity(self.bot, message.guild, "showcase",
                                f"Opened voting in {message.channel.mention} · [Message]({message.jump_url})")
-
-    async def seed_embed(self, message):
-        if message.guild is None or not any(embed_media_urls(message)):
-            return
-        moderation = self.bot.get_cog("Moderation")
-        if moderation is None or not await moderation.blocks_message_content(message):
-            await self.seed(message)
 
     @tasks.loop(seconds=30)
     async def dispatch(self):
@@ -404,7 +400,9 @@ class Showcase:
                 async for message in channel.history(limit=None, after=start, before=now, oldest_first=False):
                     if discord.utils.utcnow() >= end:
                         return
-                    if not is_entry(message) or (moderation and await moderation.blocks_message_content(message)):
+                    if not is_entry(message):
+                        continue
+                    if moderation is not None and await moderation.blocks_message(message, check_content=True):
                         continue
                     try:
                         await self.add_voting_reaction(message, settings)
@@ -435,10 +433,10 @@ class Showcase:
         minimum = settings["minimum_votes"]
         winner, votes = None, 0
         async for message in channel.history(limit=None, after=settings["starts_at"], before=settings["ends_at"]):
-            if moderation is not None and (message.guild.id, message.id) in moderation.rejected:
-                continue
             reactions = [reaction for reaction in message.reactions if reaction_key(reaction.emoji) == vote_key]
             if sum(reaction.count for reaction in reactions) < minimum or not is_entry(message):
+                continue
+            if moderation is not None and await moderation.blocks_message(message):
                 continue
             voters = set()
             try:
@@ -456,6 +454,8 @@ class Showcase:
                 raise
             tally = len(voters)
             if tally >= minimum and (winner is None or (tally, -message.id) > (votes, -winner.id)):
+                if moderation is not None and await moderation.blocks_message(message, check_content=True):
+                    continue
                 winner, votes = message, tally
         return winner, votes
 
@@ -535,7 +535,11 @@ class Showcase:
             message = await source.fetch_message(winner["message_id"]) if source else None
         except discord.NotFound:
             message = None
-        if message is None or not (urls := media_urls(message)):
+        moderation = self.bot.get_cog("Moderation")
+        if (
+            message is None or not (urls := media_urls(message))
+            or (moderation is not None and await moderation.blocks_message(message, check_content=True))
+        ):
             await self.finish(guild, winner, award=0, currency_award=0)
             return
 

@@ -63,6 +63,9 @@ class ReactionRoles(commands.Cog):
                 await log_activity(self.bot, guild, "reaction_roles", f"Removed {role.mention} from {member.mention}.")
             return
 
+        moderation = self.bot.get_cog("Moderation")
+        if moderation is not None and await moderation.message_rejected(payload.guild_id, payload.message_id):
+            return
         removed_ids = set()
         if group["group_type"] == "single":
             managed = set(group["reactions"].values())
