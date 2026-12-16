@@ -20,6 +20,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from leonof.activity_log import LOG_FEATURES, log_activity, log_channel
+from leonof.battles import BattleVoteButton, Battles, battle_channel, battle_item
 from leonof.cogs.currency import CurrencyGift, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
@@ -91,6 +92,7 @@ PAGES = {
     "wallet_tools": "Adjust currency",
     "manage_shop": "Manage shop",
     "manage_collections": "Manage collections",
+    "battles": "Collectible battles",
     "scheduled_messages": "Scheduled messages",
     "scheduled_message": "Scheduled message",
     "showcase": "Showcase",
@@ -119,6 +121,7 @@ SETTINGS_PARENTS = {
     "wallet_tools": "currency_settings",
     "manage_shop": "currency_settings",
     "manage_collections": "currency_settings",
+    "battles": "currency_settings",
     "scheduled_messages": "settings",
     "scheduled_message": "scheduled_messages",
     "showcase": "settings",
@@ -441,6 +444,7 @@ class Panel(commands.Cog):
         self.guild_locks = defaultdict(asyncio.Lock)
         self.showcase = Showcase(bot, self.guild_locks)
         self.scheduled = ScheduledMessages(bot, self.guild_locks, self.showcase)
+        self.battles = Battles(bot, self.guild_locks)
 
     async def cog_load(self):
         sections = member_dashboard_sections(points=True, currency=True, payday=True)
@@ -448,16 +452,18 @@ class Panel(commands.Cog):
         self.admin_dashboard_post = DashboardPost(self, "## Admin dashboard", admin_features=FEATURES)
         self.bot.add_view(self.dashboard_post)
         self.bot.add_view(self.admin_dashboard_post)
-        self.bot.add_dynamic_items(ShopBrowseButton, MilestoneButton)
+        self.bot.add_dynamic_items(ShopBrowseButton, MilestoneButton, BattleVoteButton)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
+        self.battles.dispatch.start()
 
     async def cog_unload(self):
         self.dashboard_post.stop()
         self.admin_dashboard_post.stop()
-        self.bot.remove_dynamic_items(ShopBrowseButton, MilestoneButton)
+        self.bot.remove_dynamic_items(ShopBrowseButton, MilestoneButton, BattleVoteButton)
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
+        self.battles.dispatch.cancel()
 
     @commands.Cog.listener()
     async def on_allowed_message(self, message):
@@ -920,6 +926,8 @@ class PanelView(ui.LayoutView):
                 snapshots[feature] = await self.cog.showcase.settings(self.guild.id)
             elif feature == "scheduled_messages":
                 snapshots[feature] = await self.cog.scheduled.settings(self.guild.id)
+            elif feature == "battles":
+                snapshots[feature] = await self.cog.battles.settings(self.guild.id)
             elif extension := self.extension("panel" if feature == "activity_log" else feature):
                 snapshots[feature] = extension.settings
         return snapshots
@@ -1020,7 +1028,7 @@ class PanelView(ui.LayoutView):
                         raise ValueError("Settings changed since the preview. Upload the file again to review.")
                     await apply_settings(self.bot.db, self.guild.id, changes)
                     for feature, fields in preview.changes.items():
-                        if feature not in ("showcase", "scheduled_messages"):
+                        if feature not in ("showcase", "scheduled_messages", "battles"):
                             extension = self.extension("panel" if feature == "activity_log" else feature)
                             extension.settings = extension.settings | fields
                 status = "Settings imported. Reopen the admin dashboard to see the changes."
@@ -1781,6 +1789,61 @@ class PanelView(ui.LayoutView):
         self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
         self.section("**Member collections**\nRemove a purchased collectible and refund its original price.",
                      self.link("manage_collections"))
+        self.section("**Collectible battles**\nConfigure the battle channel and start a test battle.",
+                     self.link("battles"))
+
+    async def show_battles(self, interaction):
+        settings = await self.cog.battles.settings(self.guild.id)
+        enabled = settings["enabled"]
+        channel = self.guild.get_channel(settings["channel_id"])
+        self.text(f"**Status:** {toggle_status(enabled)}\n"
+                  f"**Battle channel:** {channel_name(settings['channel_id'])}\n"
+                  f"**Minimum votes:** {settings['minimum_votes']:,}\n"
+                  f"**Reveal voters:** {'Yes' if settings['reveal_voters'] else 'No'}")
+
+        async def toggle(event):
+            async def save():
+                current = await self.cog.battles.settings(self.guild.id)
+                state = not current["enabled"]
+                await apply_settings(self.bot.db, self.guild.id, {"battles": {"enabled": state}})
+                return f"Collectible battles are {toggle_status(state).lower()}."
+
+            await self.change(event, save)
+
+        async def configure(event, channels, votes, reveal):
+            selected = battle_channel(self.guild, channels[0].id) if channels else None
+            changes = {
+                "channel_id": selected.id if selected else None,
+                "minimum_votes": integer(votes, "Minimum votes", minimum=1),
+                "reveal_voters": reveal[0] == "yes",
+            }
+            await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
+            return "Battle settings saved."
+
+        async def start(event, first, second, first_item, second_item, duration):
+            seconds = integer(duration, "Voting duration", minimum=1)
+            items = await DbCurrency(self.bot.db, self.guild.id).items(admin=True)
+            selected = (battle_item(items, first_item), battle_item(items, second_item))
+            return await self.cog.battles.start_test(self.guild, (first[0], second[0]), selected, seconds)
+
+        configure_form = self.form("Edit battle settings", [
+            ("Battle channel", ui.ChannelSelect(
+                channel_types=[discord.ChannelType.text], min_values=0, default_values=[channel] if channel else [],
+            )),
+            ("Minimum votes", text_input(settings["minimum_votes"], limit=10)),
+            ("Reveal voters after closing", ui.Select(
+                options=choices({"no": "No", "yes": "Yes"}, "yes" if settings["reveal_voters"] else "no"),
+            )),
+        ], configure)
+        start_form = self.form("Start a test battle", [
+            ("First member", ui.UserSelect()),
+            ("Second member", ui.UserSelect()),
+            ("First collectible ID or title", text_input()),
+            ("Second collectible ID or title", text_input()),
+            ("Voting duration (seconds)", text_input(60, limit=10)),
+        ], start)
+        start_form.disabled = not (enabled and channel)
+        self.row(self.button("Disable battles" if enabled else "Enable battles", toggle), configure_form, start_form)
 
     async def show_wallet_tools(self, interaction):
         currency = self.bot.get_cog("Currency")

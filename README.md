@@ -21,6 +21,7 @@ Leonof is a general-purpose Discord bot with reaction roles, welcome messages, m
   - [Currency and shop](#currency-and-shop)
     - [Collectibles](#collectibles)
     - [Import a series](#import-a-series)
+    - [Collectible battles](#collectible-battles)
 
 See [AGENTS.md](AGENTS.md) for development setup and a code map.
 
@@ -277,3 +278,11 @@ number,title,description,price,image,horizontal_alignment,vertical_alignment
 Required headers are `number`, `title`, `price`, and `image`. Headers are case-insensitive and allow spaces in place of underscores. Description and alignment columns may be blank or omitted. Alignment defaults to center.
 
 Use JPEG, PNG, WebP, or GIF. Each ZIP can contain up to 50 items, with limits of 32 MiB each for the ZIP and total image size, and 256 KiB for the CSV. Individual uploads also follow Discord’s file size limit. Imported items start as drafts. If the import stops partway through, remove the rows Leonof reports as imported before retrying.
+
+#### Collectible battles
+
+Open **Currency and shop → Collectible battles** in the admin dashboard. Enable battles, select a text channel, and set the minimum number of votes and whether to reveal voter names. Leonof needs permission to view the channel, send messages, read message history, attach files, and create and post in public threads.
+
+Use **Start a test battle** to choose two members, two collectibles by ID or exact title, and a voting duration in seconds. Leonof posts their matchup and starts a discussion thread with each collectible’s artwork and details. A server can have one open test battle at a time.
+
+Members can vote or switch their vote before the deadline. The entrants sit out the vote. Leonof edits the matchup post with the final totals and posts the voter lists in the thread if enabled. Test battles award no currency.

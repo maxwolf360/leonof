@@ -15,6 +15,7 @@ LOG_FEATURES = {
     "leveling": "Levels and roles",
     "currency": "Currency",
     "collectibles": "Collectibles",
+    "battles": "Collectible battles",
     "dashboard": "Dashboard post",
     "scheduled_messages": "Scheduled messages",
     "showcase": "Showcase",

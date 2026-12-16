@@ -10,6 +10,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from leonof.activity_log import LOG_FEATURES, log_channel
+from leonof.battles import battle_channel
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
     MODERATION_LIST_LIMIT, moderation_list_fits, parse_link_rules,
@@ -37,7 +38,7 @@ MODERATION_RULE_GROUPS = {
 FEATURES = {
     "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
     "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
-    "activity_log": "Leonof activity log", "scheduled_messages": "Scheduled messages",
+    "activity_log": "Leonof activity log", "scheduled_messages": "Scheduled messages", "battles": "Collectible battles",
 }
 
 
@@ -237,6 +238,7 @@ RULES = {
         "enabled": boolean, "channel_id": channel, "features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
     },
     "scheduled_messages": {"enabled": boolean},
+    "battles": {"enabled": boolean, "channel_id": channel, "minimum_votes": number(1), "reveal_voters": boolean},
 }
 
 
@@ -389,6 +391,8 @@ async def preview_settings(db, guild, snapshots, document, selected):
             updated = old | changes
             if feature == "activity_log" and updated["channel_id"] is not None:
                 log_channel(guild, updated["channel_id"])
+            if feature == "battles" and updated["channel_id"] is not None:
+                battle_channel(guild, updated["channel_id"])
             if feature == "currency" and (badge := changes.get("unique_badge_emoji")):
                 if not await asyncio.to_thread(supports_badge_emoji, badge):
                     raise ValueError("unique_badge_emoji · Choose an emoji supported by the artwork font.")

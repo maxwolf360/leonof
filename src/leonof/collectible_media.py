@@ -4,11 +4,11 @@ from io import BytesIO
 from mimetypes import guess_extension
 
 import discord
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from leonof.collectibles import (
-    ARTWORK_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, MAX_ARTWORK_PIXELS, collectible_id, render_collectible_artwork,
-    render_series_preview, series_preview_thumbnail,
+    ARTWORK_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, INTER_FONT, MAX_ARTWORK_PIXELS, collectible_id,
+    render_collectible_artwork, render_series_preview, series_preview_thumbnail,
 )
 from leonof.media import read_media, save_media
 from leonof.util import logger
@@ -129,3 +129,42 @@ async def load_shop_series_preview(media_dir, guild_id, items):
         logger.warning(f"Could not load a shop series preview for collectible {item_id} in guild {guild_id}: {error}")
         return None
     return discord.File(BytesIO(preview), filename=f"series-{item_id}-preview.{ARTWORK_FORMAT.lower()}")
+
+
+def render_battle_preview(images):
+    preview = Image.new("RGBA", (744, 440))
+    for data, center in zip(images, (170, 574)):
+        if data is not None:
+            face = series_preview_thumbnail(data, size=(320, 420))
+            preview.alpha_composite(face, (center - face.width // 2, (preview.height - face.height) // 2))
+    font = ImageFont.truetype(BytesIO(INTER_FONT.read_bytes()), 24)
+    ImageDraw.Draw(preview).text((372, 220), "VS.", font=font, anchor="mm", fill="white", stroke_width=2,
+                                 stroke_fill="#20232c")
+    output = BytesIO()
+    options = {"quality": 85} if ARTWORK_FORMAT == "WEBP" else {}
+    preview.save(output, format=ARTWORK_FORMAT, **options)
+    output.seek(0)
+    return output
+
+
+async def load_battle_preview(media_dir, guild, items):
+    images = []
+    budget = min(guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET)
+    for item in items:
+        file = await load_collectible_image(media_dir, guild.id, item, budget=budget, shop_preview=True)
+        try:
+            images.append(file.fp.getvalue() if file is not None else None)
+        finally:
+            if file is not None:
+                file.close()
+    if not any(images):
+        return None
+    try:
+        preview = await asyncio.to_thread(render_battle_preview, images)
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        logger.warning(f"Could not render a battle preview in guild {guild.id}: {error}")
+        return None
+    if preview.getbuffer().nbytes <= budget:
+        return discord.File(preview, filename=f"battle.{ARTWORK_FORMAT.lower()}")
+    preview.close()
+    return None
