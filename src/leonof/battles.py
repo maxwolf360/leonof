@@ -48,9 +48,19 @@ ITEM_FIELDS = (
 )
 
 
+def battle_schedule_changes(settings, changes, now):
+    updated = settings | changes
+    if updated["enabled"] and updated["scheduled"] and (
+        not (settings["enabled"] and settings["scheduled"])
+        or settings["next_battle_at"] is None or updated["start_time"] != settings["start_time"]
+    ):
+        return changes | {"next_battle_at": max(settings["next_battle_at"] or now, now)}
+    return changes
+
+
 def next_battle_start(now, scheduled_at, round_days, start_time):
     interval = timedelta(days=round_days)
-    date = (scheduled_at or now).astimezone(UTC).date()
+    date = scheduled_at.astimezone(UTC).date()
     next_start = datetime.combine(date + interval, start_time, UTC)
     if next_start <= now:
         # After downtime, advance to the next slot on the same schedule.
@@ -238,7 +248,8 @@ class Battles:
     async def settings(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT *, battle_start_at(next_battle_at, start_time) AS scheduled_at
+                """SELECT *, battle_start_at(COALESCE(next_battle_at, statement_timestamp()), start_time)
+                             AS scheduled_at
                    FROM battles_settings WHERE guild_id = %s""",
                 (guild_id,),
             )
@@ -286,24 +297,26 @@ class Battles:
         )
         return await cur.fetchone() is not None
 
-    async def set_opt_in(self, member, enabled):
+    async def set_opt_in(self, member, enabled, *, require_enabled=True):
         if not isinstance(member, discord.Member) or member.bot or member.system:
             raise ValueError("Collectible battles are available to server members.")
         cur = await self.db.execute(
             """INSERT INTO battle_opt_ins (guild_id, member_id, opted_in)
                SELECT %(guild)s, %(member)s, %(enabled)s
                WHERE NOT %(enabled)s OR EXISTS (
-                   SELECT 1 FROM battles_settings AS settings JOIN currency_settings AS currency USING (guild_id)
-                   WHERE settings.guild_id = %(guild)s AND settings.enabled AND currency.enabled
+                   SELECT 1 FROM currency_settings AS currency LEFT JOIN battles_settings AS settings USING (guild_id)
+                   WHERE currency.guild_id = %(guild)s AND currency.enabled
+                     AND (NOT %(require_enabled)s OR settings.enabled)
                )
                ON CONFLICT (guild_id, member_id) DO UPDATE SET opted_in = EXCLUDED.opted_in""",
-            {"guild": member.guild.id, "member": member.id, "enabled": enabled},
+            {"guild": member.guild.id, "member": member.id, "enabled": enabled, "require_enabled": require_enabled},
         )
         if not cur.rowcount:
             raise ValueError("Collectible battles are disabled in this server.")
         return "You joined collectible battles." if enabled else "You left collectible battles."
 
-    async def create_round(self, settings, channel, member_ids, items, duration=None, *, is_test, next_start=None):
+    async def create_round(self, settings, channel, member_ids, items, duration=None, *,
+                           is_test, next_start=None, start_now=False):
         emoji = self.currency_settings(channel.guild.id).get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
         # Save the badge details and effects used when posting or rebuilding this matchup.
         snapshots = [
@@ -322,7 +335,7 @@ class Battles:
                          AND settings.enabled AND currency.enabled
                          AND (NOT %(scheduled)s OR (
                              settings.scheduled AND settings.next_battle_at IS NOT DISTINCT FROM %(due_at)s
-                             AND (settings.next_battle_at IS NULL
+                             AND (%(start_now)s
                                   OR battle_start_at(settings.next_battle_at, settings.start_time) <= clock_timestamp())
                              AND settings.collection_keys = %(collections)s AND settings.round_days = %(days)s
                              AND settings.start_time = %(start_time)s AND %(next_start)s > clock_timestamp()
@@ -361,6 +374,7 @@ class Battles:
                  "reveal": settings["reveal_voters"],
                  "duration": duration, "is_test": is_test, "scheduled": next_start is not None,
                  "due_at": settings["next_battle_at"], "next_start": next_start, "start_time": settings["start_time"],
+                 "start_now": start_now,
                  "collections": settings["collection_keys"], "days": settings["round_days"],
                  "prize": 0 if is_test else settings["winner_prize"], "member_limit": settings["member_prize_limit"],
                  "member_days": settings["member_prize_days"]},
@@ -405,19 +419,25 @@ class Battles:
         await log_activity(self.bot, guild, "battles", f"Started {label} {battle['battle_id']}. [Battle]({jump})")
         return f"{label.capitalize()} started in {channel.mention}. [Open battle]({jump})"
 
-    async def due_schedules(self, guild_id=None):
+    async def due_schedules(self, guild_id=None, *, start_now=False):
+        # The server-wide poll assigns a starting date to any existing schedule without one.
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT settings.*, battle_start_at(settings.next_battle_at, settings.start_time) AS scheduled_at
+                """WITH initialized AS (
+                       UPDATE battles_settings SET next_battle_at = statement_timestamp()
+                       WHERE %(guild)s::bigint IS NULL AND enabled AND scheduled AND next_battle_at IS NULL
+                   )
+                   SELECT settings.*, battle_start_at(COALESCE(settings.next_battle_at, statement_timestamp()),
+                                                     settings.start_time) AS scheduled_at
                    FROM battles_settings AS settings
                    JOIN currency_settings AS currency USING (guild_id)
-                   WHERE (%s::bigint IS NULL OR settings.guild_id = %s)
+                   WHERE (%(guild)s::bigint IS NULL OR settings.guild_id = %(guild)s)
                      AND settings.enabled AND settings.scheduled AND currency.enabled
                      AND settings.channel_id IS NOT NULL
-                     AND (settings.next_battle_at IS NULL
+                     AND (%(start_now)s
                           OR battle_start_at(settings.next_battle_at, settings.start_time) <= clock_timestamp())
                      AND NOT EXISTS (SELECT 1 FROM battles WHERE guild_id = settings.guild_id AND closed_at IS NULL)""",
-                (guild_id, guild_id),
+                {"guild": guild_id, "start_now": start_now},
             )
             return await cur.fetchall()
 
@@ -445,9 +465,11 @@ class Battles:
                 del eligible[member_id]
         return eligible
 
-    async def start_scheduled(self, guild):
-        schedules = await self.due_schedules(guild.id)
+    async def start_scheduled(self, guild, *, start_now=False):
+        schedules = await self.due_schedules(guild.id, start_now=start_now)
         if not schedules:
+            if start_now:
+                raise ValueError("Enable automatic battles and wait for any open battle to finish before starting one.")
             return
         settings = schedules[0]
         channel = battle_channel(guild, settings["channel_id"])
@@ -462,6 +484,8 @@ class Battles:
             discord.utils.utcnow(), settings["scheduled_at"], settings["round_days"], settings["start_time"],
         )
         if matchup is None:
+            if start_now:
+                raise ValueError("Couldn’t find a valid matchup for this battle. The next scheduled draw is unchanged.")
             # Keep the same nonce if Discord accepted the notice but saving the next date failed.
             nonce = sha256(f"battle/skip/{guild.id}/{settings['next_battle_at']}".encode()).hexdigest()[:25]
             await channel.send(view=message_view(SKIP_NOTICE), allowed_mentions=NO_MENTIONS, nonce=nonce)
@@ -478,20 +502,32 @@ class Battles:
         items = []
         for member_id, item_id in zip(members, item_ids):
             owned = await db.items(member_id, item_id=item_id, owned_only=True, standalone_effects=True)
-            if not owned:
-                return  # The collection changed during the draw. Try again on the next pass.
             member = guild.get_member(member_id)
             if member is None:
                 try:
                     member = await guild.fetch_member(member_id)
                 except discord.NotFound:
-                    return  # Recheck the eligible members on the next pass.
+                    pass
+            if not owned or member is None:
+                break
             items.append(owned[0] | {"owner": collectible_owner(member)})
-        battle = await self.create_round(settings, channel, members, items, is_test=False, next_start=next_start)
-        if battle is not None:
-            await self.sync(guild, battle)
-            if battle["message_id"] is not None:
-                await log_activity(self.bot, guild, "battles", f"Started collectible battle {battle['battle_id']}.")
+        if len(items) != len(members):
+            if start_now:
+                raise ValueError("The matchup changed during the draw. Try again.")
+            return
+        battle = await self.create_round(
+            settings, channel, members, items, is_test=False, next_start=next_start, start_now=start_now,
+        )
+        if battle is None:
+            if start_now:
+                raise ValueError("A battle is already open, or the battle settings or collectible ownership changed.")
+            return
+        await self.sync(guild, battle)
+        if battle["message_id"] is None:
+            return "The battle reached its deadline before it could be posted."
+        await log_activity(self.bot, guild, "battles", f"Started collectible battle {battle['battle_id']}.")
+        jump = f"https://discord.com/channels/{guild.id}/{channel.id}/{battle['message_id']}"
+        return f"Battle started in {channel.mention}. [Open battle]({jump})"
 
     async def vote(self, guild_id, battle_id, message_id, voter_id, choice):
         cur = await self.db.execute(

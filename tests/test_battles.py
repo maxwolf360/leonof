@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, Mock, call, patch
 import discord
 from discord.http import handle_message_parameters
 
-from leonof.battles import DEFAULT_SETTINGS, BattleVoteButton, Battles, battle_view, draw_matchup, next_battle_start
+from leonof.battles import (
+    DEFAULT_SETTINGS, BattleVoteButton, Battles, battle_schedule_changes, battle_view, draw_matchup, next_battle_start,
+)
 from leonof.cogs.panel import PanelView
 from leonof.collectible_views import ShopBrowseButton
 
@@ -33,6 +35,12 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
             await button.callback(event)
             modal = event.response.send_modal.await_args.args[0]
             self.assertEqual(len(modal.to_dict()["components"]), field_count)
+        battles.settings.return_value = settings | {"enabled": False}
+        panel = PanelView(SimpleNamespace(bot=bot, battles=battles), event, "battles")
+        await panel.show_battles(event)
+        opt_in = next(item for item in panel.walk_children()
+                      if isinstance(item, discord.ui.Button) and item.label == "Opt in member")
+        self.assertFalse(opt_in.disabled)
 
     def test_draw_considers_other_members_when_the_first_two_own_the_same_item(self):
         eligible = {11: {1}, 12: {1}, 13: {2, 3}}
@@ -43,15 +51,20 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(item in eligible[member] for member, item in zip(members, items)))
         self.assertIsNone(draw_matchup({11: {1}, 12: {1}}, history))
 
-    def test_battle_schedule_uses_the_configured_time_after_the_first_draw_and_delays(self):
+    def test_battle_schedule_waits_on_enable_and_keeps_its_cadence_for_early_or_delayed_draws(self):
         now = datetime(2026, 12, 16, 20, tzinfo=UTC)
         start_time = time(18, 30)
-        first_scheduled = datetime(2026, 12, 18, 18, 30, tzinfo=UTC)
-        self.assertEqual(next_battle_start(now, None, 2, start_time), first_scheduled)
+        paused = DEFAULT_SETTINGS | {"scheduled": True, "next_battle_at": now - timedelta(days=1)}
+        self.assertEqual(battle_schedule_changes(paused, {"enabled": True}, now)["next_battle_at"], now)
+        first_scheduled = datetime(2026, 12, 17, 18, 30, tzinfo=UTC)
+        self.assertEqual(
+            next_battle_start(now, first_scheduled, 2, start_time),
+            datetime(2026, 12, 19, 18, 30, tzinfo=UTC),
+        )
         delayed = datetime(2026, 12, 21, 9, tzinfo=UTC)
         self.assertEqual(
             next_battle_start(delayed, first_scheduled, 2, start_time),
-            datetime(2026, 12, 22, 18, 30, tzinfo=UTC),
+            datetime(2026, 12, 21, 18, 30, tzinfo=UTC),
         )
 
     async def test_battle_post_button_routes_a_private_vote_to_its_message(self):

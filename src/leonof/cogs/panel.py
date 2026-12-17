@@ -21,7 +21,7 @@ from psycopg.types.json import Jsonb
 from leonof.activity_log import LOG_FEATURES, log_activity, log_channel
 from leonof.battles import (
     BATTLE_COLLECTIONS_LIMIT, MAX_BATTLE_DAYS, BattleVoteButton, Battles,
-    battle_channel, battle_collection_keys, battle_collections, battle_item,
+    battle_channel, battle_collection_keys, battle_collections, battle_item, battle_schedule_changes,
 )
 from leonof.cogs.currency import CurrencyGift, Gift, Purchase, amount_label, payday_window
 from leonof.cogs.moderation import (
@@ -973,6 +973,10 @@ class PanelView(ui.LayoutView):
             )
         if "scheduled_messages" in changes:
             changes["scheduled_messages"] = scheduled_enabled_settings(changes["scheduled_messages"]["enabled"])
+        if "battles" in changes:
+            changes["battles"] = battle_schedule_changes(
+                snapshots["battles"], changes["battles"], discord.utils.utcnow(),
+            )
         return preview, changes
 
     async def show_import_preview(self, interaction, document, selected, preview):
@@ -1806,6 +1810,7 @@ class PanelView(ui.LayoutView):
         schedule = f"{cadence} at {settings['start_time']:%H:%M} UTC" if settings["scheduled"] else "Off"
         currency = self.extension("currency")
         currency_settings = currency.settings if currency else {"symbol": "$$"}
+        automatic = enabled and settings["scheduled"] and channel and currency_settings.get("enabled")
         prize = amount_label(settings["winner_prize"], currency_settings) if settings["winner_prize"] else "None"
         cap, window = settings["member_prize_limit"], settings["member_prize_days"]
         member_limit = f"{cap:,} in {window:,} days" if cap else "Off"
@@ -1818,14 +1823,15 @@ class PanelView(ui.LayoutView):
                   f"**Winner’s prize:** {prize}\n"
                   f"**Max payouts per member:** {member_limit}\n"
                   "**Server payout limit:** One prize per day, resetting at midnight UTC")
-        if enabled and settings["scheduled"] and (next_at := settings["scheduled_at"]):
-            self.text(f"**Next scheduled battle:** {discord.utils.format_dt(next_at, 'f')}")
+        if automatic and (next_at := settings["scheduled_at"]):
+            self.text(f"The next battle will begin at {discord.utils.format_dt(next_at, 'f')}.")
 
         async def toggle(event):
             async def save():
                 current = await self.cog.battles.settings(self.guild.id)
                 state = not current["enabled"]
-                await apply_settings(self.bot.db, self.guild.id, {"battles": {"enabled": state}})
+                changes = battle_schedule_changes(current, {"enabled": state}, discord.utils.utcnow())
+                await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
                 return f"Collectible battles are {toggle_status(state).lower()}."
 
             await self.change(event, save)
@@ -1851,6 +1857,7 @@ class PanelView(ui.LayoutView):
                 "round_days": integer(days, "Days between battles", minimum=1, maximum=MAX_BATTLE_DAYS),
                 "start_time": time_of_day(start_time.strip()),
             }
+            changes = battle_schedule_changes(current, changes, discord.utils.utcnow())
             await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
             return "Battle schedule saved."
 
@@ -1873,9 +1880,12 @@ class PanelView(ui.LayoutView):
             member = members[0]
             if not isinstance(member, discord.Member) or member.guild.id != self.guild.id:
                 raise ValueError("Choose a member of this server.")
-            await self.cog.battles.set_opt_in(member, True)
+            await self.cog.battles.set_opt_in(member, True, require_enabled=False)
             await log_activity(self.bot, self.guild, "battles", f"{event.user.mention} opted in {member.mention}.")
             return f"{member.mention} is opted in to collectible battles."
+
+        async def start_next(event):
+            await self.change(event, lambda: self.cog.battles.start_scheduled(self.guild, start_now=True))
 
         def start_form(*, is_test):
             async def start(event, first, second, first_item, second_item, duration):
@@ -1912,8 +1922,7 @@ class PanelView(ui.LayoutView):
             ("Schedule automatic battles", ui.Checkbox(default=settings["scheduled"])),
             ("Days between battles", text_input(days, limit=4)),
             ("Start time (HH:MM UTC)", text_input(f"{settings['start_time']:%H:%M}", limit=5)),
-        ], configure_schedule, summary="The first battle starts when no other battle is open. "
-                                      "Later battles start at the scheduled UTC time.")
+        ], configure_schedule, summary="The first automatic battle starts at the next scheduled UTC time.")
         collections_form = self.form("Edit eligible collections", [
             ("Collection names, one per line",
              text_input("\n".join(included) or None, limit=BATTLE_COLLECTIONS_LIMIT, paragraph=True, required=False)),
@@ -1924,10 +1933,14 @@ class PanelView(ui.LayoutView):
             ("Rolling window (days)", text_input(window, limit=4)),
         ], configure_prizes, summary="Set the prize to 0 to disable payouts.")
         opt_in_form = self.form("Opt in member", [("Member", ui.UserSelect())], opt_in)
-        opt_in_form.disabled = not (enabled and currency and currency.settings.get("enabled"))
+        opt_in_form.disabled = not currency_settings.get("enabled")
         self.row(self.button("Disable battles" if enabled else "Enable battles", toggle),
                  configure_form, schedule_form, collections_form, prizes_form)
-        self.row(start_form(is_test=True), start_form(is_test=False), opt_in_form)
+        battle_actions = [start_form(is_test=True), start_form(is_test=False), opt_in_form]
+        if automatic:
+            start_button = self.button("Start next battle now", start_next, style=discord.ButtonStyle.primary)
+            battle_actions.insert(0, start_button)
+        self.row(*battle_actions)
 
     async def show_wallet_tools(self, interaction):
         currency = self.bot.get_cog("Currency")
