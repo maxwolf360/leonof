@@ -867,7 +867,7 @@ class PanelView(ui.LayoutView):
             if log_feature:
                 await log_activity(
                     self.bot, self.guild, log_feature,
-                    f"{event.user.mention} shared {subject} in <#{channel.id}> · [Message]({post.jump_url})",
+                    f"{event.user.mention} shared {subject} in <#{channel.id}>. [Message]({post.jump_url})",
                 )
             status = f"Shared **{subject}**.\n{post.jump_url}"
         except ValueError as error:
@@ -1137,8 +1137,8 @@ class PanelView(ui.LayoutView):
             view.stop()
             post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
             await log_activity(self.bot, self.guild, "dashboard",
-                               f"{event.user.mention} published {post_type} in {channel.mention} "
-                               f"· [Message]({post.jump_url})")
+                               f"{event.user.mention} published {post_type} in {channel.mention}. "
+                               f"[Message]({post.jump_url})")
             return f"Published [the {post_type} post]({post.jump_url})."
 
         return self.form(f"Publish {post_type}", [
@@ -1218,9 +1218,9 @@ class PanelView(ui.LayoutView):
             self.text("Scheduled messages are off. Turn them on in Feature switches to send posts.")
         messages = await self.cog.scheduled.list(self.guild.id)
         start = self.list_page([
-            f"**{title(message['body'].splitlines()[0][:50])}** · <#{message['channel_id']}> · "
+            f"**{title(message['body'].splitlines()[0][:50])}** in <#{message['channel_id']}> ("
             + (discord.utils.format_dt(message["next_at"], "f") if scheduled_status(message) == "Scheduled"
-               else scheduled_status(message))
+               else scheduled_status(message)) + ")"
             for message in messages
         ])
         if messages:
@@ -1408,7 +1408,8 @@ class PanelView(ui.LayoutView):
         def action_label(prefix):
             action = settings[f"{prefix}_action"]
             if action == "timeout":
-                return f"Timeout for {settings[f'{prefix}_timeout_minutes']:,} min"
+                minutes = settings[f"{prefix}_timeout_minutes"]
+                return f"Timeout for {minutes:,} {'minute' if minutes == 1 else 'minutes'}"
             return ACTIONS[action]
 
         self.text(f"**Status:** {toggle_status(settings['enabled'])}")
@@ -1419,8 +1420,12 @@ class PanelView(ui.LayoutView):
         ):
             limit = settings[f"{prefix}_limit"]
             count_label = "Distinct channels to trigger" if prefix == "channel" else "Maximum per member"
-            threshold = f"{limit} channels in" if prefix == "channel" else f"{limit} per"
-            status = f"{threshold} {settings[window_field]} {unit} · {action_label(prefix)}" if limit else "Off"
+            counted = prefix if limit == 1 else f"{prefix}s"
+            window = settings[window_field]
+            duration_unit = unit.removesuffix("s") if window == 1 else unit
+            frequency = "in" if prefix == "channel" else "per"
+            threshold = f"{limit} {counted} {frequency} {window} {duration_unit}"
+            status = f"{threshold} ({action_label(prefix)})" if limit else "Off"
 
             async def save_limit(event, count, window, selection, minutes, *, prefix=prefix,
                                  window_field=window_field, max_window=max_window):
@@ -1442,7 +1447,8 @@ class PanelView(ui.LayoutView):
             return await self.save("moderation", {"link_mode": selection[0], "link_domains": domains, "link_patterns": patterns})
 
         self.section(f"**Link policy:** {modes[settings['link_mode']]}\n"
-                     f"{len(settings['link_domains'])} domain rules · {len(settings['link_patterns'])} regular expressions",
+                     f"{len(settings['link_domains'])} domain rules and "
+                     f"{len(settings['link_patterns'])} regular expressions",
                      self.form("Edit link policy", [
                          ("Policy", ui.Select(options=choices(modes, settings["link_mode"]))),
                          ("Domains, one per line", text_input("\n".join(settings["link_domains"]),
@@ -1459,7 +1465,7 @@ class PanelView(ui.LayoutView):
             return await self.save("moderation", {"content_terms": terms} | action_changes("content", selection, minutes))
 
         count = len(settings["content_terms"])
-        content_status = f"{count} terms · {action_label('content')}" if count else "Off"
+        content_status = f"{count} {'term' if count == 1 else 'terms'} ({action_label('content')})" if count else "Off"
         self.section(f"**Content blocklist:** {content_status}", self.form("Edit content blocklist", [
             ("Terms or phrases, one per line", text_input("\n".join(settings["content_terms"]),
                                                           limit=MODERATION_LIST_LIMIT, paragraph=True, required=False)),
@@ -2060,7 +2066,7 @@ class PanelView(ui.LayoutView):
             elif kind == "purchase":
                 label = title((entry["title"] or "Shop purchase")[:100])
                 if entry["amount"] > 0:
-                    label = f"Refund · {label}"
+                    label = f"Refund for {label}"
             elif kind == "gift":
                 direction = "from" if entry["amount"] > 0 else "to"
                 label = f"Gift {direction} <@{entry['gift_member_id']}>"
@@ -2076,7 +2082,7 @@ class PanelView(ui.LayoutView):
                 label = f"Exchanged {entry['points_spent']:,} {kind} points"
             sign = "+" if entry["amount"] > 0 else "−"
             amount = amount_label(abs(entry["amount"]), settings)
-            lines.append(f"{discord.utils.format_dt(entry['date'], 'd')} · {label} · {sign}{amount}")
+            lines.append(f"{discord.utils.format_dt(entry['date'], 'd')}: {label} ({sign}{amount})")
         self.text("\n".join(lines) or "No transactions yet.")
         if len(history) > 15 or self.before:
             async def older(event):
@@ -2268,7 +2274,7 @@ class PanelView(ui.LayoutView):
         for key in keys:
             listings = grouped[key]
             item = listings[0]
-            text = (f"### {title(item['collection_name'])} · Series {key[1]}\n"
+            text = (f"### {title(item['collection_name'])}: Series {key[1]}\n"
                     f"**Listed collectibles:** {len(listings):,}\n{series_average_price(listings, settings)}")
             if item["unique_series"]:
                 badge = f"{self.unique_badge_emoji()} Unique".lstrip()
@@ -2408,7 +2414,7 @@ class PanelView(ui.LayoutView):
             self.text(f"**Collection:** <@{member_id}>")
             if purchases:
                 start = self.list_page([
-                    f"**{title(purchase['title'][:60])}** · {amount_label(purchase['amount'], settings)}"
+                    f"**{title(purchase['title'][:60])}** (paid {amount_label(purchase['amount'], settings)})"
                     for purchase in purchases
                 ], member_id=member_id)
                 options = [discord.SelectOption(
@@ -2472,7 +2478,7 @@ class PanelView(ui.LayoutView):
                     items.sort(key=lambda item: item["collectible_number"])
                     name = title(items[0]["collection_name"])
                     average = series_average_price(items, settings)
-                    self.text(f"### {name} · Series {items[0]['series_number']}\n{average}")
+                    self.text(f"### {name}: Series {items[0]['series_number']}\n{average}")
                 else:
                     items = await self.sort_shop_items(db, items)
         if admin:
@@ -2638,7 +2644,7 @@ class PanelView(ui.LayoutView):
                         name = (f"{title(item['collection_name'])}, series {item['series_number']}"
                                 if series else title(item["title"]))
                         await log_activity(self.bot, self.guild, "collectibles",
-                                           f"{event.user.mention} published {name} · {count:,} listed.")
+                                           f"{event.user.mention} published {name} ({count:,} listed).")
                         return "Series published." if series else "Item published."
 
                     await self.change(event, action)
@@ -2780,7 +2786,7 @@ class PanelView(ui.LayoutView):
         series_names = {(item["collection_key"], item["series_number"]): item["collection_name"]
                         for item in items if item["series_number"] is not None}
         series = sorted(series_names)
-        labels = {str(index): f"{series_names[key]} · Series {key[1]}" for index, key in enumerate(series)}
+        labels = {str(index): f"{series_names[key]}: Series {key[1]}" for index, key in enumerate(series)}
 
         async def show_form(event, selected=None):
             async def submit(submission, channels, selection, layout, body, roles):
@@ -3046,11 +3052,12 @@ class PanelView(ui.LayoutView):
             horizontal, vertical = alignment[0].split(":")
             return await save(event, heading, description, price, images=images, alignment=(horizontal, vertical))
 
-        alignments = {f"{horizontal}:{vertical}": f"{vertical.title()} · {horizontal.title()}"
+        alignments = {f"{horizontal}:{vertical}": f"{vertical.title()} {horizontal}"
                       for vertical in VERTICAL_ALIGNMENT for horizontal in HORIZONTAL_ALIGNMENT}
+        alignments["center:center"] = "Center"
         fields.extend([
             ("Image", ui.FileUpload()),
-            ("Crop alignment (vertical · horizontal)", ui.Select(options=choices(alignments, "center:center"))),
+            ("Crop alignment", ui.Select(options=choices(alignments, "center:center"))),
         ])
         return self.form("Add item", fields, add)
 
@@ -3260,7 +3267,7 @@ class PanelView(ui.LayoutView):
         for i, row in enumerate(leaders, start=1):
             name = f"<@{row['member_id']}>" if self.guild.get_member(row["member_id"]) else "Unknown member"
             level = bisect.bisect(settings["levels"], level_points(settings, row))
-            lines.append(f"{i}. {name} · {row['points_received']:,} points · Level {level}")
+            lines.append(f"{i}. {name} - {row['points_received']:,} points - Level {level}")
         rankings = "\n".join(lines) or "No reputation points yet."
         return f"Ranked by reputation points.\n\n{rankings}"
 
@@ -3444,12 +3451,12 @@ class PanelView(ui.LayoutView):
                 self.show_activity_rules(settings)
             return
         if self.rule == "reactions":
-            lines = [f"{self.reputation_emoji_label(reaction)} · {points:,} points"
+            lines = [f"{self.reputation_emoji_label(reaction)}: {points:,} points"
                      for reaction, points in sorted(settings["reactions"].items(), key=lambda entry: entry[1])]
         elif self.rule == "levels":
-            lines = [f"Level {level} · {points:,} points" for level, points in enumerate(settings["levels"], start=1)]
+            lines = [f"Level {level}: {points:,} points" for level, points in enumerate(settings["levels"], start=1)]
         else:
-            lines = [f"<@&{role_id}> · Level {level}"
+            lines = [f"Level {level}: <@&{role_id}>"
                      for role_id, level in sorted(settings["roles"].items(), key=lambda entry: entry[1])]
         self.list_page(lines, rule=self.rule)
 
@@ -3541,7 +3548,7 @@ class PanelView(ui.LayoutView):
         self.text("### Emoji awards")
         awards = list(settings["reactions"].items())
         self.text("\n".join(
-            f"{self.reputation_emoji_label(reaction)} · {points:,} points" for reaction, points in awards[:10]
+            f"{self.reputation_emoji_label(reaction)}: {points:,} points" for reaction, points in awards[:10]
         ) or "No awards configured.")
 
         async def set_reaction(event, value, amount):
@@ -3580,7 +3587,7 @@ class PanelView(ui.LayoutView):
             field = f"{key}_channel_id"
             status = toggle_status(settings[key])
             self.section(
-                f"### {label}\n{status} · {channel_name(settings[field])}",
+                f"### {label}\n**Status:** {status}\n**Channel:** {channel_name(settings[field])}",
                 self.toggle("reputation", key, label),
             )
             self.channel_setting("reputation", field, f"{label} channel")
@@ -3757,10 +3764,12 @@ class PanelView(ui.LayoutView):
             return
 
         groups = await self.groups().read_all()
-        start = self.list_page([
-            f"**{title(group['group_name'][:65])}** · [View post]({self.post_link(group)})"
-            for group in groups
-        ])
+        links = []
+        for group in groups:
+            name = group["group_name"][:65] or "Unnamed group"
+            name = re.sub(r"([\\\[\]_~|*`])", r"\\\1", name)
+            links.append(f"[{name}]({self.post_link(group)})")
+        start = self.list_page(links)
         listed = groups[start:start + PAGE_SIZE]
         if listed:
             options = [discord.SelectOption(label=group["group_name"][:100] or "Unnamed group", value=str(i))
@@ -3880,8 +3889,8 @@ class PanelView(ui.LayoutView):
                 channel = self.guild.get_channel(target.id) or await self.guild.fetch_channel(target.id)
                 sent = await channel.send(view=self.post_view(heading, body, icon), allowed_mentions=NO_MENTIONS)
                 await log_activity(self.bot, self.guild, "reaction_roles",
-                                   f"{event.user.mention} published a reaction role post in {channel.mention} "
-                                   f"· [Message]({sent.jump_url})")
+                                   f"{event.user.mention} published a reaction role post in {channel.mention}. "
+                                   f"[Message]({sent.jump_url})")
                 return f"Published [the reaction role post]({sent.jump_url})."
 
             return self.form("Publish post", [("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)), *fields], publish)
@@ -3890,7 +3899,7 @@ class PanelView(ui.LayoutView):
             await post.edit(content=None, embed=None, attachments=[], view=self.post_view(heading, body, icon),
                             allowed_mentions=NO_MENTIONS)
             await log_activity(self.bot, self.guild, "reaction_roles",
-                               f"{event.user.mention} edited a reaction role post · [Message]({post.jump_url})")
+                               f"{event.user.mention} edited a reaction role post. [Message]({post.jump_url})")
             return f"Updated [the reaction role post]({post.jump_url})."
 
         return self.form("Edit post", fields, edit)
@@ -3919,7 +3928,8 @@ class PanelView(ui.LayoutView):
             f"**Roles per member:** {'One' if group['group_type'] == 'single' else 'Multiple'}\n"
             f"**Remove role when reaction is removed:** {toggle_status(group['remove_on_unreact'])}"
         )
-        self.list_page([f"{reaction} · <@&{role_id}>" for reaction, role_id in group["reactions"].items()], group=self.group)
+        self.list_page([f"{reaction} grants <@&{role_id}>" for reaction, role_id in group["reactions"].items()],
+                       group=self.group)
 
         async def get_group():
             current = await db_groups.read(self.group)

@@ -46,7 +46,7 @@ async def log_activity(bot, guild, feature, text):
     try:
         channel = log_channel(guild, channel_id)
         entry = " ".join(text.splitlines())
-        await channel.send(view=message_view(f"**{LOG_FEATURES[feature]}** · {entry}"),
+        await channel.send(view=message_view(f"**{LOG_FEATURES[feature]}:** {entry}"),
                            allowed_mentions=discord.AllowedMentions.none())
     except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
         logger.warning(f"Could not send activity log to channel {channel_id} in guild {guild.id}: {error}")

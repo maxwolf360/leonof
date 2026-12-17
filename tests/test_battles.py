@@ -151,29 +151,36 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
                     text = [part.get("content") for part in request.payload["components"]]
                     self.assertEqual("<@&50>" in text, not is_test)
 
-    async def test_result_edit_retains_the_matchup_attachment(self):
+    async def test_battle_edits_retain_the_matchup_attachment(self):
         url = "https://cdn.discordapp.com/attachments/20/45/battle.webp"
         image = discord.Attachment(state=SimpleNamespace(http=None), data={
             "id": "45", "size": 100, "filename": "battle.webp", "url": url, "proxy_url": url,
         })
-        message = SimpleNamespace(attachments=[image], edit=AsyncMock())
+        role_mention = discord.TextDisplay({"type": 10, "content": "<@&50>"})
+        message = SimpleNamespace(attachments=[image], components=[role_mention], edit=AsyncMock())
         battle = {
             "battle_id": 43, "first_member_id": 11, "second_member_id": 12,
             "first_item": {"title": "First"}, "second_item": {"title": "Second"},
             "closed_at": discord.utils.utcnow(), "first_votes": 1, "second_votes": 2, "minimum_votes": 1,
+            "ends_at": discord.utils.utcnow(), "reveal_voters": False, "guild_id": 1,
         }
-        service = Battles(SimpleNamespace(db=None), {})
+        cur = SimpleNamespace(fetchone=AsyncMock(return_value=(3,)))
+        service = Battles(SimpleNamespace(db=SimpleNamespace(execute=AsyncMock(return_value=cur))), {})
 
-        await service.edit_post(None, battle, message)
+        for state in (battle | {"closed_at": None}, battle):
+            await service.edit_post(None, state, message)
 
-        with handle_message_parameters(**message.edit.await_args.kwargs) as request:
-            payload = request.payload
-            gallery = next(
-                part for part in payload["components"][0]["components"]
-                if part["type"] == discord.ComponentType.media_gallery.value
-            )
-            self.assertEqual([attachment["id"] for attachment in payload["attachments"]], [image.id])
-            self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{image.filename}")
+            with handle_message_parameters(**message.edit.await_args.kwargs) as request:
+                payload = request.payload
+                parts = payload["components"][0]["components"]
+                gallery = next(part for part in parts if part["type"] == discord.ComponentType.media_gallery.value)
+                self.assertEqual([attachment["id"] for attachment in payload["attachments"]], [image.id])
+                self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{image.filename}")
+                self.assertEqual(payload["allowed_mentions"], {"parse": []})
+                if state["closed_at"] is None:
+                    self.assertIn("**Votes submitted:** 3", parts[0]["content"])
+                    self.assertNotIn("**Final score:**", parts[0]["content"])
+                    self.assertEqual(payload["components"][1]["content"], "<@&50>")
 
     async def test_result_retry_uses_the_settled_prize(self):
         message = object()

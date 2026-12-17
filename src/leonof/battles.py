@@ -189,7 +189,7 @@ class BattleVoteButton(
         await interaction.response.send_message(view=message_view(status), ephemeral=True, allowed_mentions=NO_MENTIONS)
 
 
-def battle_view(battle, artwork=None, *, currency_symbol="$$"):
+def battle_view(battle, artwork=None, *, currency_symbol="$$", vote_count=0):
     entries = battle_entries(battle)
     closed = battle["closed_at"] is not None
     is_test = battle.get("is_test", True)
@@ -218,8 +218,9 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$"):
                 text += "\n**Prize:** None configured for this battle."
     else:
         deadline = discord.utils.format_dt(battle["ends_at"], "R")
-        votes_notice = "Voter names will be posted in the thread." if battle["reveal_voters"] else "Votes are private."
-        text += f"\n\nVoting closes {deadline}. {votes_notice}"
+        votes_notice = ("Voter names will be posted in the thread." if battle["reveal_voters"]
+                        else "Vote choices are private.")
+        text += f"\n\n**Votes submitted:** {vote_count:,}\nVoting closes {deadline}. {votes_notice}"
         text += "\nUse **Remove vote** to withdraw your vote."
         if is_test:
             text += "\nParticipants can vote in test battles."
@@ -246,6 +247,7 @@ class Battles:
         self.guild_locks = guild_locks
         # Refresh vote controls on battles that were already open when the cog started.
         self.refresh_open_posts = True
+        self.vote_count_updates = set()
 
     async def settings(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
@@ -542,6 +544,8 @@ class Battles:
         if row is None:
             return "This battle is unavailable."
         status, title = row
+        if status in ("recorded", "removed"):
+            self.vote_count_updates.add(battle_id)
         if status in ("recorded", "changed", "already_voted"):
             name = f"**{discord.utils.escape_markdown(title)}**"
             if status == "already_voted":
@@ -634,11 +638,11 @@ class Battles:
                 names = ", ".join(mentions[start:start + 80]) or "None"
                 await self.thread_post(thread, battle, f"voters-{choice}-{start}", f"{heading}\n{names}")
 
-    def view(self, battle, artwork):
+    def view(self, battle, artwork, *, vote_count=0):
         symbol = "$$"
         if battle.get("winner_prize"):
             symbol = self.currency_settings(battle["guild_id"]).get("symbol", "$$")
-        return battle_view(battle, artwork, currency_symbol=symbol)
+        return battle_view(battle, artwork, currency_symbol=symbol, vote_count=vote_count)
 
     async def post(self, guild, battle, channel):
         channel = battle_channel(guild, channel.id)
@@ -667,6 +671,14 @@ class Battles:
                 artwork.close()
 
     async def edit_post(self, guild, battle, message):
+        closed = battle["closed_at"] is not None
+        vote_count = 0
+        if not closed:
+            cur = await self.db.execute(
+                "SELECT count(*) FROM battle_votes WHERE (guild_id, battle_id) = (%s, %s)",
+                (battle["guild_id"], battle["battle_id"]),
+            )
+            (vote_count,) = await cur.fetchone()
         attachments = message.attachments
         preview = None
         if attachments:
@@ -685,8 +697,14 @@ class Battles:
                     None,
                 )
         try:
+            view = self.view(battle, artwork, vote_count=vote_count)
+            if not closed:
+                # Keep the role mention from the original post visible on count updates.
+                for part in message.components:
+                    if isinstance(part, discord.TextDisplay):
+                        view.add_item(ui.TextDisplay(part.content))
             edits = {"attachments": attachments} if attachments else {}
-            await message.edit(view=self.view(battle, artwork), allowed_mentions=NO_MENTIONS, **edits)
+            await message.edit(view=view, allowed_mentions=NO_MENTIONS, **edits)
         finally:
             if preview is not None:
                 preview.close()
@@ -746,22 +764,32 @@ class Battles:
     @tasks.loop(seconds=15)
     async def dispatch(self):
         refresh_posts = self.refresh_open_posts
+        # Batch count changes and keep collecting votes while Discord edits are in flight.
+        vote_count_updates, self.vote_count_updates = self.vote_count_updates, set()
         try:
             async with self.db.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """SELECT * FROM battles WHERE NOT results_posted
-                       AND (%s OR message_id IS NULL OR NOT entries_posted OR ends_at <= clock_timestamp())
+                       AND (%s OR battle_id = ANY(%s::bigint[]) OR message_id IS NULL
+                            OR NOT entries_posted OR ends_at <= clock_timestamp())
                        ORDER BY ends_at""",
-                    (refresh_posts,),
+                    (refresh_posts, list(vote_count_updates)),
                 )
                 rounds = await cur.fetchall()
             self.refresh_open_posts = False
         except Exception:
+            self.vote_count_updates.update(vote_count_updates)
             logger.exception("Could not check collectible battles")
             return
         for battle in rounds:
             guild = self.bot.get_guild(battle["guild_id"])
-            if guild is None or guild.unavailable:
+            if guild is None:
+                continue
+            battle_id = battle["battle_id"]
+            refresh_post = refresh_posts or battle_id in vote_count_updates
+            if guild.unavailable:
+                if refresh_post:
+                    self.vote_count_updates.add(battle_id)
                 continue
             async with self.guild_locks[guild.id]:
                 try:
@@ -771,9 +799,10 @@ class Battles:
                                           (guild.id, battle["battle_id"]))
                         current = await cur.fetchone()
                     if current and not current["results_posted"]:
-                        refresh_post = refresh_posts and current["message_id"] is not None
-                        await self.sync(guild, current, refresh_post=refresh_post)
+                        await self.sync(guild, current, refresh_post=refresh_post and current["message_id"] is not None)
                 except Exception:
+                    if refresh_post:
+                        self.vote_count_updates.add(battle_id)
                     logger.exception(f"Could not update battle {battle['battle_id']} in guild {guild.id}")
         try:
             due = await self.due_schedules()

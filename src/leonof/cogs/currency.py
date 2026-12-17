@@ -186,7 +186,8 @@ class Currency(commands.Cog):
         )
         await log_activity(self.bot, guild, "currency",
                            f"{actor.mention} adjusted {member.mention}’s balance by {amount:+,} "
-                           f"{discord.utils.escape_markdown(settings['symbol'])} · Balance {amount_label(balance, settings)}.")
+                           f"{discord.utils.escape_markdown(settings['symbol'])}. "
+                           f"New balance: {amount_label(balance, settings)}.")
         return f"{change}\n**New balance:** {amount_label(balance, settings)}"
 
     async def claim_payday(self, member):

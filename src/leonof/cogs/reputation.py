@@ -413,7 +413,8 @@ class ReputationUser:
 
     async def log_award(self, message, feature, points, source):
         await log_activity(self.bot, self.guild, feature,
-                           f"{self.member.mention} {points:+,} {feature} points · {source} · [Message]({message.jump_url})")
+                           f"{self.member.mention} {points:+,} {feature} points ({source}). "
+                           f"[Message]({message.jump_url})")
 
     async def announce_reaction(self, message, emoji, reacter_id, points, *, removed):
         if not self.settings["verbose_messages"]:

@@ -192,7 +192,7 @@ class ScheduledMessages:
                         await log_activity(self.bot, guild, "showcase", f"Could not send reminder in <#{destination}>.")
                     else:
                         await log_activity(self.bot, guild, "showcase",
-                                           f"Sent reminder in <#{destination}> · [Message]({post.jump_url})")
+                                           f"Sent reminder in <#{destination}>. [Message]({post.jump_url})")
 
     async def deliver(self, guild, channel_id, body, role_ids, nonce_key):
         channel = delivery_channel(guild, channel_id, role_ids)
@@ -253,4 +253,4 @@ class ScheduledMessages:
                 (guild.id, schedule_id),
             )
             await log_activity(self.bot, guild, "scheduled_messages",
-                               f"Sent schedule {schedule_id} in <#{channel_id}> · [Message]({post.jump_url})")
+                               f"Sent schedule {schedule_id} in <#{channel_id}>. [Message]({post.jump_url})")

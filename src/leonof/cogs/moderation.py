@@ -234,7 +234,7 @@ class Moderation(commands.Cog):
             finally:
                 self.enforcing.discard(key)
         await log_activity(self.bot, guild, "moderation",
-                           f"{member.mention} in <#{channel_id}> · {rule} · {' '.join(status)}")
+                           f"{member.mention} in <#{channel_id}> ({rule}). {' '.join(status)}")
         return removed
 
     async def pre_ban(self, guild, moderator, user_id, reason):
@@ -253,9 +253,9 @@ class Moderation(commands.Cog):
             await guild.ban(discord.Object(id=user_id), delete_message_seconds=0, reason=audit_reason)
         except discord.NotFound:
             raise ValueError("Discord could not find that user ID.") from None
-        detail = f" · {discord.utils.escape_markdown(reason)}" if reason else ""
+        detail = f" (Reason: {discord.utils.escape_markdown(reason)})" if reason else ""
         await log_activity(self.bot, guild, "moderation",
-                           f"{moderator.mention} banned user `{user_id}` by ID{detail}")
+                           f"{moderator.mention} banned user `{user_id}` by ID{detail}.")
 
     @app_commands.command(name="moderate", description="Remove a post and its points, warn a member, or do both")
     @app_commands.guild_only()

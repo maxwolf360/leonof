@@ -326,7 +326,8 @@ class ImportPreview:
     notes: list = field(default_factory=list)
 
     def summary(self):
-        lines = [f"**{FEATURES[feature]}** · {len(changes)} changed" for feature, changes in self.changes.items()]
+        lines = [f"**{FEATURES[feature]}** ({len(changes)} {'setting' if len(changes) == 1 else 'settings'} changed)"
+                 for feature, changes in self.changes.items()]
         return "\n".join([*lines, *self.notes])
 
     def details(self):
@@ -342,9 +343,9 @@ class ImportPreview:
         for feature in dict.fromkeys([*self.changes, *self.references]):
             lines.append(f"**{FEATURES[feature]}**")
             for key, value in self.changes.get(feature, {}).items():
-                lines.append(f"{key} · {display(self.previous[feature][key])} → {display(value)}")
+                lines.append(f"{key}: {display(self.previous[feature][key])} → {display(value)}")
             for key, names in self.references.get(feature, {}).items():
-                lines.append(f"{key} · {discord.utils.escape_markdown(', '.join(names))}")
+                lines.append(f"{key}: {discord.utils.escape_markdown(', '.join(names))}")
         return "\n".join([*lines, *self.notes])
 
 
@@ -396,7 +397,7 @@ async def preview_settings(db, guild, snapshots, document, selected):
                 if value != old[key]:
                     changes[key] = value
             except ValueError as error:
-                raise ValueError(f"{FEATURES[feature]} / {key} · {error}") from None
+                raise ValueError(f"{FEATURES[feature]} / {key}: {error}") from None
 
         try:
             updated = old | changes
@@ -415,7 +416,7 @@ async def preview_settings(db, guild, snapshots, document, selected):
                         references["ping_role_id"] = [f"@{guild.get_role(role_id).name}"]
             if feature == "currency" and (badge := changes.get("unique_badge_emoji")):
                 if not await asyncio.to_thread(supports_badge_emoji, badge):
-                    raise ValueError("unique_badge_emoji · Choose an emoji supported by the artwork font.")
+                    raise ValueError("unique_badge_emoji: Choose an emoji supported by the artwork font.")
             if feature == "showcase":
                 if not updated["winner_per_channel"] and updated["announce_in_source"]:
                     if section.get("announce_in_source"):
@@ -453,7 +454,7 @@ async def preview_settings(db, guild, snapshots, document, selected):
                     raise ValueError("Include levels when changing to a preset level curve.")
                 preview.notes.append("Use Recalculate roles in Levels and roles to update existing members.")
         except ValueError as error:
-            raise ValueError(f"{FEATURES[feature]} · {error}") from None
+            raise ValueError(f"{FEATURES[feature]}: {error}") from None
 
         if changes:
             preview.changes[feature] = changes

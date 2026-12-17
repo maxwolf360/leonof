@@ -12,6 +12,7 @@ Install for development in a virtual environment with `python -m pip install -e 
 - Keep commands and listeners in the relevant discord.py cog. Follow `bot.py`’s guild lifecycle and scope settings, queries, permissions, and scheduled work to the guild.
 - Ask before significant changes to architecture, guild or event handling, database structure or ownership, or behavior beyond the request.
 - Configure features through `/admin`. Recheck guild, member, and permissions on callbacks. Use Components V2 for all messages, verify changes against installed discord.py and official Discord docs, and allow only intentional pings.
+- Avoid inline bullet and middle-dot separators in Discord copy. Use plain hyphens between leaderboard fields.
 - Reuse the shared emoji helpers and the shared media rules for the showcase and activity awards. Store collectible originals by guild-scoped media key. Keep sample renders out of commits.
 - Keep SQL in existing data access classes or feature services. Pass plain data to database classes. The shared psycopg connection uses autocommit. Prefer atomic statements, isolate multi-statement transactions, keep Discord calls outside them, and preserve locks and constraints.
 - Keep `schema.sql` frozen at version 1.0. Add SQL under `src/leonof/migrations/` and register it in `schema.py`, which manages transactions. Use a minor version for changes safe to apply on startup and a major version for offline changes. Review settings export and import when changing guild settings.

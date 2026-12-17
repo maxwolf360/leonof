@@ -203,7 +203,7 @@ class Showcase:
                 try:
                     delivery_channel(guild, channel_id, [role_id] if role_id is not None else [])
                 except ValueError as error:
-                    raise ValueError(f"<#{channel_id}> · {error}") from None
+                    raise ValueError(f"<#{channel_id}>: {error}") from None
             reminders[scope] = {"hours": hours, "role_id": str(role_id) if role_id is not None else None}
             if scope == "overall" and all_eligible:
                 reminders[scope]["all_eligible"] = True
@@ -370,7 +370,7 @@ class Showcase:
         if emoji and not any(reaction.me and reaction_key(reaction.emoji) == vote_key for reaction in message.reactions):
             await message.add_reaction(emoji)
             await log_activity(self.bot, message.guild, "showcase",
-                               f"Opened voting in {message.channel.mention} · [Message]({message.jump_url})")
+                               f"Opened voting in {message.channel.mention}. [Message]({message.jump_url})")
 
     @tasks.loop(seconds=30)
     async def dispatch(self):
@@ -563,7 +563,7 @@ class Showcase:
         post = await destination.send(view=view, allowed_mentions=discord.AllowedMentions.none(), nonce=nonce)
         await log_activity(self.bot, guild, "showcase",
                            f"Published {author}’s win from {source_mention} in {destination.mention} "
-                           f"· {winner['votes']:,} votes · [Announcement]({post.jump_url})")
+                           f"({winner['votes']:,} votes). [Announcement]({post.jump_url})")
         await self.finish(guild, winner, award=award, currency_award=currency_award)
 
     async def announcement_exists(self, guild, winner, link):
