@@ -35,7 +35,7 @@ from leonof.collectible_media import (
     COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image, load_series_preview,
     load_shop_series_preview, save_collectible_media,
 )
-from leonof.collectible_views import ShopBrowseButton, collectible_post_view, collectible_text
+from leonof.collectible_views import SHOP_SERIES_LABEL, ShopBrowseButton, collectible_post_view, collectible_text
 from leonof.collectibles import (
     DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES,
     SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, supports_badge_emoji,
@@ -449,7 +449,7 @@ class Panel(commands.Cog):
     async def wallet(self, interaction: discord.Interaction):
         await self.open_panel(interaction, "wallet")
 
-    @app_commands.command(name="shop", description="Browse collectibles in the shop")
+    @app_commands.command(name="shop", description="Shop for collectibles")
     @app_commands.guild_only()
     async def shop(self, interaction: discord.Interaction):
         await self.open_panel(interaction, "shop")
@@ -726,8 +726,12 @@ class PanelView(ui.LayoutView):
             parent = "shop"
         if self.page != root and (parent != root or not self._session.from_dashboard_post):
             if parent == "shop":
-                filters = replace(self.shop_filters, selected_series=None, all_items=False)
-                navigation = [self.link("shop", "Back to series", index=filters.series_page, shop_filters=filters)]
+                filters = self.shop_filters
+                if filters.selected_series and filters.collection != filters.selected_series[0]:
+                    filters = replace(filters, collection=filters.selected_series[0], series_page=0)
+                filters = replace(filters, selected_series=None, all_items=False)
+                back_label = "Back to collection" if filters.collection else "Back to all series"
+                navigation = [self.link("shop", back_label, index=filters.series_page, shop_filters=filters)]
             else:
                 navigation = [self.link(parent, f"Back to {PAGES[parent].lower()}")]
             if self.page != "manage_shop":
@@ -2279,7 +2283,7 @@ class PanelView(ui.LayoutView):
                 self.image_files.append(preview)
                 self.section(text, ui.Thumbnail(preview, description=f"{item['collection_name']} series {key[1]}"))
             filters = replace(self.shop_filters, selected_series=key, series_page=self.index)
-            self.row(self.link("shop", "Browse series", shop_filters=filters))
+            self.row(self.link("shop", SHOP_SERIES_LABEL, shop_filters=filters))
         self.collectible_page_controls(final)
 
     def shop_filter_select(self, field, values):
@@ -2449,7 +2453,7 @@ class PanelView(ui.LayoutView):
                 ) == key), None)
                 if selected is None:
                     self.text(f"This {scope} has no items available in the shop.")
-                    self.row(self.link("shop", "Browse shop"))
+                    self.row(self.link("shop", "Open shop"))
                     return
                 if by_series:
                     self.shop_filters = ShopFilters(
@@ -2511,7 +2515,7 @@ class PanelView(ui.LayoutView):
                     controls.append(self.series_progress_share_button(db, series_key))
                 if collection:
                     key = ShopBrowseButton.link_key(self.guild.id, collection_key, series_number)
-                    controls.append(self.link("shop", "Browse series", shop_link=("series", key)))
+                    controls.append(self.link("shop", SHOP_SERIES_LABEL, shop_link=("series", key)))
                 if collection and owned == total:
                     controls.append(self.link("milestone", "Share series milestone", milestone=("series", series_key)))
                     items_per_page = 2  # Leave room for the milestone and each item's gift and role controls.

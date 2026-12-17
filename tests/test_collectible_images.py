@@ -168,13 +168,9 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         content = "\n".join(item.content for item in shared.walk_children() if isinstance(item, discord.ui.TextDisplay))
         self.assertIn(owner.mention, content)
         self.assertIn(caption, content)
-        self.assertEqual(
-            {item.scope: item.key for item in shared.walk_children() if isinstance(item, ShopBrowseButton)},
-            {
-                "collection": ShopBrowseButton.link_key(guild.id, item["collection_key"]),
-                "series": ShopBrowseButton.link_key(guild.id, item["collection_key"], item["series_number"]),
-            },
-        )
+        button, = [child for child in shared.walk_children() if isinstance(child, ShopBrowseButton)]
+        series_key = ShopBrowseButton.link_key(guild.id, item["collection_key"], item["series_number"])
+        self.assertEqual((button.scope, button.key), ("series", series_key))
         with handle_message_parameters(**destination.send.await_args.kwargs) as request:
             payload = json.loads(request.multipart[0]["value"])
             gallery = next(component for component in payload["components"][0]["components"]
@@ -245,13 +241,9 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         shared = channel.send.await_args.kwargs
         self.assertIs(shared["file"], artwork)
         self.assertEqual(shared["allowed_mentions"].to_dict(), {"parse": []})
-        self.assertEqual(
-            {child.scope: child.key for child in shared["view"].walk_children() if isinstance(child, ShopBrowseButton)},
-            {
-                "collection": ShopBrowseButton.link_key(guild.id, item["collection_key"]),
-                "series": ShopBrowseButton.link_key(guild.id, item["collection_key"], item["series_number"]),
-            },
-        )
+        button, = [child for child in shared["view"].walk_children() if isinstance(child, ShopBrowseButton)]
+        series_key = ShopBrowseButton.link_key(guild.id, item["collection_key"], item["series_number"])
+        self.assertEqual((button.scope, button.key), ("series", series_key))
         artwork.close()
 
         writable = channel.permissions_for.return_value

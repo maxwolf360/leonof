@@ -7,13 +7,16 @@ from leonof.collectibles import collectible_id
 from leonof.messages import ephemeral, message_view
 
 
+SHOP_SERIES_LABEL = "Shop full series"
+
+
 class ShopBrowseButton(
     ui.DynamicItem[ui.Button], template=r"leonof:shop-(?:(?P<scope>series|collection):(?P<key>[0-9a-f]{64})|all)",
 ):
     def __init__(self, scope="all", key=None, *, label=None):
         self.scope = scope
         self.key = key
-        label = label or ("Browse shop" if scope == "all" else f"View {scope} in shop")
+        label = label or "Open shop"
         custom_id = f"leonof:shop-{scope}:{key}" if key else "leonof:shop-all"
         super().__init__(ui.Button(label=label, custom_id=custom_id))
 
@@ -26,7 +29,7 @@ class ShopBrowseButton(
 
     @classmethod
     def for_series(cls, guild_id, collection, series):
-        return cls("series", cls.link_key(guild_id, collection, series), label="Browse series")
+        return cls("series", cls.link_key(guild_id, collection, series), label=SHOP_SERIES_LABEL)
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match, /):
@@ -61,15 +64,13 @@ def collectible_text(item, *, unique_emoji, role_id, progress=None, fields=(), n
 
 def collectible_post_view(guild_id, item, text, image):
     view = message_view(text, image=image)
-    actions = ui.ActionRow()
     collection = item.get("collection_key")
     if collection is None and item.get("collection_name"):
         collection = item["collection_name"].replace(" ", "").lower()
-    if collection:
-        actions.add_item(ShopBrowseButton("collection", ShopBrowseButton.link_key(guild_id, collection)))
-        if item["series_number"] is not None:
-            actions.add_item(ShopBrowseButton.for_series(guild_id, collection, item["series_number"]))
+    series = item.get("series_number")
+    if collection and series is not None:
+        button = ShopBrowseButton.for_series(guild_id, collection, series)
     else:
-        actions.add_item(ShopBrowseButton())
-    view.children[0].add_item(actions)
+        button = ShopBrowseButton()
+    view.children[0].add_item(ui.ActionRow(button))
     return view
