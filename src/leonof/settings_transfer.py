@@ -184,7 +184,7 @@ CHANNEL_IDS = {"channel_id", "announcements_channel_id", "verbose_messages_chann
                "payday_announcements_channel_id", "shop_announcements_channel_id", "destination_id"}
 CHANNEL_LISTS = {"reaction_channels", "activity_channels", "source_channels"}
 JSON_FIELDS = {"roles", "levels", "reactions", "reaction_channels", "activity_channels", "reminders"}
-SINGLE_IDS = CHANNEL_IDS | {"emoji_id"}
+SINGLE_IDS = CHANNEL_IDS | {"emoji_id", "ping_role_id"}
 LEVEL_FIELDS = {"level_points", "curve_type", "levels", "roles", "stack"}
 channel = nullable(snowflake)
 
@@ -240,6 +240,7 @@ RULES = {
     "scheduled_messages": {"enabled": boolean},
     "battles": {
         "enabled": boolean, "channel_id": channel, "minimum_votes": number(1), "reveal_voters": boolean,
+        "ping_role_id": nullable(snowflake),
         "scheduled": boolean, "round_days": number(1, MAX_BATTLE_DAYS), "start_time": time_of_day,
         "collection_keys": array(text(50)),
         "winner_prize": number(0, MAX_CURRENCY_BALANCE), "member_prize_limit": number(),
@@ -406,6 +407,12 @@ async def preview_settings(db, guild, snapshots, document, selected):
                     raise ValueError("Choose a battle channel to schedule automatic battles.")
                 if updated["channel_id"] is not None:
                     battle_channel(guild, updated["channel_id"])
+                if (role_id := updated["ping_role_id"]) is not None:
+                    if updated["channel_id"] is None:
+                        raise ValueError("Choose a battle channel before selecting a role to ping.")
+                    delivery_channel(guild, updated["channel_id"], [role_id])
+                    if "ping_role_id" in section:
+                        references["ping_role_id"] = [f"@{guild.get_role(role_id).name}"]
             if feature == "currency" and (badge := changes.get("unique_badge_emoji")):
                 if not await asyncio.to_thread(supports_badge_emoji, badge):
                     raise ValueError("unique_badge_emoji · Choose an emoji supported by the artwork font.")

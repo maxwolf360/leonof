@@ -21,11 +21,13 @@ from leonof.collectible_views import collectible_post_view, collectible_text
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id
 from leonof.currency_db import DbCurrency
 from leonof.messages import message_view
+from leonof.scheduled_messages import delivery_channel
 from leonof.util import logger
 
 
 DEFAULT_SETTINGS = {
     "enabled": False, "channel_id": None, "minimum_votes": 1, "reveal_voters": False,
+    "ping_role_id": None,
     "scheduled": False, "round_days": 1, "start_time": time(0), "collection_keys": [],
     "next_battle_at": None, "scheduled_at": None,
     "winner_prize": 0, "member_prize_limit": 0, "member_prize_days": 7,
@@ -638,6 +640,32 @@ class Battles:
             symbol = self.currency_settings(battle["guild_id"]).get("symbol", "$$")
         return battle_view(battle, artwork, currency_symbol=symbol)
 
+    async def post(self, guild, battle, channel):
+        channel = battle_channel(guild, channel.id)
+        role_id = None if battle["is_test"] else (await self.settings(guild.id))["ping_role_id"]
+        if role_id is not None:
+            try:
+                delivery_channel(guild, channel.id, [role_id])
+            except ValueError as error:
+                logger.warning(f"Could not ping the battle role in guild {guild.id}: {error}")
+                role_id = None
+
+        items = [item for _, item in battle_entries(battle)]
+        artwork = await load_battle_preview(self.bot.media_dir, guild, items)
+        try:
+            view = self.view(battle, artwork)
+            mentions = NO_MENTIONS
+            if role_id is not None:
+                view.add_item(ui.TextDisplay(f"<@&{role_id}>"))
+                mentions = discord.AllowedMentions(
+                    roles=[discord.Object(id=role_id)], users=False, everyone=False, replied_user=False,
+                )
+            return await channel.send(view=view, files=[artwork] if artwork else [],
+                                      allowed_mentions=mentions, nonce=battle_nonce(battle, "post"))
+        finally:
+            if artwork:
+                artwork.close()
+
     async def edit_post(self, guild, battle, message):
         attachments = message.attachments
         preview = None
@@ -688,15 +716,7 @@ class Battles:
                                            and any(getattr(button, "custom_id", None) == target
                                                    for button in child.children))
             if message is None and battle["ends_at"] > discord.utils.utcnow():
-                channel = battle_channel(guild, channel.id)
-                items = [item for _, item in battle_entries(battle)]
-                artwork = await load_battle_preview(self.bot.media_dir, guild, items)
-                try:
-                    message = await channel.send(view=self.view(battle, artwork), files=[artwork] if artwork else [],
-                                                 allowed_mentions=NO_MENTIONS, nonce=battle_nonce(battle, "post"))
-                finally:
-                    if artwork:
-                        artwork.close()
+                message = await self.post(guild, battle, channel)
             if message is not None:
                 await self.save(battle, message_id=message.id)
         elif channel is not None:

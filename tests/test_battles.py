@@ -124,6 +124,33 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         key = ShopBrowseButton.link_key(1, "bestplayers", 2)
         self.assertEqual(panel.open_panel.await_args_list, [call(event, "shop", shop_link=("series", key))] * 2)
 
+    async def test_new_battle_post_pings_only_the_configured_role(self):
+        channel = Mock(spec=discord.TextChannel, id=20, type=discord.ChannelType.text)
+        channel.permissions_for.return_value = discord.Permissions(
+            view_channel=True, send_messages=True, read_message_history=True, create_public_threads=True,
+            send_messages_in_threads=True, attach_files=True,
+        )
+        channel.send = AsyncMock()
+        role = SimpleNamespace(mentionable=True, is_default=lambda: False)
+        guild = SimpleNamespace(id=1, me=object(), get_channel={20: channel}.get, get_role={50: role}.get)
+        battle = {
+            "guild_id": 1, "battle_id": 43, "first_member_id": 11, "second_member_id": 12,
+            "first_item": {"title": "First"}, "second_item": {"title": "Second"},
+            "closed_at": None, "ends_at": discord.utils.utcnow() + timedelta(minutes=5), "reveal_voters": False,
+        }
+        service = Battles(SimpleNamespace(db=None, media_dir=None), {})
+        service.settings = AsyncMock(return_value={"ping_role_id": 50})
+
+        with patch("leonof.battles.load_battle_preview", return_value=None):
+            for is_test in (False, True):
+                await service.post(guild, battle | {"is_test": is_test}, channel)
+                with handle_message_parameters(**channel.send.await_args.kwargs) as request:
+                    self.assertEqual(request.payload["flags"], discord.MessageFlags(components_v2=True).value)
+                    mentions = {"parse": []} if is_test else {"parse": [], "roles": [50]}
+                    self.assertEqual(request.payload["allowed_mentions"], mentions)
+                    text = [part.get("content") for part in request.payload["components"]]
+                    self.assertEqual("<@&50>" in text, not is_test)
+
     async def test_result_edit_retains_the_matchup_attachment(self):
         url = "https://cdn.discordapp.com/attachments/20/45/battle.webp"
         image = discord.Attachment(state=SimpleNamespace(http=None), data={

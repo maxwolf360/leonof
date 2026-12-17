@@ -289,6 +289,8 @@ Use JPEG, PNG, WebP, or GIF. Each ZIP can contain up to 50 items, with limits of
 
 Open **Currency and shop → Collectible battles** in the admin dashboard. Enable battles, select a text channel, and set the minimum number of votes and whether to reveal voter names. Leonof needs permission to view the channel, send messages, read message history, attach files, and create and post in public threads. To keep discussion in threads, turn off **Send Messages** for members in the battle channel and allow **Send Messages in Threads**. [Discord thread permissions](https://docs.discord.com/developers/topics/permissions#inherited-permissions-threads)
 
+In **Edit battle settings**, select an optional **Role to ping** when an automatic or paid manual battle starts. Make the role mentionable or give Leonof permission to mention all roles in the battle channel. Test battles and skip notices are silent.
+
 A purchase opts in a member who hasn’t set a battle preference. Members can join or leave from **My collection**, and later purchases respect that choice. Admins can use **Opt in member** even while battles are disabled.
 
 In **Edit battle schedule**, check **Schedule automatic battles** and set the interval in days and the start time in UTC. The admin dashboard shows when the next battle will begin. The first draw waits for the next occurrence of the configured time. Use **Start next battle now** to bring that draw forward if no battle is open. If there’s no valid matchup, the scheduled draw stays in place. Subsequent draws follow the same schedule, and voting closes before the next draw. The default is daily at midnight UTC. Schedule edits preserve any open battle’s voting deadline.

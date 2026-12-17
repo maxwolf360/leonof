@@ -1800,6 +1800,9 @@ class PanelView(ui.LayoutView):
         settings = await self.cog.battles.settings(self.guild.id)
         enabled = settings["enabled"]
         channel = self.guild.get_channel(settings["channel_id"])
+        ping_role_id = settings["ping_role_id"]
+        ping_role = self.guild.get_role(ping_role_id) if ping_role_id is not None else None
+        ping_label = ping_role.mention if ping_role else "None" if ping_role_id is None else "Role unavailable"
         collections = await battle_collections(self.bot.db, self.guild.id) if settings["collection_keys"] else {}
         included = [collections.get(key, key) for key in settings["collection_keys"]]
         names = ", ".join(title(name) for name in included[:5])
@@ -1816,6 +1819,7 @@ class PanelView(ui.LayoutView):
         member_limit = f"{cap:,} in {window:,} days" if cap else "Off"
         self.text(f"**Status:** {toggle_status(enabled)}\n"
                   f"**Battle channel:** {channel_name(settings['channel_id'])}\n"
+                  f"**Role to ping:** {ping_label}\n"
                   f"**Automatic battles:** {schedule}\n"
                   f"**Eligible collections:** {names or 'All collections and standalone items'}\n"
                   f"**Minimum votes:** {settings['minimum_votes']:,}\n"
@@ -1836,14 +1840,20 @@ class PanelView(ui.LayoutView):
 
             await self.change(event, save)
 
-        async def configure(event, channels, votes, reveal):
+        async def configure(event, channels, votes, reveal, roles):
             selected = battle_channel(self.guild, channels[0].id) if channels else None
             if selected is None and (await self.cog.battles.settings(self.guild.id))["scheduled"]:
                 raise ValueError("Turn off automatic battles before clearing the battle channel.")
+            role_id = roles[0].id if roles else None
+            if role_id is not None:
+                if selected is None:
+                    raise ValueError("Choose a battle channel before selecting a role to ping.")
+                delivery_channel(self.guild, selected.id, [role_id])
             changes = {
                 "channel_id": selected.id if selected else None,
                 "minimum_votes": integer(votes, "Minimum votes", minimum=1),
                 "reveal_voters": reveal[0] == "yes",
+                "ping_role_id": role_id,
             }
             await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
             return "Battle settings saved."
@@ -1917,6 +1927,7 @@ class PanelView(ui.LayoutView):
             ("Reveal voters after closing", ui.Select(
                 options=choices({"no": "No", "yes": "Yes"}, "yes" if settings["reveal_voters"] else "no"),
             )),
+            ("Role to ping (optional)", ui.RoleSelect(min_values=0, default_values=[ping_role] if ping_role else [])),
         ], configure)
         schedule_form = self.form("Edit battle schedule", [
             ("Schedule automatic battles", ui.Checkbox(default=settings["scheduled"])),
