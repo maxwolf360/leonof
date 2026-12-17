@@ -61,6 +61,8 @@ def battle_schedule_changes(settings, changes, now):
 
 
 def next_battle_start(now, scheduled_at, round_days, start_time):
+    if scheduled_at > now:
+        return scheduled_at
     interval = timedelta(days=round_days)
     date = scheduled_at.astimezone(UTC).date()
     next_start = datetime.combine(date + interval, start_time, UTC)
@@ -247,7 +249,7 @@ class Battles:
         self.guild_locks = guild_locks
         # Refresh vote controls on battles that were already open when the cog started.
         self.refresh_open_posts = True
-        self.vote_count_updates = set()
+        self.post_updates = set()
 
     async def settings(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
@@ -258,6 +260,32 @@ class Battles:
                 (guild_id,),
             )
             return await cur.fetchone() or DEFAULT_SETTINGS.copy()
+
+    async def open_round(self, guild_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT battle_id, ends_at FROM battles
+                   WHERE guild_id = %s AND closed_at IS NULL AND ends_at > clock_timestamp()""",
+                (guild_id,),
+            )
+            return await cur.fetchone()
+
+    async def edit_deadline(self, guild_id, battle_id, ends_at):
+        if ends_at <= discord.utils.utcnow():
+            raise ValueError("Choose a voting deadline in the future.")
+        settings = await self.settings(guild_id)
+        if settings["enabled"] and settings["scheduled"] and ends_at > settings["scheduled_at"]:
+            next_draw = discord.utils.format_dt(settings["scheduled_at"], "F")
+            raise ValueError(f"Voting must close by the next scheduled battle at {next_draw}.")
+        cur = await self.db.execute(
+            """UPDATE battles SET ends_at = %s
+               WHERE guild_id = %s AND battle_id = %s AND closed_at IS NULL
+                 AND ends_at > clock_timestamp() AND %s > clock_timestamp()""",
+            (ends_at, guild_id, battle_id, ends_at),
+        )
+        if not cur.rowcount:
+            raise ValueError("Voting has closed or the new deadline has passed.")
+        self.post_updates.add(battle_id)
 
     def currency_settings(self, guild_id):
         extension = self.bot.guild_settings.get(guild_id, {}).get("currency")
@@ -545,7 +573,7 @@ class Battles:
             return "This battle is unavailable."
         status, title = row
         if status in ("recorded", "removed"):
-            self.vote_count_updates.add(battle_id)
+            self.post_updates.add(battle_id)
         if status in ("recorded", "changed", "already_voted"):
             name = f"**{discord.utils.escape_markdown(title)}**"
             if status == "already_voted":
@@ -764,8 +792,8 @@ class Battles:
     @tasks.loop(seconds=15)
     async def dispatch(self):
         refresh_posts = self.refresh_open_posts
-        # Batch count changes and keep collecting votes while Discord edits are in flight.
-        vote_count_updates, self.vote_count_updates = self.vote_count_updates, set()
+        # Batch updates while collecting new changes during Discord edits.
+        post_updates, self.post_updates = self.post_updates, set()
         try:
             async with self.db.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
@@ -773,12 +801,12 @@ class Battles:
                        AND (%s OR battle_id = ANY(%s::bigint[]) OR message_id IS NULL
                             OR NOT entries_posted OR ends_at <= clock_timestamp())
                        ORDER BY ends_at""",
-                    (refresh_posts, list(vote_count_updates)),
+                    (refresh_posts, list(post_updates)),
                 )
                 rounds = await cur.fetchall()
             self.refresh_open_posts = False
         except Exception:
-            self.vote_count_updates.update(vote_count_updates)
+            self.post_updates.update(post_updates)
             logger.exception("Could not check collectible battles")
             return
         for battle in rounds:
@@ -786,10 +814,10 @@ class Battles:
             if guild is None:
                 continue
             battle_id = battle["battle_id"]
-            refresh_post = refresh_posts or battle_id in vote_count_updates
+            refresh_post = refresh_posts or battle_id in post_updates
             if guild.unavailable:
                 if refresh_post:
-                    self.vote_count_updates.add(battle_id)
+                    self.post_updates.add(battle_id)
                 continue
             async with self.guild_locks[guild.id]:
                 try:
@@ -802,7 +830,7 @@ class Battles:
                         await self.sync(guild, current, refresh_post=refresh_post and current["message_id"] is not None)
                 except Exception:
                     if refresh_post:
-                        self.vote_count_updates.add(battle_id)
+                        self.post_updates.add(battle_id)
                     logger.exception(f"Could not update battle {battle['battle_id']} in guild {guild.id}")
         try:
             due = await self.due_schedules()

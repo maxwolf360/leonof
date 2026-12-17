@@ -7,7 +7,7 @@ from calendar import day_name
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -1807,7 +1807,9 @@ class PanelView(ui.LayoutView):
                      self.link("battles"))
 
     async def show_battles(self, interaction):
-        settings = await self.cog.battles.settings(self.guild.id)
+        battles = self.cog.battles
+        settings = await battles.settings(self.guild.id)
+        open_round = await battles.open_round(self.guild.id)
         enabled = settings["enabled"]
         channel = self.guild.get_channel(settings["channel_id"])
         ping_role_id = settings["ping_role_id"]
@@ -1839,6 +1841,21 @@ class PanelView(ui.LayoutView):
                   "**Server payout limit:** One prize per day, resetting at midnight UTC")
         if automatic and (next_at := settings["scheduled_at"]):
             self.text(f"The next battle will begin at {discord.utils.format_dt(next_at, 'f')}.")
+        if open_round is not None:
+            async def edit_deadline(event, value):
+                local_time, zone = parse_schedule_time(value)
+                deadline = local_time.replace(tzinfo=ZoneInfo(zone))
+                await battles.edit_deadline(self.guild.id, open_round["battle_id"], deadline)
+                label = discord.utils.format_dt(deadline, "F")
+                await log_activity(self.bot, self.guild, "battles",
+                                   f"{event.user.mention} set battle {open_round['battle_id']} to close at {label}.")
+                return f"Voting now closes at {label}."
+
+            deadline = open_round["ends_at"]
+            deadline_form = self.form("Edit voting deadline", [
+                ("Closing date and time (UTC if omitted)", text_input(f"{deadline.astimezone(UTC):%Y-%m-%d %H:%M}")),
+            ], edit_deadline, summary="Use YYYY-MM-DD HH:MM. An optional time zone can follow the time.")
+            self.section(f"**Voting closes:** {discord.utils.format_dt(deadline, 'F')}", deadline_form)
 
         async def toggle(event):
             async def save():
@@ -1960,6 +1977,7 @@ class PanelView(ui.LayoutView):
         battle_actions = [start_form(is_test=True), start_form(is_test=False), opt_in_form]
         if automatic:
             start_button = self.button("Start next battle now", start_next, style=discord.ButtonStyle.primary)
+            start_button.disabled = open_round is not None
             battle_actions.insert(0, start_button)
         self.row(*battle_actions)
 

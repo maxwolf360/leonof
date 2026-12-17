@@ -17,7 +17,7 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
     async def test_admin_can_open_battle_forms(self):
         channel = Mock(spec=discord.TextChannel, id=20, type=discord.ChannelType.text)
         settings = DEFAULT_SETTINGS | {"enabled": True, "channel_id": 20, "winner_prize": 15}
-        battles = SimpleNamespace(settings=AsyncMock(return_value=settings))
+        battles = SimpleNamespace(settings=AsyncMock(return_value=settings), open_round=AsyncMock(return_value=None))
         guild = SimpleNamespace(id=1, get_channel={20: channel}.get)
         event = SimpleNamespace(
             guild=guild, guild_id=1, user=SimpleNamespace(id=11), created_at=discord.utils.utcnow(),
@@ -57,8 +57,9 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         paused = DEFAULT_SETTINGS | {"scheduled": True, "next_battle_at": now - timedelta(days=1)}
         self.assertEqual(battle_schedule_changes(paused, {"enabled": True}, now)["next_battle_at"], now)
         first_scheduled = datetime(2026, 12, 17, 18, 30, tzinfo=UTC)
+        self.assertEqual(next_battle_start(now, first_scheduled, 2, start_time), first_scheduled)
         self.assertEqual(
-            next_battle_start(now, first_scheduled, 2, start_time),
+            next_battle_start(first_scheduled, first_scheduled, 2, start_time),
             datetime(2026, 12, 19, 18, 30, tzinfo=UTC),
         )
         delayed = datetime(2026, 12, 21, 9, tzinfo=UTC)
