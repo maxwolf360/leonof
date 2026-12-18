@@ -61,7 +61,7 @@ async def load_collectible_image(
         image = read_media(media_dir, guild_id, key)
         stem = f"collectible-{item['item_id']}"
         rendered = render_collectible_artwork(
-            image, collectible_id(item), owner, unique=unique, unique_emoji=unique_emoji,
+            image, collectible_id(item), owner, name=item["title"], unique=unique, unique_emoji=unique_emoji,
             crop=item.get("crop_artwork", False),
             alignment=(item.get("horizontal_alignment", "center"), item.get("vertical_alignment", "center")),
             gloss=item.get("gloss", 0), tilt_x=item.get("tilt_x", 0), tilt_y=item.get("tilt_y", 0),

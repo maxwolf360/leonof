@@ -89,7 +89,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(section["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
             expected = await asyncio.to_thread(
                 render_collectible_artwork, image_bytes, collectible_id(item), collectible_owner(viewer),
-                gloss=70, tilt_x=-8, tilt_y=14, drop_shadow=False, rotation=-12,
+                name=item["title"], gloss=70, tilt_x=-8, tilt_y=14, drop_shadow=False, rotation=-12,
             )
             self.assertEqual(request.files[0].fp.getvalue(), expected)
             with Image.open(request.files[0].fp) as rendered:

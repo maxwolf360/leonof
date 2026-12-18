@@ -7,7 +7,7 @@ from leonof.collectibles import collectible_id
 from leonof.messages import ephemeral, message_view
 
 
-SHOP_SERIES_LABEL = "Shop full series"
+SHOP_SERIES_LABEL = "Shop this series"
 
 
 class ShopBrowseButton(

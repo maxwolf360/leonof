@@ -7,7 +7,8 @@ import discord
 from discord.http import handle_message_parameters
 
 from leonof.battles import (
-    DEFAULT_SETTINGS, BattleVoteButton, Battles, battle_schedule_changes, battle_view, draw_matchup, next_battle_start,
+    DEFAULT_SETTINGS, BattleVoteButton, Battles, battle_schedule_changes, battle_view, member_matchups,
+    next_battle_start,
 )
 from leonof.cogs.panel import PanelView
 from leonof.collectible_views import ShopBrowseButton
@@ -44,12 +45,15 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
 
     def test_draw_considers_other_members_when_the_first_two_own_the_same_item(self):
         eligible = {11: {1}, 12: {1}, 13: {2, 3}}
-        history = [(12, 13)]
-        members, items = draw_matchup(eligible, history)
-        self.assertEqual(set(members), {11, 13})
-        self.assertNotEqual(*items)
-        self.assertTrue(all(item in eligible[member] for member, item in zip(members, items)))
-        self.assertIsNone(draw_matchup({11: {1}, 12: {1}}, history))
+        self.assertEqual(member_matchups(eligible, [(12, 13)], {12: 1, 13: 1}), [(11, 13)])
+        self.assertEqual(member_matchups({11: {1}, 12: {1}}, [], {}), [])
+
+    async def test_draw_prefers_distinct_collectibles_making_their_debut(self):
+        cur = SimpleNamespace(fetchall=AsyncMock(return_value=[(1,), (2,)]))
+        service = Battles(SimpleNamespace(db=SimpleNamespace(execute=AsyncMock(return_value=cur))), {})
+
+        self.assertEqual(await service.draw_collectibles(1, {1, 3}, {2, 4}), (3, 4))
+        self.assertIn(await service.draw_collectibles(1, {1, 3}, {2, 3}), {(3, 2), (1, 3)})
 
     def test_battle_schedule_waits_on_enable_and_keeps_its_cadence_for_early_or_delayed_draws(self):
         now = datetime(2026, 12, 16, 20, tzinfo=UTC)

@@ -3,7 +3,7 @@ import random
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, time, timedelta
 from hashlib import sha256
-from itertools import combinations
+from itertools import combinations, product
 
 import discord
 from discord import ui
@@ -99,30 +99,19 @@ def battle_item(items, query):
     raise ValueError("Enter the ID or exact title of a collectible in this server.")
 
 
-def draw_matchup(eligible, history):
-    """Draw a member pair first. History contains member pairs, newest first."""
-    appearances = Counter(member for pair in history[:max(10, len(eligible))] for member in pair)
-    last_member, last_pair = {}, {}
-    for index, pair in enumerate(history):
-        last_pair.setdefault(tuple(sorted(pair)), index)
-        for member in pair:
-            last_member.setdefault(member, index)
-
-    priority = {member: (appearances[member], -last_member.get(member, len(history))) for member in eligible}
-    pairs = (
-        (a, b) for a, b in combinations(sorted(eligible), 2)
-        if len(eligible[a]) > 1 or len(eligible[b]) > 1 or eligible[a] != eligible[b]
-    )
-    members = min(pairs, key=lambda pair: (
-        sorted(priority[member] for member in pair), -last_pair.get(pair, len(history)), random.random(),
-    ), default=None)
-    if members is None:
-        return None
-    members = random.choice((members, members[::-1]))
-    first, second = (eligible[member] for member in members)
-    options = sorted(first)
-    item = random.choices(options, weights=[len(second) - (option in second) for option in options])[0]
-    return members, (item, random.choice(sorted(second - {item})))
+def member_matchups(eligible, recent, last_battle):
+    appearances = Counter(member for pair in recent for member in pair)
+    priority = {member: (appearances[member], last_battle.get(member) or 0) for member in eligible}
+    best, matchups = None, []
+    for first, second in combinations(eligible, 2):
+        if len(eligible[first]) == 1 and eligible[first] == eligible[second]:
+            continue
+        score = sorted((priority[first], priority[second]))
+        if best is None or score < best:
+            best, matchups = score, [(first, second)]
+        elif score == best:
+            matchups.append((first, second))
+    return matchups
 
 
 async def battle_collections(db, guild_id):
@@ -218,18 +207,25 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$", vote_count=0):
                 text += f"\n**Prize:** {PRIZE_DENIALS[status]}"
             elif not prize:
                 text += "\n**Prize:** None configured for this battle."
+        if is_test:
+            text += "\nTest battles award no currency."
     else:
-        deadline = discord.utils.format_dt(battle["ends_at"], "R")
-        votes_notice = ("Voter names will be posted in the thread." if battle["reveal_voters"]
-                        else "Vote choices are private.")
-        text += f"\n\n**Votes submitted:** {vote_count:,}\nVoting closes {deadline}. {votes_notice}"
-        text += "\nUse **Remove vote** to withdraw your vote."
         if is_test:
             text += "\nParticipants can vote in test battles."
+        prize_label = "None"
         if prize and not is_test:
-            text += f"\n**Winner’s prize:** {amount_label(prize, {'symbol': currency_symbol})} (payout limits apply)"
-    if is_test:
-        text += "\nTest battles award no currency."
+            prize_label = amount_label(prize, {"symbol": currency_symbol})
+            if limit := battle["member_prize_limit"]:
+                days = battle["member_prize_days"]
+                payouts = "payout" if limit == 1 else "payouts"
+                period = "day" if days == 1 else "days"
+                prize_label += f" (limit of {limit:,} {payouts} per member in {days:,} {period})"
+            else:
+                prize_label += " (limit of 1 payout per server per UTC day)"
+        deadline = discord.utils.format_dt(battle["ends_at"], "R")
+        text += f"\n\n**Prize:** {prize_label}\n**Votes submitted:** {vote_count:,}\n\nVoting closes {deadline}."
+        if battle["reveal_voters"]:
+            text += " Voter names will be posted in the thread at that time."
     view = message_view(f"## {heading}\n{text}")
     if artwork is not None:
         view.children[0].add_item(ui.MediaGallery(discord.MediaGalleryItem(artwork, description="Collectible matchup")))
@@ -497,6 +493,76 @@ class Battles:
                 del eligible[member_id]
         return eligible
 
+    async def draw_members(self, guild_id, eligible):
+        if len(eligible) < 2:
+            return None
+        cur = await self.db.execute(
+            """SELECT first_member_id, second_member_id FROM battles
+               WHERE guild_id = %s AND NOT is_test AND message_id IS NOT NULL ORDER BY battle_id DESC LIMIT %s""",
+            (guild_id, max(10, len(eligible))),
+        )
+        recent = await cur.fetchall()
+        cur = await self.db.execute(
+            """SELECT member_id, greatest(
+                   (SELECT battle_id FROM battles WHERE guild_id = %(guild)s AND first_member_id = member_id
+                    AND NOT is_test AND message_id IS NOT NULL ORDER BY battle_id DESC LIMIT 1),
+                   (SELECT battle_id FROM battles WHERE guild_id = %(guild)s AND second_member_id = member_id
+                    AND NOT is_test AND message_id IS NOT NULL ORDER BY battle_id DESC LIMIT 1)
+               ) FROM unnest(%(members)s::bigint[]) AS members(member_id)""",
+            {"guild": guild_id, "members": list(eligible)},
+        )
+        last_battle = dict(await cur.fetchall())
+        matchups = member_matchups(eligible, recent, last_battle)
+        if not matchups:
+            return None
+        if len(matchups) == 1 or any(last_battle[member] is None for member in matchups[0]):
+            return random.choice(matchups)
+        # When both members have played, only ties in their individual priority need this lookup.
+        first, second = zip(*matchups)
+        cur = await self.db.execute(
+            """SELECT a, b FROM unnest(%(first)s::bigint[], %(second)s::bigint[]) AS choices(a, b)
+               ORDER BY (SELECT battle_id FROM battles
+                         WHERE guild_id = %(guild)s AND NOT is_test AND message_id IS NOT NULL
+                           AND least(first_member_id, second_member_id) = least(a, b)
+                           AND greatest(first_member_id, second_member_id) = greatest(a, b)
+                         ORDER BY battle_id DESC LIMIT 1) NULLS FIRST, random()
+               LIMIT 1""",
+            {"guild": guild_id, "first": list(first), "second": list(second)},
+        )
+        return await cur.fetchone()
+
+    async def draw_collectibles(self, guild_id, first, second):
+        cur = await self.db.execute(
+            """SELECT item_id FROM unnest(%(items)s::bigint[]) AS candidates(item_id)
+               WHERE coalesce(
+                   (SELECT true FROM battles WHERE guild_id = %(guild)s AND NOT is_test
+                    AND message_id IS NOT NULL AND (first_item->>'item_id')::bigint = item_id LIMIT 1),
+                   (SELECT true FROM battles WHERE guild_id = %(guild)s AND NOT is_test
+                    AND message_id IS NOT NULL AND (second_item->>'item_id')::bigint = item_id LIMIT 1),
+                   false
+               )""",
+            {"guild": guild_id, "items": list(first | second)},
+        )
+        seen = {item_id for (item_id,) in await cur.fetchall()}
+        if (first | second) - seen:
+            # Any combination with a first-time collectible is itself new.
+            return min((pair for pair in product(first, second) if pair[0] != pair[1]),
+                       key=lambda pair: (sum(item in seen for item in pair), random.random()))
+
+        cur = await self.db.execute(
+            """SELECT a, b FROM unnest(%(first)s::bigint[]) AS first(a)
+               CROSS JOIN unnest(%(second)s::bigint[]) AS second(b) WHERE a <> b
+               ORDER BY coalesce(
+                   (SELECT true FROM battles WHERE guild_id = %(guild)s AND NOT is_test AND message_id IS NOT NULL
+                    AND (first_item->>'item_id')::bigint = a AND (second_item->>'item_id')::bigint = b LIMIT 1),
+                   (SELECT true FROM battles WHERE guild_id = %(guild)s AND NOT is_test AND message_id IS NOT NULL
+                    AND (first_item->>'item_id')::bigint = b AND (second_item->>'item_id')::bigint = a LIMIT 1),
+                   false
+               ), random() LIMIT 1""",
+            {"guild": guild_id, "first": list(first), "second": list(second)},
+        )
+        return await cur.fetchone()
+
     async def start_scheduled(self, guild, *, start_now=False):
         schedules = await self.due_schedules(guild.id, start_now=start_now)
         if not schedules:
@@ -506,16 +572,11 @@ class Battles:
         settings = schedules[0]
         channel = battle_channel(guild, settings["channel_id"])
         eligible = await self.eligible_items(guild, settings["collection_keys"])
-        cur = await self.db.execute(
-            """SELECT first_member_id, second_member_id FROM battles
-               WHERE guild_id = %s AND NOT is_test AND message_id IS NOT NULL ORDER BY battle_id DESC""",
-            (guild.id,),
-        )
-        matchup = draw_matchup(eligible, await cur.fetchall())
+        members = await self.draw_members(guild.id, eligible)
         next_start = next_battle_start(
             discord.utils.utcnow(), settings["scheduled_at"], settings["round_days"], settings["start_time"],
         )
-        if matchup is None:
+        if members is None:
             if start_now:
                 raise ValueError("Couldn’t find a valid matchup for this battle. The next scheduled draw is unchanged.")
             # Keep the same nonce if Discord accepted the notice but saving the next date failed.
@@ -529,7 +590,8 @@ class Battles:
             )
             return
 
-        members, item_ids = matchup
+        members = random.choice((members, members[::-1]))
+        item_ids = await self.draw_collectibles(guild.id, *(eligible[member] for member in members))
         db = DbCurrency(self.db, guild.id)
         items = []
         for member_id, item_id in zip(members, item_ids):

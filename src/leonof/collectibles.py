@@ -108,15 +108,19 @@ def layout_badge_row(parts, font, size):
     return runs, (min(left), min(top), max(right), max(bottom))
 
 
-def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, area_width=None, icon=None):
+def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, area_width=None, icon=None,
+               subtitle_size=None):
     margin = round(min(overlay.size) * 0.035)
     area_width = overlay.width if area_width is None else area_width
     font_data = INTER_FONT.read_bytes()
     lines = [badge_text_parts(label) for label in labels]
     while True:
         rows = []
-        for parts, scale in zip(lines, (1, 0.72, 0.53)):
-            size = max(1, int(font_size * scale))
+        sizes = (font_size, int(font_size * 0.72), int(font_size * 0.53))
+        if subtitle_size is not None:
+            sizes = (font_size, min(subtitle_size, font_size - 1))
+        for parts, size in zip(lines, sizes):
+            size = max(1, size)
             font = ImageFont.truetype(BytesIO(font_data), size=size)
             font.set_variation_by_axes([14, 400 if top else 200])  # Optical size, weight
             runs, bounds = layout_badge_row(parts, font, size)
@@ -220,7 +224,7 @@ def tilt_artwork(image, tilt_x, tilt_y, *, rotation=0):
 
 
 def render_collectible_artwork(
-    artwork, label=None, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
+    artwork, label=None, owner=None, *, name=None, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
     crop=False, alignment=("center", "center"), gloss=0, tilt_x=0, tilt_y=0, drop_shadow=True, rotation=0,
     shop_preview=False,
 ):
@@ -266,15 +270,16 @@ def render_collectible_artwork(
         reflection.putalpha(opacity.point(lambda value: round(value * gloss / MAX_GLOSS_INTENSITY)))
         image = Image.alpha_composite(image, reflection)
 
-    if label or owner or unique:
+    name = " ".join(name.split()) if name else None
+    labels = tuple(part for part in (name, label) if part)
+    if labels or owner or unique:
         overlay = Image.new("RGBA", image.size)
         owner_size = max(1, round(edge * 0.029))
-        if label:
-            label_size = draw_badge(overlay, (label,), max(1, round(edge * 0.065)))
-            owner_size = min(owner_size, max(1, int(label_size * 0.53)))
         if owner:
             owner_width = width * 3 // 4 if unique else None
             owner_size = draw_badge(overlay, owner, owner_size, top=True, area_width=owner_width)
+        if labels:
+            draw_badge(overlay, labels, max(1, round(edge * 0.065)), subtitle_size=owner_size)
         if unique:
             draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True,
                        icon=badge_emoji_image(unique_emoji))
