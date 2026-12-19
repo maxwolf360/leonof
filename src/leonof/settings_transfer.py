@@ -123,6 +123,13 @@ def time_of_day(value):
     raise ValueError("Use a 24-hour time such as 00:00.")
 
 
+def battle_start_days(value):
+    days = array(number(1, 7), maximum=7)(value)
+    if not days:
+        raise ValueError("Choose at least one day to start battles.")
+    return sorted(set(days))
+
+
 def unicode_emoji(value):
     reaction = parse_unicode_emoji(value)
     if reaction is None:
@@ -242,6 +249,7 @@ RULES = {
         "enabled": boolean, "channel_id": channel, "minimum_votes": number(1), "reveal_voters": boolean,
         "ping_role_id": nullable(snowflake),
         "scheduled": boolean, "round_days": number(1, MAX_BATTLE_DAYS), "start_time": time_of_day,
+        "start_days": battle_start_days,
         "collection_keys": array(text(50)),
         "winner_prize": number(0, MAX_CURRENCY_BALANCE), "member_prize_limit": number(),
         "member_prize_days": number(1, MAX_BATTLE_DAYS),

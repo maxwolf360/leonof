@@ -28,7 +28,8 @@ from leonof.util import logger
 DEFAULT_SETTINGS = {
     "enabled": False, "channel_id": None, "minimum_votes": 1, "reveal_voters": False,
     "ping_role_id": None,
-    "scheduled": False, "round_days": 1, "start_time": time(0), "collection_keys": [],
+    "scheduled": False, "round_days": 1, "start_time": time(0), "start_days": list(range(1, 8)),
+    "collection_keys": [],
     "next_battle_at": None, "scheduled_at": None,
     "winner_prize": 0, "member_prize_limit": 0, "member_prize_days": 7,
 }
@@ -54,7 +55,8 @@ def battle_schedule_changes(settings, changes, now):
     updated = settings | changes
     if updated["enabled"] and updated["scheduled"] and (
         not (settings["enabled"] and settings["scheduled"])
-        or settings["next_battle_at"] is None or updated["start_time"] != settings["start_time"]
+        or settings["next_battle_at"] is None
+        or any(updated[field] != settings[field] for field in ("start_time", "start_days"))
     ):
         return changes | {"next_battle_at": max(settings["next_battle_at"] or now, now)}
     return changes
@@ -250,8 +252,8 @@ class Battles:
     async def settings(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT *, battle_start_at(COALESCE(next_battle_at, statement_timestamp()), start_time)
-                             AS scheduled_at
+                """SELECT *, battle_start_at(COALESCE(next_battle_at, statement_timestamp()), start_time,
+                                             start_days, statement_timestamp()) AS scheduled_at
                    FROM battles_settings WHERE guild_id = %s""",
                 (guild_id,),
             )
@@ -343,8 +345,8 @@ class Battles:
             raise ValueError("Collectible battles are disabled in this server.")
         return "You joined collectible battles." if enabled else "You left collectible battles."
 
-    async def create_round(self, settings, channel, member_ids, items, duration=None, *,
-                           is_test, next_start=None, start_now=False):
+    async def create_round(self, settings, channel, member_ids, items, duration, *,
+                           is_test, next_start=None, start_now=False, ends_by=None):
         emoji = self.currency_settings(channel.guild.id).get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
         # Save the badge details and effects used when posting or rebuilding this matchup.
         snapshots = [
@@ -364,8 +366,10 @@ class Battles:
                          AND (NOT %(scheduled)s OR (
                              settings.scheduled AND settings.next_battle_at IS NOT DISTINCT FROM %(due_at)s
                              AND (%(start_now)s
-                                  OR battle_start_at(settings.next_battle_at, settings.start_time) <= clock_timestamp())
+                                  OR battle_start_at(settings.next_battle_at, settings.start_time,
+                                                     settings.start_days, statement_timestamp()) <= clock_timestamp())
                              AND settings.collection_keys = %(collections)s AND settings.round_days = %(days)s
+                             AND settings.start_days = %(start_days)s::integer[]
                              AND settings.start_time = %(start_time)s AND %(next_start)s > clock_timestamp()
                          ))
                          AND settings.winner_prize = %(prize)s AND settings.member_prize_limit = %(member_limit)s
@@ -387,20 +391,22 @@ class Battles:
                                             winner_prize, member_prize_limit, member_prize_days)
                        SELECT %(guild)s, %(channel)s, %(first)s, %(second)s, %(first_item)s, %(second_item)s,
                               %(votes)s, %(reveal)s,
-                              COALESCE(%(next_start)s::timestamptz, clock_timestamp() + %(duration)s::interval),
+                              LEAST(clock_timestamp() + %(duration_seconds)s * interval '1 second',
+                                    %(ends_by)s::timestamptz),
                               %(is_test)s,
                               %(prize)s, %(member_limit)s, %(member_days)s
                        WHERE %(is_test)s OR EXISTS (SELECT 1 FROM eligible)
                        ON CONFLICT (guild_id) WHERE closed_at IS NULL DO NOTHING RETURNING *
                    ), advanced AS (
-                       UPDATE battles_settings AS settings SET next_battle_at = added.ends_at
+                       UPDATE battles_settings AS settings SET next_battle_at = %(next_start)s
                        FROM added WHERE settings.guild_id = added.guild_id AND %(scheduled)s
                    ) SELECT * FROM added""",
                 {"guild": channel.guild.id, "channel": channel.id, "first": member_ids[0], "second": member_ids[1],
                  "first_item": snapshots[0], "second_item": snapshots[1], "first_id": items[0]["item_id"],
                  "second_id": items[1]["item_id"], "votes": settings["minimum_votes"],
                  "reveal": settings["reveal_voters"],
-                 "duration": duration, "is_test": is_test, "scheduled": next_start is not None,
+                 "duration_seconds": duration.total_seconds(), "ends_by": ends_by, "is_test": is_test,
+                 "scheduled": next_start is not None, "start_days": settings["start_days"],
                  "due_at": settings["next_battle_at"], "next_start": next_start, "start_time": settings["start_time"],
                  "start_now": start_now,
                  "collections": settings["collection_keys"], "days": settings["round_days"],
@@ -455,15 +461,19 @@ class Battles:
                        UPDATE battles_settings SET next_battle_at = statement_timestamp()
                        WHERE %(guild)s::bigint IS NULL AND enabled AND scheduled AND next_battle_at IS NULL
                    )
-                   SELECT settings.*, battle_start_at(COALESCE(settings.next_battle_at, statement_timestamp()),
-                                                     settings.start_time) AS scheduled_at
+                   SELECT settings.*, schedule.scheduled_at
                    FROM battles_settings AS settings
                    JOIN currency_settings AS currency USING (guild_id)
+                   CROSS JOIN LATERAL (
+                       SELECT battle_start_at(COALESCE(settings.next_battle_at, statement_timestamp()),
+                                              settings.start_time, settings.start_days, statement_timestamp())
+                              AS scheduled_at
+                   ) AS schedule
                    WHERE (%(guild)s::bigint IS NULL OR settings.guild_id = %(guild)s)
                      AND settings.enabled AND settings.scheduled AND currency.enabled
                      AND settings.channel_id IS NOT NULL
                      AND (%(start_now)s
-                          OR battle_start_at(settings.next_battle_at, settings.start_time) <= clock_timestamp())
+                          OR (settings.next_battle_at IS NOT NULL AND schedule.scheduled_at <= statement_timestamp()))
                      AND NOT EXISTS (SELECT 1 FROM battles WHERE guild_id = settings.guild_id AND closed_at IS NULL)""",
                 {"guild": guild_id, "start_now": start_now},
             )
@@ -573,9 +583,11 @@ class Battles:
         channel = battle_channel(guild, settings["channel_id"])
         eligible = await self.eligible_items(guild, settings["collection_keys"])
         members = await self.draw_members(guild.id, eligible)
-        next_start = next_battle_start(
-            discord.utils.utcnow(), settings["scheduled_at"], settings["round_days"], settings["start_time"],
-        )
+        now = discord.utils.utcnow()
+        scheduled_at = settings["scheduled_at"]
+        interval = timedelta(days=settings["round_days"])
+        next_start = next_battle_start(now, scheduled_at, settings["round_days"], settings["start_time"])
+        ends_by = scheduled_at if start_now and scheduled_at > now else None
         if members is None:
             if start_now:
                 raise ValueError("Couldn’t find a valid matchup for this battle. The next scheduled draw is unchanged.")
@@ -585,8 +597,10 @@ class Battles:
             await self.db.execute(
                 """UPDATE battles_settings SET next_battle_at = %s
                    WHERE guild_id = %s AND next_battle_at IS NOT DISTINCT FROM %s
-                     AND enabled AND scheduled AND round_days = %s AND start_time = %s""",
-                (next_start, guild.id, settings["next_battle_at"], settings["round_days"], settings["start_time"]),
+                     AND enabled AND scheduled AND round_days = %s AND start_time = %s
+                     AND start_days = %s::integer[]""",
+                (next_start, guild.id, settings["next_battle_at"], settings["round_days"], settings["start_time"],
+                 settings["start_days"]),
             )
             return
 
@@ -610,7 +624,8 @@ class Battles:
                 raise ValueError("The matchup changed during the draw. Try again.")
             return
         battle = await self.create_round(
-            settings, channel, members, items, is_test=False, next_start=next_start, start_now=start_now,
+            settings, channel, members, items, interval, is_test=False, next_start=next_start,
+            start_now=start_now, ends_by=ends_by,
         )
         if battle is None:
             if start_now:

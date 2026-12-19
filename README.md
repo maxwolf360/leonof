@@ -293,7 +293,9 @@ In **Edit battle settings**, select an optional **Role to ping** when an automat
 
 A purchase opts in a member who hasn’t set a battle preference. Members can join or leave from **My collection**, and later purchases respect that choice. Admins can use **Opt in member** even while battles are disabled.
 
-In **Edit battle schedule**, check **Schedule automatic battles** and set the interval in days and the start time in UTC. The admin dashboard shows when the next battle will begin. The first draw waits for the next occurrence of the configured time. Use **Start next battle now** if no battle is open. An early battle closes when the next scheduled draw is due, and that draw starts on schedule. If there’s no valid matchup, the scheduled draw stays in place. The default is daily at midnight UTC. Schedule edits preserve any open battle’s voting deadline.
+In **Edit battle schedule**, check **Schedule automatic battles** and set the interval in days, start time, and **Allowed start days (UTC)**. The default is daily at midnight UTC with all days allowed. If the next draw falls on an excluded day, Leonof moves it to the next allowed day and counts the next interval from that draw. Voting lasts 24 hours for each configured day in the interval. For a daily weekday schedule, Friday’s vote closes Saturday and the next draw starts Monday.
+
+Use **Start next battle now** on any day if no battle is open. An early battle gets the configured voting duration, capped at the next scheduled draw. If there’s no valid matchup, the scheduled draw stays in place. Schedule edits preserve any open battle’s voting deadline.
 
 While voting is open, **Edit voting deadline** changes when the current battle closes. Enter `YYYY-MM-DD HH:MM` in UTC or add a time zone after the time. The new deadline must be in the future and at or before the next draw if automatic battles are enabled. Leonof updates the original battle post and keeps the existing votes.
 

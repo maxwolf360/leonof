@@ -1823,6 +1823,9 @@ class PanelView(ui.LayoutView):
         days = settings["round_days"]
         cadence = "Daily" if days == 1 else f"Every {days:,} days"
         schedule = f"{cadence} at {settings['start_time']:%H:%M} UTC" if settings["scheduled"] else "Off"
+        start_days = settings["start_days"]
+        if settings["scheduled"] and len(start_days) < 7:
+            schedule += "\n**Allowed start days (UTC):** " + ", ".join(day_name[day - 1] for day in start_days)
         currency = self.extension("currency")
         currency_settings = currency.settings if currency else {"symbol": "$$"}
         automatic = enabled and settings["scheduled"] and channel and currency_settings.get("enabled")
@@ -1885,14 +1888,17 @@ class PanelView(ui.LayoutView):
             await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
             return "Battle settings saved."
 
-        async def configure_schedule(event, scheduled, days, start_time):
+        async def configure_schedule(event, scheduled, days, start_time, weekdays):
             current = await self.cog.battles.settings(self.guild.id)
             if scheduled:
                 battle_channel(self.guild, current["channel_id"])
+            if not weekdays:
+                raise ValueError("Choose at least one day to start battles.")
             changes = {
                 "scheduled": scheduled,
                 "round_days": integer(days, "Days between battles", minimum=1, maximum=MAX_BATTLE_DAYS),
                 "start_time": time_of_day(start_time.strip()),
+                "start_days": sorted({integer(day, "Start day", minimum=1, maximum=7) for day in weekdays}),
             }
             changes = battle_schedule_changes(current, changes, discord.utils.utcnow())
             await apply_settings(self.bot.db, self.guild.id, {"battles": changes})
@@ -1960,7 +1966,12 @@ class PanelView(ui.LayoutView):
             ("Schedule automatic battles", ui.Checkbox(default=settings["scheduled"])),
             ("Days between battles", text_input(days, limit=4)),
             ("Start time (HH:MM UTC)", text_input(f"{settings['start_time']:%H:%M}", limit=5)),
-        ], configure_schedule, summary="The first automatic battle starts at the next scheduled UTC time.")
+            ("Allowed start days (UTC)", ui.Select(options=[
+                discord.SelectOption(label=name, value=str(day), default=day in start_days)
+                for day, name in enumerate(day_name, start=1)
+            ], max_values=7)),
+        ], configure_schedule, summary="Voting lasts 24 hours for each day between battles. "
+                                       "Excluded days delay the next start.")
         collections_form = self.form("Edit eligible collections", [
             ("Collection names, one per line",
              text_input("\n".join(included) or None, limit=BATTLE_COLLECTIONS_LIMIT, paragraph=True, required=False)),

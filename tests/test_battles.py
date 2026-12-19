@@ -29,13 +29,18 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(guild_settings={1: {"currency": currency}})
         panel = PanelView(SimpleNamespace(bot=bot, battles=battles), event, "battles")
         await panel.show_battles(event)
-        for label, field_count in (("Start a test battle", 5), ("Start a paid battle", 5), ("Opt in member", 1)):
+        for label, field_count in (("Start a test battle", 5), ("Start a paid battle", 5),
+                                   ("Opt in member", 1), ("Edit battle schedule", 5)):
             button = next(item for item in panel.walk_children()
                           if isinstance(item, discord.ui.Button) and item.label == label)
             self.assertFalse(button.disabled)
             await button.callback(event)
             modal = event.response.send_modal.await_args.args[0]
             self.assertEqual(len(modal.to_dict()["components"]), field_count)
+            if label == "Edit battle schedule":
+                select = modal.fields[-1][1]
+                self.assertEqual((select.min_values, select.max_values), (1, 7))
+                self.assertTrue(all(option.default for option in select.options))
         battles.settings.return_value = settings | {"enabled": False}
         panel = PanelView(SimpleNamespace(bot=bot, battles=battles), event, "battles")
         await panel.show_battles(event)
