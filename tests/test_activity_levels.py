@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import discord
 
@@ -10,6 +10,29 @@ from leonof.milestones import MilestoneButton
 
 
 class ActivityLevelTest(unittest.IsolatedAsyncioTestCase):
+    async def test_manual_points_adjustment_can_skip_the_reputation_notice(self):
+        channel = SimpleNamespace(send=AsyncMock())
+        guild = SimpleNamespace(id=1, get_channel={20: channel}.get)
+        member = SimpleNamespace(id=11, guild=guild, mention="<@11>", avatar=None)
+        actor = SimpleNamespace(mention="<@12>")
+        bot = SimpleNamespace(db=object())
+        settings = {"verbose_messages": True, "verbose_messages_channel_id": 20}
+        user = ReputationUser(bot, settings, member, asyncio.Lock())
+        user.points_received = 2
+        user.async_init = AsyncMock()
+        user.db_points.set = AsyncMock()
+        user.refresh_progress = AsyncMock()
+
+        with patch("leonof.cogs.reputation.log_activity", new_callable=AsyncMock) as log:
+            await user.set_points(5, actor=actor, announce_reputation=False)
+            user.db_points.set.assert_awaited_once_with(member.id, "points_received", 5)
+            user.refresh_progress.assert_awaited_once_with(announce_level=True, announce_roles=True)
+            log.assert_awaited_once()
+            channel.send.assert_not_awaited()
+
+            await user.set_points(6, actor=actor)
+            channel.send.assert_awaited_once()
+
     async def test_activity_awards_announce_level_ups_with_the_milestone_button(self):
         cases = (("message", "both", True), ("media", "activity", True), ("reaction", "activity", True),
                  ("message", "reputation", True), ("message", "activity", False))

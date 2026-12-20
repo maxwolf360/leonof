@@ -52,8 +52,21 @@ class ModerationWarningTest(unittest.IsolatedAsyncioTestCase):
         message.delete.assert_awaited_once()
 
         target.permissions_for.return_value = discord.Permissions(view_channel=True, manage_messages=True)
+        admin = Mock(spec=discord.Member, id=300, guild=guild, top_role=10, mention="<@300>")
+        member.top_role = admin.top_role
+        member.guild_permissions = discord.Permissions(administrator=True)
+        admin.guild_permissions = discord.Permissions(manage_messages=True)
+        admin_post = "https://discord.com/channels/1/22/35"
+        with self.assertRaises(ValueError):
+            await moderation.moderate_member(admin, member, current.id, admin_post, warn=False)
+        admin.guild_permissions.administrator = True
+        with self.assertRaises(ValueError):
+            await moderation.moderate_member(admin, member, current.id, admin_post, warn=True)
+        message.delete.assert_awaited_once()
+        reputation.revoke_post_awards.assert_awaited_once()
+
         await moderation.moderate_member(
-            moderator, member, current.id, "https://discord.com/channels/1/22/35", warn=False,
+            admin, member, current.id, admin_post, warn=False,
         )
         self.assertEqual(message.delete.await_count, 2)
         reputation.revoke_post_awards.assert_awaited_with(member, 35)

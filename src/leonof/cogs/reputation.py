@@ -334,7 +334,9 @@ class ReputationUser:
                     thumbnail=self.member.avatar,
                 )
 
-    async def set_points(self, points: int, *, activity: bool = False, actor: discord.Member):
+    async def set_points(
+        self, points: int, *, activity: bool = False, actor: discord.Member, announce_reputation: bool = True,
+    ):
         async with self.lock:
             await self.async_init()
             column = "activity_points" if activity else "points_received"
@@ -343,7 +345,7 @@ class ReputationUser:
             await log_activity(self.bot, self.guild, "points", f"{actor.mention} set {self.member.mention}’s {kind} points "
                                f"from {previous:,} to {points:,}.")
             await self.refresh_progress(announce_level=not activity, announce_roles=not activity)
-            if not activity and self.settings["verbose_messages"]:
+            if announce_reputation and not activity and self.settings["verbose_messages"]:
                 await self.send_notice(
                     "verbose_messages_channel_id",
                     f"💻 An admin set {self.member.mention}’s reputation points to {points}.",

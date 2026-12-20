@@ -379,12 +379,13 @@ class Moderation(commands.Cog):
         guild = moderator.guild
         if member.guild.id != guild.id or member.id in (moderator.id, guild.owner_id) or member.bot or member.system:
             raise ValueError("Choose a different member of this server.")
-        if moderator.id != guild.owner_id and moderator.top_role <= member.top_role:
-            raise ValueError("You can only moderate members below your highest role.")
         message_id = (message_id or "").strip()
         note = (note or "").strip() if warn else ""
         if not warn and not message_id:
             raise ValueError("Enter a message ID or link to remove a post, or enable the warning.")
+        if moderator.id != guild.owner_id and moderator.top_role <= member.top_role:
+            if warn or not (moderator.guild_permissions.administrator and member.guild_permissions.administrator):
+                raise ValueError("You can only moderate members below your highest role.")
         if len(note) > WARNING_NOTE_LIMIT:
             raise ValueError(f"Use up to {WARNING_NOTE_LIMIT:,} characters in the warning note.")
         channel, message_id = await self.moderation_target(moderator, channel_id, message_id, warn=warn)

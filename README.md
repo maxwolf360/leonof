@@ -177,7 +177,7 @@ Enable **Points** in **Feature switches** and select its **Settings** button to 
 - **Levels and roles** sets thresholds, the point types that count, and the roles for each level. Both point types count by default. With stacking off, members keep the role for the highest qualifying level that has one. Use **Recalculate roles** after changing the rules. The leaderboard ranks members by reputation.
 - **Reputation announcements** sets channels for level and role notices and detailed reputation point updates. Either type of points can trigger a level-up announcement. Activity awards update level roles silently.
 - Share your current level from **My points**, or use **Share milestone** on your level-up announcement. An administrator can open `/points`, use **View a member**, and select **Share level milestone** to share that member’s current level.
-- **Adjust points** shows a member’s two balances and sets the selected one.
+- **Adjust points** shows a member’s two balances and sets the selected one. Uncheck **Post reputation update** to skip the detailed reputation update for that adjustment.
 
 ### Reaction roles
 
@@ -199,7 +199,7 @@ Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation*
 
 Use **Moderate member** in Moderation to remove a post, warn a member, or do both. Supply a message ID from the current channel or a message link from this server to remove the selected member’s post and the reputation and posting or media activity points they earned from it. Leave **Warn member** unchecked for a quiet removal, or check it to post a public warning with a mention of the member and an optional note.
 
-The `/moderate` command has the same options. Select a `member` and provide `message_id` for quiet removal, set `warn` to `True` for a public warning, or do both. The optional `note` appears below the warning. A warning goes to the post’s channel if you supply a post, or the current channel otherwise. Post removal details go to the moderator privately. Both actions require **Manage Messages** in the target channel.
+The `/moderate` command has the same options. Select a `member` and provide `message_id` for quiet removal, set `warn` to `True` for a public warning, or do both. The optional `note` appears below the warning. A warning goes to the post’s channel if you supply a post, or the current channel otherwise. Post removal details go to the moderator privately. Both actions require **Manage Messages** in the target channel. Administrators can use quiet removal on another administrator’s post, except one by the server owner.
 
 ### Leonof activity log
 

@@ -3639,7 +3639,7 @@ class PanelView(ui.LayoutView):
                 return (f"**Member:** {selected.mention}\n**Current reputation points:** {reputation:,}\n"
                         f"**Current activity points:** {activity:,}")
 
-            async def edit_points(event, selected_types, value):
+            async def edit_points(event, selected_types, value, announce_reputation):
                 current = self.extension("reputation").settings
                 if not current["enabled"]:
                     raise ValueError("Enable points first.")
@@ -3651,13 +3651,15 @@ class PanelView(ui.LayoutView):
                 if member is None:
                     raise ValueError("That member is no longer in this server.")
                 await self.reputation_cog().points_user(current, member).set_points(
-                    points, activity=point_type == "activity", actor=event.user,
+                    points, activity=point_type == "activity",
+                    actor=event.user, announce_reputation=announce_reputation,
                 )
                 return f"Set {member.mention}’s {point_types[point_type].lower()} to {points:,}."
 
             await self.form("Adjust member points", [
                 ("Point type", ui.Select(options=choices(point_types))),
                 ("New balance", text_input()),
+                ("Post reputation update", ui.Checkbox(default=True)),
             ], edit_points, summary=summary).callback(interaction)
 
         self.select(ui.UserSelect(placeholder="Choose a member"), select_member)
