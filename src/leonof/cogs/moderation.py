@@ -18,7 +18,7 @@ from psycopg import Error
 from leonof.activity_log import log_activity
 from leonof.db import DbReputationPoints
 from leonof.emojis import unicode_reaction_key
-from leonof.messages import DISCORD_MESSAGE_URL, hyperlinks, message_view
+from leonof.messages import DISCORD_MESSAGE_URL, hyperlinks, is_discord_media_link, message_view
 from leonof.util import logger
 
 
@@ -109,9 +109,12 @@ async def regex_matches(urls, patterns, *, require_all, guild_id):
 
 async def blocked_link(content, settings, guild_id):
     allowlist = settings["link_mode"] == "allowlist"
+    allow_discord_media = allowlist and settings["allow_discord_media_links"]
     unmatched = []
     for url in hyperlinks(content):
         if (message := DISCORD_MESSAGE_URL.fullmatch(url)) and message[1] == str(guild_id):
+            continue
+        if allow_discord_media and is_discord_media_link(url):
             continue
         try:
             host = normalize_domain(unquote(urlsplit(url.replace("\\", "/")).hostname or ""))

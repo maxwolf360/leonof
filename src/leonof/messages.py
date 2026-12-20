@@ -1,5 +1,5 @@
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import discord
 from discord import ui
@@ -15,8 +15,10 @@ ACTIVITY_CHANNEL_TYPES = [
 LINK = re.compile(r'(?<![\w.@])(?:https?://|www\.|discord\.gg/|discord(?:app)?\.com/invite/)[^\s<>"`|]+', re.I)
 DISCORD_MESSAGE_URL = re.compile(r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?")
 DISCORD_ATTACHMENT_URL = re.compile(
-    r"https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)(/attachments/\d+/\d+/[^?#]+)", re.I,
+    r"https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)(/attachments/[0-9]+/[0-9]+/[^/?#\\]+)(?:[?#].*)?", re.I,
 )
+VIDEO_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v")
+DISCORD_MEDIA_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif") + VIDEO_EXTENSIONS
 
 
 def hyperlinks(content):
@@ -31,9 +33,16 @@ def hyperlinks(content):
 
 def media_link_key(url):
     # Discord's refreshed URLs and media proxy can point to the same attachment.
-    if url and (match := DISCORD_ATTACHMENT_URL.match(url)):
+    if url and (match := DISCORD_ATTACHMENT_URL.fullmatch(url)):
         return match[1]
     return url
+
+
+def is_discord_media_link(url):
+    if not (match := DISCORD_ATTACHMENT_URL.fullmatch(url)):
+        return False
+    filename = unquote(match[1].rsplit("/", 1)[1]).lower()
+    return "/" not in filename and "\\" not in filename and filename.endswith(DISCORD_MEDIA_EXTENSIONS)
 
 
 def embed_media_urls(message):
@@ -56,7 +65,7 @@ def embed_media_urls(message):
             content_type = (video.content_type or "").split(";", 1)[0].strip().lower()
             if content_type.startswith("video/") or (
                 content_type in ("", "application/octet-stream")
-                and urlsplit(video.url).path.lower().endswith((".mp4", ".webm", ".mov", ".m4v"))
+                and urlsplit(video.url).path.lower().endswith(VIDEO_EXTENSIONS)
             ):
                 yield video.proxy_url or video.url
 

@@ -32,7 +32,7 @@ MODERATION_LIST_LABELS = {
     "content_terms": "Content blocklist terms",
 }
 MODERATION_RULE_GROUPS = {
-    "link policy": {"link_mode", "link_domains", "link_patterns"},
+    "link policy": {"link_mode", "link_domains", "link_patterns", "allow_discord_media_links"},
     "content blocklist": {"content_terms", "content_action", "content_timeout_minutes"},
 }
 FEATURES = {
@@ -199,6 +199,7 @@ RULES = {
     "moderation": {
         "enabled": boolean, "link_mode": one_of("off", "allowlist", "blocklist"),
         "link_domains": link_rules, "link_patterns": lambda value: link_rules(value, patterns=True),
+        "allow_discord_media_links": boolean,
         "content_terms": content_terms,
         "message_window_seconds": number(1, MAX_WINDOW_SECONDS),
         "channel_window_seconds": number(1, MAX_WINDOW_SECONDS),
@@ -371,8 +372,10 @@ async def preview_settings(db, guild, snapshots, document, selected):
             raise ValueError(f"Include a settings object for {feature_name}.")
         if feature == "moderation":
             for label, group in MODERATION_RULE_GROUPS.items():
-                present = group & section.keys()
-                if present and present != group:
+                # Older exports can include a complete link policy without this checkbox.
+                required = group - {"allow_discord_media_links"}
+                present = required & section.keys()
+                if present and present != required:
                     skipped = group | {"enabled"}
                     section = {key: value for key, value in section.items() if key not in skipped}
                     preview.notes.append(
