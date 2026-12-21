@@ -12,6 +12,7 @@ import discord
 from discord.http import handle_message_parameters
 from PIL import Image, features
 
+from leonof.cogs.currency import Currency, Purchase
 from leonof.cogs.panel import PanelView
 from leonof.collectible_media import collectible_owner
 from leonof.collectible_views import ShopBrowseButton
@@ -119,9 +120,9 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         destination.permissions_for.return_value = writable
         guild.get_channel_or_thread = {channel.id: channel, destination.id: destination}.get
         event = SimpleNamespace(
-            id=50, guild=guild, guild_id=guild.id, user=owner, channel=channel,
+            id=50, guild=guild, guild_id=guild.id, user=owner, channel=channel, channel_id=channel.id,
             created_at=discord.utils.utcnow(), edit_original_response=AsyncMock(),
-            response=SimpleNamespace(defer=AsyncMock()),
+            response=SimpleNamespace(defer=AsyncMock(), send_modal=AsyncMock()),
         )
         settings = {"enabled": True, "symbol": "$$", "unique_badge_emoji": "💎"}
         bot = SimpleNamespace(
@@ -165,17 +166,18 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.load_collectible_image.await_args.args[1], collectible_owner(owner))
         channel.send.assert_not_awaited()
         shared = destination.send.await_args.kwargs["view"]
-        content = "\n".join(item.content for item in shared.walk_children() if isinstance(item, discord.ui.TextDisplay))
-        self.assertIn(owner.mention, content)
-        self.assertIn(caption, content)
         button, = [child for child in shared.walk_children() if isinstance(child, ShopBrowseButton)]
         series_key = ShopBrowseButton.link_key(guild.id, item["collection_key"], item["series_number"])
         self.assertEqual((button.scope, button.key), ("series", series_key))
         with handle_message_parameters(**destination.send.await_args.kwargs) as request:
             payload = json.loads(request.multipart[0]["value"])
-            gallery = next(component for component in payload["components"][0]["components"]
-                           if component["type"] == discord.ComponentType.media_gallery.value)
-            self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{request.files[0].filename}")
+            intro, gap, details, _ = payload["components"][0]["components"]
+            self.assertIn(owner.mention, intro["content"])
+            self.assertTrue(intro["content"].endswith(f"*{caption}*"))
+            self.assertEqual(gap["type"], discord.ComponentType.separator.value)
+            self.assertFalse(gap["divider"])
+            self.assertEqual(details["accessory"]["type"], discord.ComponentType.thumbnail.value)
+            self.assertEqual(details["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
 
         db.items.return_value = []
@@ -187,6 +189,34 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         )
         await view.share_collectible(event, db, item["item_id"], destination.id, "")
         destination.send.assert_awaited_once()
+
+        destination.permissions_for.side_effect = None
+        owner.guild = guild
+        currency = Currency(bot)
+        currency.db = Mock(return_value=db)
+        currency.ensure_wallet = AsyncMock()
+        currency.announce_activity = AsyncMock()
+        db.purchase = AsyncMock(return_value=(1, False))
+        db.series_bonus_for_purchase = AsyncMock(return_value=None)
+        bot.get_cog = {"Currency": currency}.get
+        cog.guild_locks = {guild.id: asyncio.Lock()}
+
+        quote = Purchase(item["item_id"], item["title"], item["price"], None, 20)
+        checkout = PanelView(cog, event, "shop", purchase=quote)
+        await checkout.show_shop(event)
+        confirm, = [child for child in checkout.walk_children()
+                    if isinstance(child, discord.ui.Button) and child.label == "Confirm purchase"]
+        await confirm.callback(event)
+        receipt = event.edit_original_response.await_args.kwargs["view"]
+        share, = [child for child in receipt.walk_children()
+                  if isinstance(child, discord.ui.Button) and child.label == "Share"]
+        receipt.load_collectible_image = AsyncMock(side_effect=artwork)
+        await share.callback(event)
+        modal = event.response.send_modal.await_args.args[0]
+        await modal.submit(event, [destination], "")
+        self.assertEqual(destination.send.await_count, 2)
+        db.items.assert_awaited_with(owner.id, owned_only=True, item_id=item["item_id"])
+        self.assertEqual(receipt.load_collectible_image.await_args.args[1], collectible_owner(owner))
 
     async def test_shop_share_checks_the_current_listing_and_links_to_the_shop(self):
         member = SimpleNamespace(id=11, mention="<@11>")

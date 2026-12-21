@@ -18,12 +18,12 @@ from psycopg import Error
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
-from leonof.activity_log import LOG_FEATURES, log_activity, log_channel
+from leonof.activity_log import LOG_FEATURES, log_activity, log_channel, log_ping_role
 from leonof.battles import (
     BATTLE_COLLECTIONS_LIMIT, MAX_BATTLE_DAYS, BattleVoteButton, Battles,
     battle_channel, battle_collection_keys, battle_collections, battle_item, battle_schedule_changes,
 )
-from leonof.cogs.currency import CurrencyGift, Gift, Purchase, amount_label, payday_window
+from leonof.cogs.currency import CurrencyGift, Gift, Purchase, PurchaseReceipt, amount_label, payday_window
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
     MODERATION_LIST_LIMIT, WARNING_NOTE_LIMIT, moderation_list_fits, parse_link_rules,
@@ -775,7 +775,7 @@ class PanelView(ui.LayoutView):
         if private_response:
             await interaction.edit_original_response(view=message_view(status), allowed_mentions=NO_MENTIONS)
             return
-        purchase = status if isinstance(status, Purchase) else None
+        purchase = status if isinstance(status, (Purchase, PurchaseReceipt)) else None
         gift = status if isinstance(status, (Gift, CurrencyGift)) else None
         await PanelView(
             self.cog, interaction, self.page, index=self.index, member_id=self.member_id,
@@ -1180,13 +1180,13 @@ class PanelView(ui.LayoutView):
             return
         settings = extension.settings
         channel_id = settings["channel_id"]
-        channel = self.guild.get_channel(channel_id) if channel_id else None
+        channel = None
         self.text(f"**Status:** {toggle_status(settings['enabled'])}\n"
                   f"**Log channel:** {channel_name(channel_id)}\n"
                   "Choose which actions to record. Use Feature switches to pause or resume the log.")
         if channel_id:
             try:
-                log_channel(self.guild, channel_id)
+                channel = log_channel(self.guild, channel_id)
             except ValueError as error:
                 self.text(str(error))
 
@@ -1211,6 +1211,34 @@ class PanelView(ui.LayoutView):
             discord.SelectOption(label=label, value=feature, default=feature in settings["features"])
             for feature, label in LOG_FEATURES.items()
         ]), set_features)
+
+        async def set_notifications(event, roles, features):
+            if set(features) - LOG_FEATURES.keys():
+                raise ValueError("Choose features from the list.")
+            role_id = roles[0].id if roles else None
+            current_channel_id = self.extension("panel").settings["channel_id"]
+            current_channel = log_channel(self.guild, current_channel_id) if role_id and current_channel_id else None
+            if role_id is not None and log_ping_role(self.guild, role_id, current_channel) is None:
+                raise ValueError("Choose a role Leonof can mention in the log channel.")
+            return await self.save("panel", {"ping_role_id": role_id, "ping_features": features})
+
+        role_id = settings["ping_role_id"]
+        role = self.guild.get_role(role_id) if role_id is not None else None
+        role_label = "None"
+        if role_id is not None:
+            mentionable_role = log_ping_role(self.guild, role_id, channel)
+            role_label = mentionable_role.mention if mentionable_role else "Role unavailable for mentions"
+        features = ", ".join(label for feature, label in LOG_FEATURES.items() if feature in settings["ping_features"])
+        self.section(
+            f"**Role to notify:** {role_label}\n**Notify for these features:** {features or 'None'}",
+            self.form("Edit notifications", [
+                ("Role to notify", ui.RoleSelect(min_values=0, default_values=[role] if role else [])),
+                ("Notify for these features", ui.Select(min_values=0, max_values=len(LOG_FEATURES), options=[
+                    discord.SelectOption(label=label, value=feature, default=feature in settings["ping_features"])
+                    for feature, label in LOG_FEATURES.items()
+                ])),
+            ], set_notifications, summary="Only entries recorded in this log can ping the selected role."),
+        )
 
     async def show_scheduled_messages(self, interaction):
         settings = await self.cog.scheduled.settings(self.guild.id)
@@ -2199,6 +2227,15 @@ class PanelView(ui.LayoutView):
             return
 
         currency = self.bot.get_cog("Currency")
+        if isinstance(quote, PurchaseReceipt):
+            self.text(quote.message)
+            self.row(
+                self.collectible_share_button(currency.db(self.guild.id), quote.item_id),
+                self.link("collection", "View in my collection", collection_item_id=quote.item_id),
+                self.link("shop", "Continue shopping", index=self.index, shop_filters=self.shop_filters),
+            )
+            return
+
         settings = currency.settings(self.guild.id)
         details = (
             f"### Confirm purchase\n\n"
@@ -2774,7 +2811,8 @@ class PanelView(ui.LayoutView):
     async def share_collectible(self, event, db, item_id, channel_id, body):
         if self.page not in ("collection", "shop"):
             return
-        shop = self.page == "shop"
+        just_purchased = isinstance(self.purchase, PurchaseReceipt) and self.purchase.item_id == item_id
+        shop = self.page == "shop" and not just_purchased
 
         async def prepare(caption):
             settings = {}
@@ -2799,12 +2837,25 @@ class PanelView(ui.LayoutView):
                 if shop:
                     raise ValueError("Leonof could not prepare the image for this collectible.")
                 raise ValueError("Leonof could not prepare a personalized image for this collectible.")
-            details = self.collectible_details(item, settings, show_price=shop)
-            origin = "the shop. They don’t own this collectible." if shop else "their collection."
-            text = f"{event.user.mention} shared an item from {origin}\n\n{details}"
-            if caption:
-                text += f"\n\n{caption}"
-            return title(item["title"]), collectible_post_view(self.guild.id, item, text, image), image
+            if shop:
+                details = self.collectible_details(item, settings, show_price=True)
+                intro = f"{event.user.mention} shared an item from the shop. They don’t own this collectible."
+                text = f"{intro}\n\n{details}"
+                if caption:
+                    text += f"\n\n{caption}"
+                view = collectible_post_view(self.guild.id, item, text, image)
+            else:
+                intro = f"{event.user.mention} shared an item from their collection"
+                if caption:
+                    comment = discord.utils.escape_markdown(" ".join(caption.splitlines()))
+                    intro += f": *{comment}*"
+                else:
+                    intro += "."
+                details = collectible_text(
+                    item, unique_emoji=self.unique_badge_emoji(), role_id=item["purchased_role_id"],
+                )
+                view = collectible_post_view(self.guild.id, item, details, image, intro=intro)
+            return title(item["title"]), view, image
 
         await self.share_to_channel(event, channel_id, body, prepare, attach_files=True, log_feature="collectibles")
 

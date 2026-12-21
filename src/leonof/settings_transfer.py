@@ -9,7 +9,7 @@ import discord
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from leonof.activity_log import LOG_FEATURES, log_channel
+from leonof.activity_log import LOG_FEATURES, log_channel, log_ping_role
 from leonof.battles import MAX_BATTLE_DAYS, battle_channel, battle_collection_keys, battle_collections
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
@@ -244,6 +244,7 @@ RULES = {
     },
     "activity_log": {
         "enabled": boolean, "channel_id": channel, "features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
+        "ping_role_id": nullable(snowflake), "ping_features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
     },
     "scheduled_messages": {"enabled": boolean},
     "battles": {
@@ -412,8 +413,14 @@ async def preview_settings(db, guild, snapshots, document, selected):
 
         try:
             updated = old | changes
-            if feature == "activity_log" and updated["channel_id"] is not None:
-                log_channel(guild, updated["channel_id"])
+            if feature == "activity_log":
+                channel_id = updated["channel_id"]
+                destination = log_channel(guild, channel_id) if channel_id is not None else None
+                if section.get("ping_role_id") is not None:
+                    role = log_ping_role(guild, updated["ping_role_id"], destination)
+                    if role is None:
+                        raise ValueError("Choose a role Leonof can mention in the log channel.")
+                    references["ping_role_id"] = [f"@{role.name}"]
             if feature == "battles":
                 if updated["scheduled"] and updated["channel_id"] is None:
                     raise ValueError("Choose a battle channel to schedule automatic battles.")

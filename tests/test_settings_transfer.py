@@ -5,6 +5,23 @@ from leonof.settings_transfer import export_settings, preview_settings, read_set
 
 
 class SettingsTransferTest(unittest.IsolatedAsyncioTestCase):
+    async def test_activity_log_notifications_transfer_as_role_and_features(self):
+        snapshots = {"activity_log": {
+            "enabled": False, "channel_id": None, "features": ["moderation"],
+            "ping_role_id": None, "ping_features": [],
+        }}
+        notifications = {"ping_role_id": 20, "ping_features": ["moderation"]}
+        source = {"activity_log": snapshots["activity_log"] | notifications}
+        data, _ = export_settings(source)
+        document = read_settings(data)
+        self.assertEqual(document["activity_log"]["ping_role_id"], "20")
+        role = SimpleNamespace(name="Moderators", is_default=lambda: False)
+        guild = SimpleNamespace(id=1, get_role={20: role}.get)
+
+        preview = await preview_settings(None, guild, snapshots, document, ["activity_log"])
+        self.assertEqual(preview.changes, {"activity_log": notifications})
+        self.assertEqual(preview.references["activity_log"]["ping_role_id"], ["@Moderators"])
+
     async def test_export_skips_incomplete_moderation_rules_and_switch(self):
         source = {
             "enabled": True, "link_mode": "allowlist", "link_domains": ["allowed.example"],

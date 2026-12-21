@@ -62,8 +62,12 @@ def collectible_text(item, *, unique_emoji, role_id, progress=None, fields=(), n
     return "\n\n".join(sections)
 
 
-def collectible_post_view(guild_id, item, text, image):
-    view = message_view(text, image=image)
+def collectible_post_view(guild_id, item, text, image, *, intro=None):
+    view = message_view(text, image=image) if intro is None else message_view(intro)
+    container = view.children[0]
+    if intro is not None:
+        container.add_item(ui.Separator(visible=False))
+        container.add_item(ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(image, description=item["title"])))
     collection = item.get("collection_key")
     if collection is None and item.get("collection_name"):
         collection = item["collection_name"].replace(" ", "").lower()
@@ -72,5 +76,5 @@ def collectible_post_view(guild_id, item, text, image):
         button = ShopBrowseButton.for_series(guild_id, collection, series)
     else:
         button = ShopBrowseButton()
-    view.children[0].add_item(ui.ActionRow(button))
+    container.add_item(ui.ActionRow(button))
     return view

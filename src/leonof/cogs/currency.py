@@ -49,6 +49,12 @@ class Purchase:
 
 
 @dataclass(frozen=True)
+class PurchaseReceipt:
+    item_id: int
+    message: str
+
+
+@dataclass(frozen=True)
 class Gift:
     item_id: int
     transaction_id: int
@@ -290,7 +296,7 @@ class Currency(commands.Cog):
                                f"{member.mention} earned {value} for completing {name}, series {series}.")
         if quote.role_id is not None and not await self.deliver_role(member, quote.item_id):
             status += "\n\nYou can retry the role grant from your collection."
-        return status
+        return PurchaseReceipt(quote.item_id, status)
 
     async def deliver_role(self, member, item_id):
         db = self.db(member.guild.id)

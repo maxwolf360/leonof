@@ -204,7 +204,9 @@ The `/moderate` command has the same options. Select a `member` and provide `mes
 
 ### Leonof activity log
 
-Enable **Leonof activity log** and select a text or announcement channel hidden from `@everyone`. Leonof needs permission to view the channel and send messages there. Use Discord’s channel permissions to grant access to staff and other bots. Use **Choose actions to log** to select what Leonof records. Each entry starts with the feature name and sends no pings. Turn the switch off to pause logging and keep the channel and selected actions. Previously configured logs are enabled on upgrade.
+Enable **Leonof activity log** and select a text or announcement channel hidden from `@everyone`. Leonof needs permission to view the channel and send messages there. Use Discord’s channel permissions to grant access to staff and other bots. Use **Choose actions to log** to select what Leonof records. Each entry starts with the feature name. Turn the switch off to pause logging and keep its settings.
+
+In **Edit notifications**, choose a role and the logged features that should mention it. Role mentions are off by default. The role must be mentionable or Leonof must have **Mention Everyone** in the log channel. Moderators can set that channel to **Mentions** in their Discord notification settings to receive only mention alerts.
 
 ### Scheduled messages
 
@@ -262,7 +264,7 @@ In **Manage shop**, filter to a non-unique series and use **Edit completion role
 
 Use **Edit completion bonus** to set a one-time currency award for buying the last published item needed to complete the series. Set the amount to zero to disable it. The award applies to future qualifying purchases and appears in wallet history, the purchase confirmation, and shop announcements if configured. Making a series unique clears its completion rewards.
 
-**Share** lets you pick a destination and add an optional message below the item details. The post includes **Shop this series** for items in a series and **Open shop** for standalone items. Share a listed item you don’t own from **Shop**, or share an owned item from **My collection** with your display name, Discord username, and user ID on the artwork. If you own every published item in a series, use **Share series milestone** in **My collection**. The milestone shows the configured completion role and the bonus you received, when applicable, and includes **Shop this series**.
+**Share** lets you pick a destination and add an optional comment. Share an owned item right after purchase or from **My collection**. The post puts your comment first and shows the collectible as a thumbnail with your display name, Discord username, and user ID on the artwork. You can also share a listed item you don’t own from **Shop**. Both posts include **Shop this series** for items in a series and **Open shop** for standalone items. If you own every published item in a series, use **Share series milestone** in **My collection**. The milestone shows the configured completion role and the bonus you received, when applicable, and includes **Shop this series**.
 
 Under **Edit series**, **5:7 portrait crop** gives the series a consistent aspect ratio. The default uses the original proportions. Set horizontal alignment to left, center, or right and vertical alignment to top, center, or bottom when uploading or in **Edit artwork**. Cropping uses the stored original and renders animated artwork as a still image.
 

@@ -36,6 +36,15 @@ def log_channel(guild, channel_id):
     return channel
 
 
+def log_ping_role(guild, role_id, channel=None):
+    role = guild.get_role(role_id) if role_id is not None else None
+    if role is None or role.is_default():
+        return None
+    if channel is not None and not (role.mentionable or channel.permissions_for(guild.me).mention_everyone):
+        return None
+    return role
+
+
 async def log_activity(bot, guild, feature, text):
     extension = bot.guild_settings.get(guild.id, {}).get("panel")
     settings = extension.settings if extension else {}
@@ -46,7 +55,12 @@ async def log_activity(bot, guild, feature, text):
     try:
         channel = log_channel(guild, channel_id)
         entry = " ".join(text.splitlines())
+        mentions = discord.AllowedMentions.none()
+        if feature in settings["ping_features"]:
+            if role := log_ping_role(guild, settings["ping_role_id"], channel):
+                entry = f"{role.mention} {entry}"
+                mentions = discord.AllowedMentions(roles=[role], users=False, everyone=False, replied_user=False)
         await channel.send(view=message_view(f"**{LOG_FEATURES[feature]}:** {entry}"),
-                           allowed_mentions=discord.AllowedMentions.none())
+                           allowed_mentions=mentions)
     except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
         logger.warning(f"Could not send activity log to channel {channel_id} in guild {guild.id}: {error}")
