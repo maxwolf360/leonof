@@ -1,11 +1,40 @@
 import asyncio
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
-from leonof.cogs.moderation import blocked_link
+from leonof.cogs.moderation import Moderation, blocked_link
 
 
 class ModerationRegexTest(unittest.IsolatedAsyncioTestCase):
+    async def test_moderation_logs_the_blocked_url_with_inline_code(self):
+        guild = SimpleNamespace(id=1)
+        member = SimpleNamespace(id=2, guild=guild, mention="<@2>")
+        moderation = Moderation(SimpleNamespace())
+        allowed = "https://example.com/allowed"
+        blocked = "https://example.com/blocked?value=1"
+        settings = {"enabled": True, "channel_limit": 0, "message_limit": 0, "content_terms": [],
+                    "allow_discord_media_links": True}
+        cases = (
+            ("allowlist", [], [r"/allowed$"], blocked),
+            ("blocklist", [], [r"/blocked\?"], blocked),
+            ("blocklist", ["other.example"], [], "https://other.example/blocked"),
+        )
+        for mode, domains, patterns, url in cases:
+            with self.subTest(mode=mode, patterns=patterns):
+                moderation.message_settings = Mock(return_value=settings | {
+                    "link_mode": mode, "link_domains": domains, "link_patterns": patterns,
+                })
+                message = SimpleNamespace(id=3, guild=guild, channel=SimpleNamespace(id=4), author=member,
+                                          content=f"{allowed} {url}", delete=AsyncMock())
+                with patch("leonof.cogs.moderation.log_activity", new_callable=AsyncMock) as log:
+                    self.assertTrue(await moderation.moderate(message))
+                message.delete.assert_awaited_once()
+                _, _, feature, entry = log.await_args.args
+                self.assertEqual(feature, "moderation")
+                self.assertIn(f"`{url}`", entry)
+                self.assertNotIn(allowed, entry)
+
     async def test_discord_media_checkbox_only_adds_attachment_links_to_the_allowlist(self):
         settings = {
             "link_mode": "allowlist", "link_domains": [], "link_patterns": [], "allow_discord_media_links": True,

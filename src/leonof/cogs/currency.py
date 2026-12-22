@@ -57,9 +57,10 @@ class PurchaseReceipt:
 @dataclass(frozen=True)
 class Gift:
     item_id: int
-    transaction_id: int
+    transaction_id: int | None
     title: str
     recipient_id: int
+    paid_prompt_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -375,10 +376,11 @@ class Currency(commands.Cog):
         if not self.settings(member.guild.id).get("enabled"):
             raise ValueError("Currency and shop are disabled in this server.")
         recipient = await self.gift_recipient(member, recipient_id)
-        purchases = await self.db(member.guild.id).refundable_purchases(member.id)
+        purchases = await self.db(member.guild.id).removable_collectibles(member.id)
         for purchase in purchases:
             if purchase["item_id"] == item_id and purchase["unique_copy"]:
-                return Gift(item_id, purchase["transaction_id"], purchase["title"], recipient.id)
+                return Gift(item_id, purchase["transaction_id"], purchase["title"],
+                            recipient.id, purchase["paid_prompt_id"])
         raise ValueError("Choose a unique collectible you still own.")
 
     async def confirm_gift(self, member, quote):
@@ -387,7 +389,9 @@ class Currency(commands.Cog):
         recipient = await self.gift_recipient(member, quote.recipient_id)
         db = self.db(member.guild.id)
         await self.ensure_wallet(recipient, db)
-        moved = await db.gift_purchase(member.id, recipient.id, quote.item_id, quote.transaction_id)
+        moved = await db.gift_purchase(
+            member.id, recipient.id, quote.item_id, quote.transaction_id, paid_prompt_id=quote.paid_prompt_id,
+        )
         if moved is None:
             raise ValueError("This collectible changed. Open your collection and review the gift again.")
         (role_id,) = moved

@@ -39,10 +39,12 @@ import json
 import re
 import sys
 
-urls, patterns, require_all = json.load(sys.stdin)
+urls, patterns, allowlist = json.load(sys.stdin)
 patterns = [re.compile(pattern) for pattern in patterns]
-matches = (any(pattern.search(url) for pattern in patterns) for url in urls)
-sys.exit(0 if (all(matches) if require_all else any(matches)) else 1)
+for index, url in enumerate(urls):
+    if any(pattern.search(url) for pattern in patterns) != allowlist:
+        print(index)
+        break
 """
 
 
@@ -81,17 +83,17 @@ def parse_link_rules(domains, patterns):
     return domain_rules, regex_rules
 
 
-async def regex_matches(urls, patterns, *, require_all, guild_id):
+async def regex_blocked_link(urls, patterns, *, allowlist, guild_id):
     # A separate process can be killed even while Python's regex engine is matching.
     try:
         async with asyncio.timeout(REGEX_TIMEOUT):
             async with REGEX_WORKERS:
                 process = await asyncio.create_subprocess_exec(
                     sys.executable, "-I", "-c", REGEX_MATCH, stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 )
                 try:
-                    await process.communicate(json.dumps((urls, patterns, require_all)).encode())
+                    output, _ = await process.communicate(json.dumps((urls, patterns, allowlist)).encode())
                 finally:
                     if process.returncode is None:
                         try:
@@ -99,12 +101,12 @@ async def regex_matches(urls, patterns, *, require_all, guild_id):
                         except ProcessLookupError:
                             pass
                         await process.wait()
-                if process.returncode in (0, 1):
-                    return process.returncode == 0
+                if process.returncode == 0:
+                    return urls[int(output)] if output else None
     except (OSError, TimeoutError):
         pass
     logger.warning(f"Moderation regex check failed or exceeded its time limit in guild {guild_id}.")
-    return False
+    return urls[0] if allowlist else None
 
 
 async def blocked_link(content, settings, guild_id):
@@ -122,14 +124,15 @@ async def blocked_link(content, settings, guild_id):
             host = ""
         matches = any(host == domain or host.endswith(f".{domain}") for domain in settings["link_domains"])
         if matches and not allowlist:
-            return True
+            return url
         if not matches:
             unmatched.append(url)
     if not unmatched:
-        return False
+        return None
     patterns = settings["link_patterns"]
-    matched = bool(patterns) and await regex_matches(unmatched, patterns, require_all=allowlist, guild_id=guild_id)
-    return matched != allowlist
+    if patterns:
+        return await regex_blocked_link(unmatched, patterns, allowlist=allowlist, guild_id=guild_id)
+    return unmatched[0] if allowlist else None
 
 
 async def content_rules(content, settings, guild_id):
@@ -137,8 +140,13 @@ async def content_rules(content, settings, guild_id):
     rules = []
     if any(term.casefold() in folded for term in settings["content_terms"]):
         rules.append(("content", "Blocked content"))
-    if settings["link_mode"] != "off" and await blocked_link(content, settings, guild_id):
-        rules.append(("link", "Blocked link"))
+    if settings["link_mode"] != "off" and (url := await blocked_link(content, settings, guild_id)):
+        # Leave room for the rest of the activity log entry's 4,000 UTF-16 units.
+        max_url_bytes = 2 * 3700
+        encoded = url.encode("utf-16-le")
+        if len(encoded) > max_url_bytes:
+            url = encoded[:max_url_bytes].decode("utf-16-le", errors="ignore") + "…"
+        rules.append(("link", f"Blocked link: `{url}`"))
     return rules
 
 

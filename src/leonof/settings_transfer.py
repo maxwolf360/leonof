@@ -20,6 +20,7 @@ from leonof.collectibles import MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_T
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.emojis import parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES
+from leonof.paid_prompts import prompt_channel
 from leonof.scheduled_messages import delivery_channel
 from leonof.showcase import MAX_REMINDER_HOURS, showcase_reminder_channels, voting_emoji_key
 
@@ -39,6 +40,7 @@ FEATURES = {
     "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
     "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
     "activity_log": "Leonof activity log", "scheduled_messages": "Scheduled messages", "battles": "Collectible battles",
+    "paid_prompts": "Paid prompts",
 }
 
 
@@ -247,6 +249,11 @@ RULES = {
         "ping_role_id": nullable(snowflake), "ping_features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
     },
     "scheduled_messages": {"enabled": boolean},
+    "paid_prompts": {
+        "enabled": boolean, "channel_id": channel, "cadence_weeks": number(1, 52),
+        "posting_days": array(number(0, 6), maximum=7), "window_start": time_of_day, "window_end": time_of_day,
+        "time_zone": time_zone, "reply_hours": number(1, 168),
+    },
     "battles": {
         "enabled": boolean, "channel_id": channel, "minimum_votes": number(1), "reveal_voters": boolean,
         "ping_role_id": nullable(snowflake),
@@ -421,6 +428,11 @@ async def preview_settings(db, guild, snapshots, document, selected):
                     if role is None:
                         raise ValueError("Choose a role Leonof can mention in the log channel.")
                     references["ping_role_id"] = [f"@{role.name}"]
+            if feature == "paid_prompts":
+                if not updated["posting_days"] or updated["window_start"] >= updated["window_end"]:
+                    raise ValueError("Choose posting days and a daily window whose end is after its start.")
+                if updated["channel_id"] is not None:
+                    prompt_channel(guild, updated["channel_id"])
             if feature == "battles":
                 if updated["scheduled"] and updated["channel_id"] is None:
                     raise ValueError("Choose a battle channel to schedule automatic battles.")

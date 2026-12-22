@@ -7,7 +7,7 @@ from calendar import day_name
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -46,6 +46,7 @@ from leonof.media import delete_media, save_media
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, ephemeral, media_urls, message_from_link, message_view
 from leonof.milestones import MilestoneButton, level_notice
+from leonof.paid_prompts import PROMPT_REQUIREMENTS, PaidPrompts, prompt_channel, prompt_details, prompt_post
 from leonof.scheduled_messages import (
     FREQUENCIES, SKIPPED_WHILE_DISABLED, ScheduledMessages, delivery_channel, next_send, parse_schedule_time,
     scheduled_enabled_settings, scheduled_post_text,
@@ -99,6 +100,9 @@ PAGES = {
     "battles": "Collectible battles",
     "scheduled_messages": "Scheduled messages",
     "scheduled_message": "Scheduled message",
+    "paid_prompts": "Paid prompts",
+    "paid_prompt": "Queued prompt",
+    "prompts": "Paid prompts",
     "showcase": "Showcase",
     "showcase_reminders": "Showcase reminders",
     "moderation": "Moderation",
@@ -128,6 +132,8 @@ SETTINGS_PARENTS = {
     "battles": "currency_settings",
     "scheduled_messages": "settings",
     "scheduled_message": "scheduled_messages",
+    "paid_prompts": "settings",
+    "paid_prompt": "paid_prompts",
     "showcase": "settings",
     "showcase_reminders": "showcase",
     "moderation": "settings",
@@ -137,6 +143,7 @@ ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"settings"}
 MEMBER_FEATURES = {
     "points": "reputation", "leaderboard": "reputation", "rules": "reputation",
     "wallet": "currency", "shop": "currency", "collection": "currency", "battle_results": "currency",
+    "prompts": "currency",
 }
 PRIMARY_DASHBOARD_BUTTONS = {"payday": discord.ButtonStyle.primary, "shop": discord.ButtonStyle.primary}
 MILESTONE_FEATURES = {"level": "reputation", "level_notice": "reputation", "series": "currency"}
@@ -147,6 +154,7 @@ FEATURES = {
     "reaction_roles": ("reaction_roles", "Publish posts and let members pick roles by reacting."),
     "currency": ("currency_settings", "Configure payday and manage member wallets and collectibles."),
     "scheduled_messages": ("scheduled_messages", "Send one-time or recurring reminders."),
+    "paid_prompts": ("paid_prompts", "Schedule prompts that reward replies with currency or collectibles."),
     "showcase": ("showcase", "Feature the image or video post with the most votes."),
     "panel": ("activity_log", "Record selected bot actions in a channel hidden from @everyone."),
 }
@@ -304,7 +312,7 @@ def validated_scheduled_post_text(body, role_ids):
     return text
 
 
-def member_dashboard_sections(*, points, currency, payday):
+def member_dashboard_sections(*, points, currency, payday, prompts=False):
     sections = []
     if points:
         sections.append((
@@ -322,6 +330,9 @@ def member_dashboard_sections(*, points, currency, payday):
             wallet_buttons.insert(0, ("payday", "Claim payday"))
         else:
             wallet_text += " You can also use `/wallet`."
+        if prompts:
+            wallet_text += " Reply to paid prompts to earn rewards."
+            wallet_buttons.append(("prompts", PAGES["prompts"]))
         sections.extend([
             ("Currency", wallet_text, wallet_buttons),
             (
@@ -345,12 +356,8 @@ def member_dashboard_intro(guild_name, sections):
 
 
 def admin_dashboard_layout(container, features, button):
-    container.add_item(ui.Section(
-        ui.TextDisplay("### Feature switches\nChoose which features are enabled in this server."),
-        accessory=button("features", PAGES["features"], style=discord.ButtonStyle.primary),
-    ))
-    container.add_item(ui.TextDisplay("**Dashboard posts**"))
     container.add_item(ui.ActionRow(
+        button("features", PAGES["features"], style=discord.ButtonStyle.primary),
         button("publish_dashboard", "Publish dashboard"), button("publish_settings", "Publish admin dashboard"),
     ))
     container.add_item(ui.TextDisplay("### Configure features"))
@@ -411,9 +418,10 @@ class Panel(commands.Cog):
         self.showcase = Showcase(bot, self.guild_locks)
         self.scheduled = ScheduledMessages(bot, self.guild_locks, self.showcase)
         self.battles = Battles(bot, self.guild_locks)
+        self.prompts = PaidPrompts(bot, self.guild_locks)
 
     async def cog_load(self):
-        sections = member_dashboard_sections(points=True, currency=True, payday=True)
+        sections = member_dashboard_sections(points=True, currency=True, payday=True, prompts=True)
         self.dashboard_post = DashboardPost(self, sections=sections)
         self.admin_dashboard_post = DashboardPost(self, "## Admin dashboard", admin_features=FEATURES)
         self.bot.add_view(self.dashboard_post)
@@ -422,6 +430,7 @@ class Panel(commands.Cog):
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
         self.battles.dispatch.start()
+        self.prompts.dispatch.start()
 
     async def cog_unload(self):
         self.dashboard_post.stop()
@@ -430,6 +439,7 @@ class Panel(commands.Cog):
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
         self.battles.dispatch.cancel()
+        self.prompts.dispatch.cancel()
 
     @commands.Cog.listener()
     async def on_allowed_message(self, message):
@@ -480,14 +490,20 @@ class Panel(commands.Cog):
     async def admin(self, interaction: discord.Interaction):
         await self.open_panel(interaction, "settings")
 
-    def dashboard_sections(self, guild_id):
+    async def dashboard_sections(self, guild_id):
         settings = self.bot.guild_settings.get(guild_id, {})
         points = settings.get("reputation")
         currency = settings.get("currency")
+        currency_enabled = bool(currency and currency.settings.get("enabled"))
+        prompts = currency_enabled and (
+            (await self.prompts.settings(guild_id))["enabled"]
+            or await self.prompts.current(guild_id, member_view=True) is not None
+        )
         return member_dashboard_sections(
             points=points and points.settings.get("enabled"),
-            currency=currency and currency.settings.get("enabled"),
+            currency=currency_enabled,
             payday=currency and currency.settings.get("payday_amount", 0) > 0,
+            prompts=prompts,
         )
 
     async def panel_available(self, interaction, *, admin):
@@ -569,7 +585,7 @@ class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
                  purchase=None, gift=None, collection_receipt_id=None, before=None, schedule_id=None,
                  shop_filters=None, channel_id=None, shop_link=None, collection_item_id=None, milestone=None,
-                 battle_results_by_member=False, session=None):
+                 battle_results_by_member=False, prompt_id=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -585,6 +601,7 @@ class PanelView(ui.LayoutView):
         self.rule = rule
         self.limit = limit
         self.purchase = purchase
+        self.prompt_id = prompt_id
         self.gift = gift
         self.collection_receipt_id = collection_receipt_id
         self.before = before
@@ -780,7 +797,8 @@ class PanelView(ui.LayoutView):
         await PanelView(
             self.cog, interaction, self.page, index=self.index, member_id=self.member_id,
             group=self.group, purchase=purchase, gift=gift, before=self.before,
-            schedule_id=self.schedule_id, shop_filters=self.shop_filters, channel_id=self.channel_id, session=self._session,
+            schedule_id=self.schedule_id, shop_filters=self.shop_filters, channel_id=self.channel_id,
+            prompt_id=self.prompt_id, session=self._session,
         ).render(interaction, None if purchase or gift else status)
 
     def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary, summary=None, private_response=False):
@@ -900,6 +918,8 @@ class PanelView(ui.LayoutView):
                 snapshots[feature] = await self.cog.showcase.settings(self.guild.id)
             elif feature == "scheduled_messages":
                 snapshots[feature] = await self.cog.scheduled.settings(self.guild.id)
+            elif feature == "paid_prompts":
+                snapshots[feature] = await self.cog.prompts.settings(self.guild.id)
             elif feature == "battles":
                 snapshots[feature] = await self.cog.battles.settings(self.guild.id)
             elif extension := self.extension("panel" if feature == "activity_log" else feature):
@@ -977,6 +997,8 @@ class PanelView(ui.LayoutView):
             )
         if "scheduled_messages" in changes:
             changes["scheduled_messages"] = scheduled_enabled_settings(changes["scheduled_messages"]["enabled"])
+        if "paid_prompts" in changes:
+            changes["paid_prompts"] = changes["paid_prompts"] | {"next_at": None}
         if "battles" in changes:
             changes["battles"] = battle_schedule_changes(
                 snapshots["battles"], changes["battles"], discord.utils.utcnow(),
@@ -1006,7 +1028,7 @@ class PanelView(ui.LayoutView):
                         raise ValueError("Settings changed since the preview. Upload the file again to review.")
                     await apply_settings(self.bot.db, self.guild.id, changes)
                     for feature, fields in preview.changes.items():
-                        if feature not in ("showcase", "scheduled_messages", "battles"):
+                        if feature not in ("showcase", "scheduled_messages", "battles", "paid_prompts"):
                             extension = self.extension("panel" if feature == "activity_log" else feature)
                             extension.settings = extension.settings | fields
                 status = "Settings imported. Reopen the admin dashboard to see the changes."
@@ -1091,7 +1113,7 @@ class PanelView(ui.LayoutView):
             self.select(ui.Select(placeholder="Remove configured channels", options=options, max_values=len(options)), remove_configured)
 
     async def show_home(self, interaction):
-        sections = self.cog.dashboard_sections(self.guild.id)
+        sections = await self.cog.dashboard_sections(self.guild.id)
         self.text(member_dashboard_intro(self.guild.name, sections))
         if not sections:
             self.text(NO_DASHBOARD_FEATURES)
@@ -1124,7 +1146,7 @@ class PanelView(ui.LayoutView):
                 admin_features = self.available_admin_features()
             else:
                 heading = f"{name} Dashboard"
-                sections = self.cog.dashboard_sections(self.guild.id)
+                sections = await self.cog.dashboard_sections(self.guild.id)
                 body = body or member_dashboard_intro(self.guild.name, sections)
             text = f"## {heading}\n{body}" if body else f"## {heading}"
             icon = self.guild.icon
@@ -1149,6 +1171,7 @@ class PanelView(ui.LayoutView):
     async def feature_settings(self):
         settings = {
             "scheduled_messages": await self.cog.scheduled.settings(self.guild.id),
+            "paid_prompts": await self.cog.prompts.settings(self.guild.id),
             "showcase": await self.cog.showcase.settings(self.guild.id),
         }
         for key in FEATURES:
@@ -1157,7 +1180,7 @@ class PanelView(ui.LayoutView):
         return settings
 
     def available_admin_features(self):
-        return {"scheduled_messages", "showcase"} | {key for key in FEATURES if self.extension(key)}
+        return {"scheduled_messages", "showcase", "paid_prompts"} | {key for key in FEATURES if self.extension(key)}
 
     def admin_dashboard_button(
         self, action, label=None, *, style=discord.ButtonStyle.secondary, private_response=False,
@@ -1238,6 +1261,188 @@ class PanelView(ui.LayoutView):
                     for feature, label in LOG_FEATURES.items()
                 ])),
             ], set_notifications, summary="Only entries recorded in this log can ping the selected role."),
+        )
+
+    async def show_prompts(self, interaction):
+        prompt = await self.cog.prompts.current(self.guild.id, member_view=True)
+        if prompt is None:
+            self.text("There’s no paid prompt open right now.")
+            return
+        channel = self.guild.get_channel(prompt["channel_id"])
+        permissions = channel.permissions_for(interaction.user) if channel is not None else discord.Permissions.none()
+        if not (permissions.view_channel and permissions.read_message_history):
+            self.text("There’s no paid prompt available in your channels right now.")
+            return
+        settings = self.extension("currency").settings
+        ends = discord.utils.format_dt(prompt["ends_at"], "F")
+        self.text(f"{prompt_details(prompt, settings)}\n\n**Replies close:** {ends}")
+        self.row(ui.Button(label="Go to thread", url=f"https://discord.com/channels/{self.guild.id}/{prompt['message_id']}"))
+
+    async def show_paid_prompts(self, interaction):
+        prompts = self.cog.prompts
+        settings = await prompts.settings(self.guild.id)
+        queued = await prompts.queued(self.guild.id)
+        current = await prompts.current(self.guild.id)
+        channel_id = settings["channel_id"]
+        channel = self.guild.get_channel(channel_id) if channel_id else None
+        days = {str(day): label for day, label in enumerate(day_name)}
+        start, end = settings["window_start"], settings["window_end"]
+        allowed_days = ", ".join(days[str(day)] for day in sorted(settings["posting_days"]))
+        slot = settings["next_at"]
+        next_post = discord.utils.format_dt(slot, "F") if slot and queued and settings["enabled"] else "Waiting"
+        cadence = settings["cadence_weeks"]
+        self.text(
+            f"**Status:** {toggle_status(settings['enabled'])}\n**Channel:** {channel_name(channel_id)}\n"
+            f"**Schedule:** Every {cadence} {'week' if cadence == 1 else 'weeks'}, {allowed_days}\n"
+            f"**Posting hours:** {start:%H:%M} to {end:%H:%M} ({settings['time_zone']})\n"
+            f"**Reply window:** {settings['reply_hours']} hours\n**Next post:** {next_post}"
+        )
+        if not prompts.currency(self.guild.id).get("enabled"):
+            self.text("Enable Currency and shop to post prompts and award rewards.")
+
+        async def save_delivery(event, channels, hours):
+            target = prompt_channel(self.guild, channels[0].id) if channels else None
+            await apply_settings(self.bot.db, self.guild.id, {"paid_prompts": {
+                "channel_id": target.id if target else None,
+                "reply_hours": integer(hours, "Reply hours", minimum=1, maximum=168),
+            }})
+            return "Prompt delivery settings saved."
+
+        async def save_schedule(event, weeks, weekdays, first, last, zone):
+            try:
+                if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", first) or not re.fullmatch(r"[0-9]{2}:[0-9]{2}", last):
+                    raise ValueError
+                first, last = time.fromisoformat(first), time.fromisoformat(last)
+            except ValueError:
+                raise ValueError("Enter the posting hours as HH:MM in 24-hour time.") from None
+            if first >= last:
+                raise ValueError("The end of the posting window must be after its start.")
+            try:
+                zone = ZoneInfo(zone.strip()).key
+            except (ValueError, ZoneInfoNotFoundError):
+                raise ValueError("Use a time zone such as America/New_York or UTC.") from None
+            if not weekdays or set(weekdays) - days.keys():
+                raise ValueError("Choose at least one posting day.")
+            await apply_settings(self.bot.db, self.guild.id, {"paid_prompts": {
+                "cadence_weeks": integer(weeks, "Weeks between prompts", minimum=1, maximum=52),
+                "posting_days": sorted(map(int, weekdays)), "window_start": first, "window_end": last,
+                "time_zone": zone, "next_at": None,
+            }})
+            return "Prompt schedule saved."
+
+        self.row(
+            self.form("Edit prompt delivery", [
+                ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS, min_values=0,
+                                             default_values=[channel] if channel else [])),
+                ("Reply window in hours", text_input(settings["reply_hours"])),
+            ], save_delivery),
+            self.form("Edit prompt schedule", [
+                ("Weeks between prompts", text_input(cadence)),
+                ("Posting days", ui.Select(max_values=7, options=[
+                    discord.SelectOption(label=label, value=day, default=int(day) in settings["posting_days"])
+                    for day, label in days.items()
+                ])),
+                ("Start hour (HH:MM)", text_input(start.strftime("%H:%M"))),
+                ("End hour (HH:MM)", text_input(end.strftime("%H:%M"))),
+                ("Time zone", text_input(settings["time_zone"])),
+            ], save_schedule),
+            self.paid_prompt_form(),
+        )
+        failed = current if current and current["last_error"] else None
+        if failed is None:
+            failed = await prompts.pending_result(self.guild.id, failed=True)
+        if failed:
+            self.text(f"**Prompt {failed['prompt_id']}:** {failed['last_error']}")
+
+            async def recover(event, *, cancel=False):
+                async def action():
+                    await prompts.resolve_delivery(self.guild, failed["prompt_id"], cancel=cancel)
+                    return "Cleared the failed prompt." if cancel else "The prompt will retry shortly."
+
+                await self.change(event, action)
+
+            actions = []
+            if failed["message_id"]:
+                actions.append(self.button("Retry", recover))
+            if failed["state"] == "posting":
+                async def cancel(event):
+                    await recover(event, cancel=True)
+
+                actions.append(self.button("Clear failed prompt", cancel, style=discord.ButtonStyle.danger))
+            if actions:
+                self.row(*actions)
+        if current and current["state"] == "open":
+            url = f"https://discord.com/channels/{self.guild.id}/{current['message_id']}"
+            end_label = discord.utils.format_dt(current["ends_at"], "F")
+            self.section(f"**Open prompt:** Replies close {end_label}.", ui.Button(label="View thread", url=url))
+        if not queued:
+            self.text("The prompt queue is empty.")
+            return
+        self.text("### Queue")
+        start = self.list_page([title(prompt["body"].splitlines()[0][:95]) for prompt in queued])
+
+        async def choose(event, values):
+            await self.open_page(event, "paid_prompt", prompt_id=int(values[0]))
+
+        self.select(ui.Select(placeholder="Choose a queued prompt", options=[
+            discord.SelectOption(label=prompt["body"].splitlines()[0][:100], value=str(prompt["prompt_id"]))
+            for prompt in queued[start:start + PAGE_SIZE]
+        ]), choose)
+
+    def paid_prompt_form(self, prompt=None):
+        values = prompt or {}
+        currency = self.cog.prompts.currency(self.guild.id)
+        symbol = currency.get("symbol", "$$")[:12]
+
+        async def save(event, body, requirements, participation, prize, collectible):
+            if len(requirements) != 1:
+                raise ValueError("Choose a reply requirement.")
+            await self.cog.prompts.save_prompt(
+                self.guild.id, values.get("prompt_id"), body.strip(), requirements[0],
+                integer(participation, "Participation payout"), integer(prize, "Winner bonus"), collectible,
+            )
+            return "Prompt updated." if prompt else "Prompt added to the queue."
+
+        return self.form("Edit prompt" if prompt else "Add prompt", [
+            ("Prompt", text_input(values.get("body"), limit=2000, paragraph=True)),
+            ("Reply requirement", ui.Select(options=choices(PROMPT_REQUIREMENTS, values.get("requirement", "any")))),
+            (f"Participation payout ({symbol}, 0 for none)", text_input(values.get("participation_currency", 0))),
+            (f"Winner bonus ({symbol}, 0 for none)", text_input(values.get("winner_currency", 0))),
+            ("Award a random collectible", ui.Checkbox(default=values.get("collectible_draw", False))),
+        ], save)
+
+    async def show_paid_prompt(self, interaction):
+        prompts = self.cog.prompts
+        queued = await prompts.queued(self.guild.id)
+        prompt = next((item for item in queued if item["prompt_id"] == self.prompt_id), None)
+        if prompt is None:
+            self.text("This prompt is no longer queued.")
+            return
+        currency = prompts.currency(self.guild.id) or {"symbol": "$$"}
+        self.text(prompt_details(prompt, currency))
+
+        async def preview(event):
+            if await self.interaction_check(event):
+                settings = await prompts.settings(self.guild.id)
+                ends_at = discord.utils.utcnow() + timedelta(hours=settings["reply_hours"])
+                await ephemeral(event, prompt_post(prompt | {"ends_at": ends_at}, currency))
+
+        async def move(event):
+            async def action():
+                await prompts.move_to_front(self.guild.id, self.prompt_id)
+                return "Moved this prompt to the front of the queue."
+
+            await self.change(event, action)
+
+        async def remove(event):
+            async def action():
+                await prompts.delete_queued(self.guild.id, self.prompt_id)
+                return "Removed the queued prompt."
+
+            await self.change(event, action)
+        self.row(
+            self.paid_prompt_form(prompt), self.button("Preview post", preview), self.button("Move to front", move),
+            self.button("Remove prompt", remove, style=discord.ButtonStyle.danger),
         )
 
     async def show_scheduled_messages(self, interaction):
@@ -1394,16 +1599,21 @@ class PanelView(ui.LayoutView):
             if enabled and key == "panel" and not (feature["channel_id"] and feature["features"]):
                 heading += "\nSetup required"
 
-            if key in ("showcase", "scheduled_messages"):
+            if key in ("showcase", "scheduled_messages", "paid_prompts"):
                 async def update(event, *, key=key, label=label):
                     async def action():
                         if key == "showcase":
                             enabled = not (await self.cog.showcase.settings(self.guild.id))["enabled"]
                             await self.cog.showcase.save(self.guild, {"enabled": enabled})
-                        else:
+                        elif key == "scheduled_messages":
                             enabled = not (await self.cog.scheduled.settings(self.guild.id))["enabled"]
                             changes = scheduled_enabled_settings(enabled)
                             await apply_settings(self.bot.db, self.guild.id, {"scheduled_messages": changes})
+                        else:
+                            enabled = not (await self.cog.prompts.settings(self.guild.id))["enabled"]
+                            await apply_settings(self.bot.db, self.guild.id, {
+                                "paid_prompts": {"enabled": enabled, "next_at": None},
+                            })
                         return f"{label} is {toggle_status(enabled).lower()}."
 
                     await self.change(event, action)
@@ -2138,6 +2348,10 @@ class PanelView(ui.LayoutView):
                 label = "Showcase win"
             elif kind == "series_bonus":
                 label = "Series completion bonus"
+            elif kind == "prompt_participation":
+                label = "Paid prompt participation"
+            elif kind == "prompt_prize":
+                label = "Paid prompt draw prize"
             elif kind == "battle_prize":
                 label = "Collectible battle prize"
             else:
@@ -2429,40 +2643,47 @@ class PanelView(ui.LayoutView):
             currency = self.bot.get_cog("Currency")
             settings = currency.settings(self.guild.id)
             db = currency.db(self.guild.id)
-            purchases = await db.refundable_purchases(member_id)
-            if self.collection_receipt_id is not None:
-                purchase = next((purchase for purchase in purchases
-                                 if purchase["transaction_id"] == self.collection_receipt_id), None)
+            purchases = await db.removable_collectibles(member_id)
+            if self.collection_receipt_id is not None or self.collection_item_id is not None:
+                purchase = next((row for row in purchases if (
+                    row["transaction_id"] == self.collection_receipt_id if self.collection_receipt_id is not None
+                    else row["paid_prompt_id"] is not None and row["item_id"] == self.collection_item_id
+                )), None)
                 if purchase:
                     name = title(purchase["title"])
-                    refund_amount = amount_label(purchase["amount"], settings)
-                    details = (
-                        f"### Remove collectible\n\n"
-                        f"**Member:** <@{member_id}>\n"
-                        f"**Collectible:** {name}\n"
-                        f"**Optional refund:** {refund_amount} to <@{purchase['buyer_id']}>"
-                    )
+                    drop = purchase["paid_prompt_id"] is not None
+                    details = f"### Remove collectible\n\n**Member:** <@{member_id}>\n**Collectible:** {name}"
+                    if drop:
+                        details += "\n**Source:** Paid prompt drop"
+                    else:
+                        refund_amount = amount_label(purchase["amount"], settings)
+                        details += f"\n**Optional refund:** {refund_amount} to <@{purchase['buyer_id']}>"
                     if purchase["role_id"]:
                         details += (f"\n**Included role:** <@&{purchase['role_id']}>\n\n"
                                     "The member keeps it if another collectible or completed series grants it.")
                     self.text(details)
 
                     async def remove(event, *, refund):
-                        removed = await db.remove_purchase(
-                            member_id, purchase["item_id"], purchase["transaction_id"], refund=refund,
-                        )
+                        if drop:
+                            removed = await db.remove_prompt_drop(
+                                member_id, purchase["item_id"], purchase["paid_prompt_id"],
+                            )
+                        else:
+                            removed = await db.remove_purchase(
+                                member_id, purchase["item_id"], purchase["transaction_id"], refund=refund,
+                            )
                         if removed is None:
-                            raise ValueError("This purchase changed. Review the collection before confirming again.")
-                        role_id, buyer_id, amount = removed
+                            raise ValueError("This collectible changed. Review the collection before confirming again.")
                         details = f"**{name}** from <@{member_id}>’s collection"
                         if refund:
+                            _, buyer_id, amount = removed
                             details += f" and refunded **{amount_label(amount, settings)}** to <@{buyer_id}>"
-                        else:
+                        elif not drop:
                             details += " without a refund"
                         await log_activity(
                             self.bot, self.guild, "collectibles", f"{event.user.mention} removed {details}.",
                         )
-                        done = await currency.reconcile_role(self.guild, member_id, role_id)
+                        done = await currency.reconcile_role(self.guild, member_id, removed[0])
                         status = f"Removed {details}."
                         if not done:
                             status += " Leonof will retry the Discord role change."
@@ -2474,28 +2695,33 @@ class PanelView(ui.LayoutView):
                     async def remove_with_refund(event):
                         await self.change(event, lambda: remove(event, refund=True))
 
-                    self.row(
-                        self.button("Remove without refund", remove_without_refund, style=discord.ButtonStyle.danger),
-                        self.button("Remove and refund", remove_with_refund, style=discord.ButtonStyle.danger),
-                        self.link("manage_collections", "Cancel", member_id=member_id, index=self.index),
-                    )
+                    label = "Remove collectible" if drop else "Remove without refund"
+                    buttons = [self.button(label, remove_without_refund, style=discord.ButtonStyle.danger)]
+                    if not drop:
+                        buttons.append(self.button("Remove and refund", remove_with_refund,
+                                                   style=discord.ButtonStyle.danger))
+                    self.row(*buttons, self.link("manage_collections", "Cancel", member_id=member_id, index=self.index))
                     return
-                self.text("That purchase is no longer in this collection.")
+                self.text("That collectible is no longer in this collection.")
 
             self.text(f"**Collection:** <@{member_id}>")
             if purchases:
-                start = self.list_page([
-                    f"**{title(purchase['title'][:60])}** (paid {amount_label(purchase['amount'], settings)})"
-                    for purchase in purchases
-                ], member_id=member_id)
+                descriptions = [
+                    "Paid prompt drop" if row["paid_prompt_id"] is not None
+                    else f"Paid {amount_label(row['amount'], settings)}"
+                    for row in purchases
+                ]
+                lines = [f"**{title(row['title'][:60])}** ({desc})" for row, desc in zip(purchases, descriptions)]
+                start = self.list_page(lines, member_id=member_id)
                 options = [discord.SelectOption(
-                    label=purchase["title"][:100], value=str(purchase["transaction_id"]),
-                    description=f"Paid {purchase['amount']:,} {settings['symbol']}",
-                ) for purchase in purchases[start:start + PAGE_SIZE]]
+                    label=row["title"][:100], value=str(index), description=descriptions[index],
+                ) for index, row in enumerate(purchases[start:start + PAGE_SIZE], start=start)]
 
                 async def select_purchase(event, values):
+                    selected = purchases[int(values[0])]
                     await self.open_page(event, "manage_collections", member_id=member_id, index=self.index,
-                                         collection_receipt_id=int(values[0]))
+                                         collection_receipt_id=selected["transaction_id"],
+                                         collection_item_id=selected["item_id"])
 
                 self.select(ui.Select(placeholder="Select a collectible to remove", options=options), select_purchase)
             else:
@@ -2569,6 +2795,8 @@ class PanelView(ui.LayoutView):
                 if self.shop_filters.series_number is not None:
                     self.text(series_average_price(items, settings))
                     if not items[0]["unique_series"]:
+                        # Leave room for the series settings, item actions, and pagination.
+                        items_per_page = 1
                         await self.show_series_reward_settings(db, items[0], settings)
         if collection:
             if self.collection_item_id is not None and not any(
@@ -3221,6 +3449,7 @@ class PanelView(ui.LayoutView):
     async def show_series_reward_settings(self, db, item, settings):
         collection_key, series_number = item["collection_key"], item["series_number"]
         role_id, bonus = await db.series_rewards(collection_key, series_number)
+        drop = await db.series_drop_enabled(collection_key, series_number)
         role = self.guild.get_role(role_id) if role_id else None
         current = role.mention if role else "None"
 
@@ -3254,9 +3483,20 @@ class PanelView(ui.LayoutView):
         bonus_form = self.form("Edit completion bonus", [
             ("Amount (0 disables it)", text_input(bonus, limit=10)),
         ], save_bonus, summary="Members earn this bonus once by buying the last published item they need.")
+
+        async def toggle_drop(event):
+            async def action():
+                enabled = not await db.series_drop_enabled(collection_key, series_number)
+                if not await db.set_series_drop(collection_key, series_number, enabled):
+                    raise ValueError("Drops are available only for existing non-unique series.")
+                return f"Paid prompt drops are {toggle_status(enabled).lower()} for this series."
+
+            await self.change(event, action)
+
         bonus_label = amount_label(bonus, settings) if bonus else "None"
-        self.text(f"**Completion role:** {current}\n**Completion bonus:** {bonus_label}")
-        self.row(role_form, bonus_form)
+        self.text(f"**Completion role:** {current}\n**Completion bonus:** {bonus_label}\n"
+                  f"**Paid prompt drops:** {toggle_status(drop)}")
+        self.row(role_form, bonus_form, self.button("Disable drops" if drop else "Enable drops", toggle_drop))
 
     def item_series_form(self, db, item):
         old_name = item.get("collection_name")

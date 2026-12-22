@@ -18,6 +18,7 @@ LOG_FEATURES = {
     "battles": "Collectible battles",
     "dashboard": "Dashboard post",
     "scheduled_messages": "Scheduled messages",
+    "paid_prompts": "Paid prompts",
     "showcase": "Showcase",
 }
 

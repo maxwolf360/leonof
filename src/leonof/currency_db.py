@@ -232,6 +232,31 @@ class DbCurrency:
         )
         return (await cur.fetchone())[0]
 
+    async def series_drop_enabled(self, collection_key, series_number):
+        cur = await self.db.execute(
+            """SELECT drop_eligible FROM shop_series_bonuses
+               WHERE (guild_id, collection_key, series_number) = (%s, %s, %s)""",
+            (self.guild_id, collection_key, series_number),
+        )
+        row = await cur.fetchone()
+        return bool(row and row[0])
+
+    async def set_series_drop(self, collection_key, series_number, enabled):
+        cur = await self.db.execute(
+            """INSERT INTO shop_series_bonuses (guild_id, collection_key, series_number, amount, drop_eligible)
+               SELECT %s, %s, %s, 0, %s WHERE EXISTS (
+                   SELECT 1 FROM shop_items WHERE (guild_id, lower(replace(collection_name, ' ', '')), series_number)
+                       = (%s, %s, %s)
+               ) AND NOT EXISTS (
+                   SELECT 1 FROM shop_unique_series WHERE (guild_id, collection_key, series_number) = (%s, %s, %s)
+               )
+               ON CONFLICT (guild_id, collection_key, series_number)
+               DO UPDATE SET drop_eligible = EXCLUDED.drop_eligible""",
+            (self.guild_id, collection_key, series_number, enabled,
+             self.guild_id, collection_key, series_number, self.guild_id, collection_key, series_number),
+        )
+        return bool(cur.rowcount)
+
     async def series_bonus_for_purchase(self, member_id, transaction_id):
         cur = await self.db.execute(
             """SELECT COALESCE(item.collection_name, bonus.collection_key), bonus.series_number, paid.amount
@@ -433,15 +458,36 @@ class DbCurrency:
             row = await cur.fetchone()
             return (row["purchase_transaction_id"], row["joined_battles"]) if row else None
 
-    async def refundable_purchases(self, member_id):
+    async def removable_collectibles(self, member_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT purchase.*, item.title
+                """SELECT purchase.item_id, purchase.transaction_id, purchase.buyer_id, purchase.amount,
+                          purchase.role_id, NULL::bigint AS paid_prompt_id, item.title, purchase.unique_copy
                    FROM shop_purchase_receipts AS purchase JOIN shop_items AS item USING (guild_id, item_id)
-                   WHERE purchase.guild_id = %s AND purchase.member_id = %s ORDER BY purchase.item_id""",
-                (self.guild_id, member_id),
+                   WHERE purchase.guild_id = %s AND purchase.member_id = %s
+                   UNION ALL
+                   SELECT purchase.item_id, NULL, NULL, 0, purchase.role_id, purchase.paid_prompt_id,
+                          item.title, purchase.unique_copy
+                   FROM shop_purchases AS purchase JOIN shop_items AS item USING (guild_id, item_id)
+                   WHERE purchase.guild_id = %s AND purchase.member_id = %s AND purchase.paid_prompt_id IS NOT NULL
+                   ORDER BY item_id""",
+                (self.guild_id, member_id, self.guild_id, member_id),
             )
             return await cur.fetchall()
+
+    async def remove_prompt_drop(self, member_id, item_id, prompt_id):
+        cur = await self.db.execute(
+            """WITH removed AS (
+                   DELETE FROM shop_purchases WHERE (guild_id, member_id, item_id, paid_prompt_id) = (%s, %s, %s, %s)
+                   RETURNING guild_id, member_id, role_id
+               ), pending AS (
+                   INSERT INTO shop_role_updates SELECT guild_id, member_id, role_id FROM removed
+                   WHERE role_id IS NOT NULL ON CONFLICT DO NOTHING
+               )
+               SELECT role_id FROM removed""",
+            (self.guild_id, member_id, item_id, prompt_id),
+        )
+        return await cur.fetchone()
 
     async def remove_purchase(self, member_id, item_id, transaction_id, *, refund):
         # A positive purchase entry reverses the original charge using the existing wallet history.
@@ -480,16 +526,19 @@ class DbCurrency:
         )
         return await cur.fetchone()
 
-    async def gift_purchase(self, sender_id, recipient_id, item_id, transaction_id):
+    async def gift_purchase(self, sender_id, recipient_id, item_id, transaction_id, *, paid_prompt_id=None):
         cur = await self.db.execute(
             """WITH moved AS (
-                   UPDATE shop_purchases AS purchase SET member_id = %s, purchase_transaction_id = receipt.transaction_id,
+                   UPDATE shop_purchases AS purchase SET member_id = %s, purchase_transaction_id = %s,
                        role_pending = purchase.role_id IS NOT NULL
-                   FROM shop_purchase_receipts AS receipt JOIN currency_settings AS settings USING (guild_id)
-                   WHERE (purchase.guild_id, purchase.member_id, purchase.item_id) =
-                         (receipt.guild_id, receipt.member_id, receipt.item_id)
-                     AND purchase.guild_id = %s AND purchase.member_id = %s AND purchase.item_id = %s
-                     AND receipt.transaction_id = %s AND purchase.unique_copy AND settings.enabled
+                   FROM currency_settings AS settings
+                   WHERE purchase.guild_id = settings.guild_id AND settings.enabled AND purchase.unique_copy
+                     AND (purchase.guild_id, purchase.member_id, purchase.item_id) = (%s, %s, %s)
+                     AND (purchase.paid_prompt_id = %s OR EXISTS (
+                         SELECT 1 FROM shop_purchase_receipts AS receipt
+                         WHERE (receipt.guild_id, receipt.member_id, receipt.item_id, receipt.transaction_id) =
+                               (purchase.guild_id, purchase.member_id, purchase.item_id, %s)
+                     ))
                    RETURNING purchase.guild_id, purchase.member_id, purchase.role_id
                ), pending AS (
                    INSERT INTO shop_role_updates (guild_id, member_id, role_id)
@@ -497,7 +546,8 @@ class DbCurrency:
                    UNION ALL SELECT guild_id, %s, role_id FROM moved WHERE role_id IS NOT NULL
                    ON CONFLICT DO NOTHING
                ) SELECT role_id FROM moved""",
-            (recipient_id, self.guild_id, sender_id, item_id, transaction_id, sender_id),
+            (recipient_id, transaction_id, self.guild_id, sender_id, item_id,
+             paid_prompt_id, transaction_id, sender_id),
         )
         return await cur.fetchone()
 

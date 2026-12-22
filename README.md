@@ -17,6 +17,7 @@ Leonof is a general-purpose Discord bot with reaction roles, welcome messages, m
   - [Moderation](#moderation)
   - [Leonof activity log](#leonof-activity-log)
   - [Scheduled messages](#scheduled-messages)
+  - [Paid prompts](#paid-prompts)
   - [Showcase](#showcase)
   - [Currency and shop](#currency-and-shop)
     - [Collectibles](#collectibles)
@@ -35,6 +36,7 @@ Grant the permissions needed by the features you enable. Check channel overrides
 - **Add Reactions** in reaction role and showcase channels. **Manage Messages** lets Leonof clear reactions or remove other members’ messages and reactions.
 - **Manage Roles** for reaction roles, level roles, or roles granted by collectibles. Place Leonof’s role above the roles it manages.
 - **Attach Files** where Leonof posts collectible artwork or series previews. Grant **Send Messages in Threads** if members share collectibles in threads.
+- **Create Public Threads** and **Send Messages in Threads** for paid prompts. Members need **Send Messages in Threads** to reply.
 - **Kick Members**, **Moderate Members**, or **Ban Members** for the moderation actions you enable. Give Leonof a role above the members it moderates.
 
 ## Running locally
@@ -215,6 +217,18 @@ Enable **Scheduled messages** in **Feature switches** to send posts. Open its se
 **Roles to ping** appends the selected roles to the end of the message on the same line. Roles must be mentionable or Leonof needs **Mention Everyone** in that channel. **Preview message** shows a draft or saved post privately without sending pings.
 
 Turning the feature off pauses delivery across the server. On re-enable, recurring posts resume at the next scheduled time and missed one-time posts show as **Skipped**. Servers with existing schedules keep the feature enabled on upgrade. While the feature is on, Leonof sends at most one overdue post per schedule after downtime. A failed send pauses that schedule and shows the reason in its settings.
+
+### Paid prompts
+
+Enable **Currency and shop** and **Paid prompts** in **Feature switches**. Set the channel and reply window in **Edit prompt delivery**. In **Edit prompt schedule**, choose how many weeks between posts, which weekdays are allowed, and the daily posting hours and time zone. Leonof saves one random time per period and skips missed posting windows.
+
+Use **Add prompt** to enter the text, reply requirement, participation payout, and optional winner prize. Choose any reply, text, an image or video, or text plus an image or video. Media follows the showcase rules. A winner prize can be currency, a collectible, or both. Open a queued prompt to preview, edit, remove, or move it to the front.
+
+Members can find an active prompt from **Paid prompts** under **Currency** on the dashboard, or reply in the Discord thread attached to the prompt. At the deadline, Leonof checks for qualifying replies that are still present and pass moderation. Each qualifying member receives the participation payout once. The result appears on the original post, and payouts appear in **My wallet**.
+
+To include a series in collectible draws, select a non-unique series in **Manage shop** and choose **Enable drops**. Published unlisted collectibles can be drawn. Drafts are excluded. At close, Leonof picks a qualifying member who hasn’t won a drop during the prompt’s closing week (starting Monday at 00:00 UTC) and has at least one eligible collectible missing. Leonof draws from that member’s missing items and adds the prize to **My collection**. If nobody qualifies for a collectible, a configured currency prize can still be awarded. Drops count toward series progress and roles. An administrator can remove a drop from a member’s collection.
+
+Pausing Paid prompts stops new posts and lets the open prompt finish. While currency is disabled, expired prompts wait for settlement. Failed posts and settlement errors appear in **Paid prompts** settings for an admin to review. Settings export includes the schedule and channel, while queues and results stay in their original server.
 
 ### Showcase
 
