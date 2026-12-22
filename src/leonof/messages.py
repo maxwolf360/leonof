@@ -18,7 +18,7 @@ DISCORD_ATTACHMENT_URL = re.compile(
     r"https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)(/attachments/[0-9]+/[0-9]+/[^/?#\\]+)(?:[?#].*)?", re.I,
 )
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v")
-DISCORD_MEDIA_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif") + VIDEO_EXTENSIONS
+MEDIA_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif") + VIDEO_EXTENSIONS
 
 
 def hyperlinks(content):
@@ -42,7 +42,7 @@ def is_discord_media_link(url):
     if not (match := DISCORD_ATTACHMENT_URL.fullmatch(url)):
         return False
     filename = unquote(match[1].rsplit("/", 1)[1]).lower()
-    return "/" not in filename and "\\" not in filename and filename.endswith(DISCORD_MEDIA_EXTENSIONS)
+    return "/" not in filename and "\\" not in filename and filename.endswith(MEDIA_EXTENSIONS)
 
 
 def embed_media_urls(message):

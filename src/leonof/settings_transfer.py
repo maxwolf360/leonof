@@ -32,8 +32,9 @@ MODERATION_LIST_LABELS = {
     "link_patterns": "Link policy regular expressions",
     "content_terms": "Content blocklist terms",
 }
+LINK_MEDIA_SETTINGS = {"allow_discord_media_links", "allow_common_media_links"}
 MODERATION_RULE_GROUPS = {
-    "link policy": {"link_mode", "link_domains", "link_patterns", "allow_discord_media_links"},
+    "link policy": {"link_mode", "link_domains", "link_patterns"} | LINK_MEDIA_SETTINGS,
     "content blocklist": {"content_terms", "content_action", "content_timeout_minutes"},
 }
 FEATURES = {
@@ -201,7 +202,7 @@ RULES = {
     "moderation": {
         "enabled": boolean, "link_mode": one_of("off", "allowlist", "blocklist"),
         "link_domains": link_rules, "link_patterns": lambda value: link_rules(value, patterns=True),
-        "allow_discord_media_links": boolean,
+        "allow_discord_media_links": boolean, "allow_common_media_links": boolean,
         "content_terms": content_terms,
         "message_window_seconds": number(1, MAX_WINDOW_SECONDS),
         "channel_window_seconds": number(1, MAX_WINDOW_SECONDS),
@@ -380,8 +381,8 @@ async def preview_settings(db, guild, snapshots, document, selected):
             raise ValueError(f"Include a settings object for {feature_name}.")
         if feature == "moderation":
             for label, group in MODERATION_RULE_GROUPS.items():
-                # Older exports can include a complete link policy without this checkbox.
-                required = group - {"allow_discord_media_links"}
+                # Older exports can include a complete link policy without the media checkboxes.
+                required = group - LINK_MEDIA_SETTINGS
                 present = required & section.keys()
                 if present and present != required:
                     skipped = group | {"enabled"}

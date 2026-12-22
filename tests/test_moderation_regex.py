@@ -14,7 +14,7 @@ class ModerationRegexTest(unittest.IsolatedAsyncioTestCase):
         allowed = "https://example.com/allowed"
         blocked = "https://example.com/blocked?value=1"
         settings = {"enabled": True, "channel_limit": 0, "message_limit": 0, "content_terms": [],
-                    "allow_discord_media_links": True}
+                    "allow_discord_media_links": True, "allow_common_media_links": False}
         cases = (
             ("allowlist", [], [r"/allowed$"], blocked),
             ("blocklist", [], [r"/blocked\?"], blocked),
@@ -38,6 +38,7 @@ class ModerationRegexTest(unittest.IsolatedAsyncioTestCase):
     async def test_discord_media_checkbox_only_adds_attachment_links_to_the_allowlist(self):
         settings = {
             "link_mode": "allowlist", "link_domains": [], "link_patterns": [], "allow_discord_media_links": True,
+            "allow_common_media_links": False,
         }
         image = "https://cdn.discordapp.com/attachments/100/200/my%20photo.PNG?ex=123&hm=abc"
         video = "https://media.discordapp.net/attachments/100/200/clip.mp4?width=854"
@@ -54,10 +55,34 @@ class ModerationRegexTest(unittest.IsolatedAsyncioTestCase):
         blocklist = settings | {"link_mode": "blocklist", "link_domains": ["cdn.discordapp.com"]}
         self.assertTrue(await blocked_link(image, blocklist, 1))
 
+    async def test_common_media_checkbox_allows_known_share_and_file_urls(self):
+        settings = {"link_mode": "allowlist", "link_domains": [], "link_patterns": [],
+                    "allow_discord_media_links": False, "allow_common_media_links": True}
+        imgur = "https://imgur.com/a/8VKhvy6"
+        common_media = (
+            imgur, "https://i.imgur.com/aDC80f1.mp4",
+            "https://klipy.com/gifs/example", "https://static1.klipy.com/ii/example/example.gif",
+            "https://tenor.com/view/example-gif-1234", "https://media1.tenor.com/m/2wdlar795ZAAAAAd/example.gif",
+            "https://media.tenor.com/2wdlar795ZAAAAAd", "https://giphy.com/gifs/example",
+            "https://media1.giphy.com/media/v1.example/example/giphy.gif", "https://gph.is/g/Example",
+            "https://i.redd.it/example.png", "https://preview.redd.it/example.jpg?width=848",
+        )
+        self.assertIsNone(await blocked_link(" ".join(common_media), settings, 1))
+        for url in (
+            "https://example.com/photo.png", "https://imgur.com/about", "https://i.imgur.com/files.zip",
+            "https://api.klipy.com/gifs/example", "https://www.reddit.com/r/example/comments/12345",
+            "https://discord.gg/example",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(await blocked_link(f"{imgur} {url}", settings, 1), url)
+        self.assertEqual(await blocked_link(imgur, settings | {"allow_common_media_links": False}, 1), imgur)
+        blocklist = settings | {"link_mode": "blocklist", "link_domains": ["imgur.com"]}
+        self.assertEqual(await blocked_link(imgur, blocklist, 1), imgur)
+
     async def test_timeout_stops_worker_and_preserves_domain_rules(self):
         settings = {
             "link_mode": "allowlist", "link_domains": ["allowed.example"], "link_patterns": ["example"],
-            "allow_discord_media_links": True,
+            "allow_discord_media_links": True, "allow_common_media_links": False,
         }
         processes = []
 

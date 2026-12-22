@@ -196,6 +196,7 @@ Set rules in **Moderation** and enable the feature. Administrators, bots, and we
 - For spam and blocked content, choose **Remove only**, **Kick**, or **Timeout**. All three remove the offending message or reaction. Set the duration for timeouts.
 - **Link policy** checks HTTP and HTTPS links, `www.` links, and Discord invites, including edits. Links to messages in the same server are exempt. For other links, allowlist mode requires each link to match a rule, and blocklist mode blocks a message if any link matches. Enter domains or Python regular expressions, one per line. Domain rules include subdomains. Expressions match the extracted URL. Link violations delete the message.
 - **Allow Discord media links** is checked by default. In allowlist mode, it permits links to Discord attachments with common image or video file extensions. In blocklist mode, configured rules apply to these links.
+- **Allow common GIF and image links** is off by default. In allowlist mode, it permits supported media and share links from Imgur, Klipy, Tenor, and GIPHY, plus direct Reddit image links from `i.redd.it` and `preview.redd.it`. Other links in the same message still need to pass the link policy.
 - Regex checks time out after half a second. If a check times out, Leonof applies the domain rules and treats URLs that needed regex evaluation as unmatched.
 
 Use **Ban by Discord ID** to ban a user who has not joined. Select **Moderation** in the activity log settings to record actions.

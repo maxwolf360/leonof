@@ -1678,18 +1678,20 @@ class PanelView(ui.LayoutView):
                 *action_fields(prefix),
             ], save_limit))
 
-        async def links(event, selection, domains, patterns, allow_discord_media):
+        async def links(event, selection, domains, patterns, allow_discord_media, allow_common_media):
             if len(selection) != 1 or selection[0] not in modes:
                 raise ValueError("Choose a link policy.")
             domains, patterns = parse_link_rules(domains, patterns)
             return await self.save("moderation", {
                 "link_mode": selection[0], "link_domains": domains, "link_patterns": patterns,
                 "allow_discord_media_links": allow_discord_media,
+                "allow_common_media_links": allow_common_media,
             })
 
         self.section(f"**Link policy:** {modes[settings['link_mode']]}\n"
                      f"{len(settings['link_domains'])} domain rules and "
-                     f"{len(settings['link_patterns'])} regular expressions",
+                     f"{len(settings['link_patterns'])} regular expressions\n"
+                     "Same-server message links are exempt. Media options apply in allowlist mode.",
                      self.form("Edit link policy", [
                          ("Policy", ui.Select(options=choices(modes, settings["link_mode"]))),
                          ("Domains, one per line", text_input("\n".join(settings["link_domains"]),
@@ -1699,8 +1701,10 @@ class PanelView(ui.LayoutView):
                                                                           limit=MODERATION_LIST_LIMIT,
                                                                           paragraph=True, required=False)),
                          ("Allow Discord media links", ui.Checkbox(default=settings["allow_discord_media_links"])),
-                     ], links, summary="Links to messages in this server are exempt from the link policy. "
-                                         "The checkbox applies in allowlist mode."))
+                         ("Allow common GIF and image links", ui.Checkbox(
+                             default=settings["allow_common_media_links"],
+                         )),
+                     ], links))
         async def content(event, value, selection, minutes):
             terms = list(dict.fromkeys(line.strip() for line in value.splitlines() if line.strip()))
             if not moderation_list_fits(terms):

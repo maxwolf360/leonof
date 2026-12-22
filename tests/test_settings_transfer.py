@@ -25,7 +25,7 @@ class SettingsTransferTest(unittest.IsolatedAsyncioTestCase):
     async def test_export_skips_incomplete_moderation_rules_and_switch(self):
         source = {
             "enabled": True, "link_mode": "allowlist", "link_domains": ["allowed.example"],
-            "allow_discord_media_links": False,
+            "allow_discord_media_links": False, "allow_common_media_links": False,
             "link_patterns": [], "content_terms": ["blocked phrase"],
             "message_window_seconds": 10, "channel_window_seconds": 10, "reaction_window_minutes": 1,
             **{f"{name}_limit": 0 for name in ("message", "channel", "reaction")},
@@ -34,8 +34,9 @@ class SettingsTransferTest(unittest.IsolatedAsyncioTestCase):
         }
         cases = (
             ("link_patterns", {},
-             {"link_mode": "blocklist", "link_domains": ["blocked.example"], "allow_discord_media_links": True},
-             {"link_mode", "link_domains", "link_patterns", "allow_discord_media_links"}),
+             {"link_mode": "blocklist", "link_domains": ["blocked.example"],
+              "allow_discord_media_links": True, "allow_common_media_links": True},
+             {"link_mode", "link_domains", "link_patterns", "allow_discord_media_links", "allow_common_media_links"}),
             ("content_terms", {"content_action": "kick", "content_timeout_minutes": 10},
              {"content_terms": ["local phrase"]}, {"content_terms", "content_action", "content_timeout_minutes"}),
         )
@@ -55,7 +56,7 @@ class SettingsTransferTest(unittest.IsolatedAsyncioTestCase):
     async def test_import_preserves_destination_policy_for_incomplete_older_file(self):
         target = {
             "enabled": False, "link_mode": "off", "link_domains": [], "link_patterns": [],
-            "allow_discord_media_links": True,
+            "allow_discord_media_links": True, "allow_common_media_links": False,
         }
         imported = {"enabled": True, "link_mode": "allowlist", "link_domains": ["allowed.example"]}
         snapshots = {"moderation": target}
@@ -70,6 +71,7 @@ class SettingsTransferTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview.changes, {"moderation": imported})
 
         imported["allow_discord_media_links"] = False
+        imported["allow_common_media_links"] = True
         preview = await preview_settings(None, guild, snapshots, {"moderation": imported}, ["moderation"])
         self.assertEqual(preview.changes, {"moderation": imported})
 

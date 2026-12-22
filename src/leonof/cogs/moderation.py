@@ -18,7 +18,7 @@ from psycopg import Error
 from leonof.activity_log import log_activity
 from leonof.db import DbReputationPoints
 from leonof.emojis import unicode_reaction_key
-from leonof.messages import DISCORD_MESSAGE_URL, hyperlinks, is_discord_media_link, message_view
+from leonof.messages import DISCORD_MESSAGE_URL, MEDIA_EXTENSIONS, hyperlinks, is_discord_media_link, message_view
 from leonof.util import logger
 
 
@@ -29,6 +29,18 @@ MAX_TIMEOUT_MINUTES = 28 * 24 * 60
 ACTIONS = {"block": "Remove only", "kick": "Kick", "timeout": "Timeout"}
 ACTION_PRIORITY = {"block": 0, "timeout": 1, "kick": 2}
 DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+COMMON_MEDIA_PAGES = {
+    "imgur.com": r"/(?:a|gallery)/[a-z0-9_-]+/?",
+    "klipy.com": r"/(?:gifs|clips|stickers)/[a-z0-9_-]+/?",
+    "tenor.com": r"/(?:view/[a-z0-9_-]+-[0-9]+|[a-z0-9]+\.gif)/?",
+    "giphy.com": r"/(?:gifs|clips|stickers)/[a-z0-9_-]+/?",
+    "gph.is": r"/(?:g/)?[a-z0-9]+/?",
+}
+COMMON_MEDIA_HOST = re.compile(
+    r"i\.imgur\.com|static[12]?\.klipy\.com|(?:c|media[0-9]?)\.tenor\.com|"
+    r"(?:i|media[0-9]?)\.giphy\.com|(?:i|preview)\.redd\.it",
+)
+MEDIA_FILE_PATH = re.compile(r"/(?:[a-z0-9_=-][a-z0-9_.=-]*/)*[a-z0-9_=-][a-z0-9_.=-]*", re.I)
 MODERATION_LIST_LIMIT = 2000
 WARNING_NOTE_LIMIT = 1000
 REGEX_TIMEOUT = 0.5
@@ -46,6 +58,22 @@ for index, url in enumerate(urls):
         print(index)
         break
 """
+
+
+def is_common_media_link(url):
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host, path = parsed.netloc.lower(), parsed.path
+    if pattern := COMMON_MEDIA_PAGES.get(host.removeprefix("www.")):
+        return re.fullmatch(pattern, path, re.I) is not None
+    if host == "media.tenor.com" and re.fullmatch(r"/[a-zA-Z0-9_-]{12,}", path):
+        return True
+    return bool(COMMON_MEDIA_HOST.fullmatch(host) and MEDIA_FILE_PATH.fullmatch(path)
+                and path.lower().endswith((*MEDIA_EXTENSIONS, ".gifv")))
 
 
 def moderation_list_fits(values):
@@ -112,11 +140,14 @@ async def regex_blocked_link(urls, patterns, *, allowlist, guild_id):
 async def blocked_link(content, settings, guild_id):
     allowlist = settings["link_mode"] == "allowlist"
     allow_discord_media = allowlist and settings["allow_discord_media_links"]
+    allow_common_media = allowlist and settings["allow_common_media_links"]
     unmatched = []
     for url in hyperlinks(content):
         if (message := DISCORD_MESSAGE_URL.fullmatch(url)) and message[1] == str(guild_id):
             continue
         if allow_discord_media and is_discord_media_link(url):
+            continue
+        if allow_common_media and is_common_media_link(url):
             continue
         try:
             host = normalize_domain(unquote(urlsplit(url.replace("\\", "/")).hostname or ""))
