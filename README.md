@@ -271,6 +271,10 @@ Choose **Share bonus** to post an upcoming or open bonus in a channel, with an o
 
 Members can claim each bonus once from **Timed bonuses** in `/wallet`, from `/payday`, or through a shared post. Claims open at the opening time and close at the closing time. Currency must be enabled. Timed bonuses work even if the daily payday allowance is zero.
 
+When a member claims a timed bonus, Leonof posts the member, bonus title, and payout to the configured **Payday announcements** channel.
+
+To undo a claim, open the bonus in `/admin` and select the member under **Choose a member to revert their bonus claim**. Confirm **Revert bonus claim** to deduct the original payout and record the reversal in wallet history. The member can claim again while the bonus is open. If their balance is below the original payout, the claim stays in place.
+
 #### Collectibles
 
 1. Under **Manage shop**, add an item with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role.

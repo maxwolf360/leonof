@@ -32,8 +32,12 @@ class DbCurrency:
                 """SELECT entry.*, COALESCE(item.title, entry.deleted_item_title) AS title, bonus.title AS bonus_title,
                           other.member_id AS gift_member_id FROM currency_transactions AS entry
                    LEFT JOIN shop_items AS item ON (entry.guild_id, entry.item_id) = (item.guild_id, item.item_id)
+                   LEFT JOIN currency_transactions AS claim
+                     ON (entry.guild_id, entry.member_id, entry.timed_bonus_claim_id)
+                      = (claim.guild_id, claim.member_id, claim.transaction_id)
                    LEFT JOIN timed_bonuses AS bonus
-                     ON (entry.guild_id, entry.timed_bonus_id) = (bonus.guild_id, bonus.bonus_id)
+                     ON (entry.guild_id, COALESCE(entry.timed_bonus_id, claim.timed_bonus_id))
+                      = (bonus.guild_id, bonus.bonus_id)
                    LEFT JOIN currency_transactions AS other ON other.guild_id = entry.guild_id
                      AND other.gift_id = entry.gift_id AND other.member_id <> entry.member_id
                    WHERE entry.guild_id = %s AND entry.member_id = %s AND (%s::bigint IS NULL OR entry.transaction_id < %s)
@@ -138,9 +142,11 @@ class DbCurrency:
     async def timed_bonus(self, bonus_id, member_id=None):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT bonus.*, entry.transaction_id IS NOT NULL AS claimed FROM timed_bonuses AS bonus
+                """SELECT bonus.*, entry.transaction_id IS NOT NULL AS claimed,
+                          entry.transaction_id AS claim_id, entry.amount AS claimed_amount
+                   FROM timed_bonuses AS bonus
                    LEFT JOIN currency_transactions AS entry ON (entry.guild_id, entry.timed_bonus_id, entry.member_id)
-                       = (bonus.guild_id, bonus.bonus_id, %s)
+                       = (bonus.guild_id, bonus.bonus_id, %s) AND entry.timed_bonus_reverted_at IS NULL
                    WHERE bonus.guild_id = %s AND bonus.bonus_id = %s""",
                 (member_id, self.guild_id, bonus_id),
             )
@@ -181,6 +187,7 @@ class DbCurrency:
                              SELECT 1 FROM currency_transactions AS entry
                              WHERE (entry.guild_id, entry.timed_bonus_id, entry.member_id)
                                  = (bonus.guild_id, bonus.bonus_id, %(member_id)s)
+                               AND entry.timed_bonus_reverted_at IS NULL
                          )
                        FOR SHARE OF bonus, settings
                    ), paid AS (
@@ -202,6 +209,35 @@ class DbCurrency:
                 raise
             # A concurrent claim won. The unique violation rolls back this statement's wallet update.
             return None
+        return await cur.fetchone()
+
+    async def revert_timed_bonus(self, bonus_id, member_id, claim_id):
+        cur = await self.db.execute(
+            """WITH eligible AS MATERIALIZED (
+                   SELECT claim.guild_id, claim.member_id, claim.transaction_id, claim.amount, bonus.title
+                   FROM currency_transactions AS claim JOIN timed_bonuses AS bonus
+                     ON (claim.guild_id, claim.timed_bonus_id) = (bonus.guild_id, bonus.bonus_id)
+                   WHERE claim.guild_id = %(guild_id)s AND claim.member_id = %(member_id)s
+                     AND claim.transaction_id = %(claim_id)s AND claim.timed_bonus_id = %(bonus_id)s
+                     AND claim.timed_bonus_reverted_at IS NULL
+                   FOR NO KEY UPDATE OF claim
+               ), deducted AS (
+                   UPDATE currency_balances AS wallet SET balance = wallet.balance - eligible.amount
+                   FROM eligible
+                   WHERE (wallet.guild_id, wallet.member_id) = (eligible.guild_id, eligible.member_id)
+                     AND wallet.balance >= eligible.amount
+                   RETURNING wallet.balance, eligible.transaction_id
+               ), reverted AS (
+                   UPDATE currency_transactions AS claim SET timed_bonus_reverted_at = now()
+                   FROM deducted WHERE claim.transaction_id = deducted.transaction_id
+                   RETURNING claim.guild_id, claim.member_id, claim.transaction_id, claim.amount
+               ), logged AS (
+                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind, timed_bonus_claim_id)
+                   SELECT guild_id, member_id, -amount, 'timed_bonus_reversal', transaction_id FROM reverted
+               ) SELECT eligible.amount, deducted.balance, eligible.title FROM eligible
+                 LEFT JOIN deducted USING (transaction_id)""",
+            {"guild_id": self.guild_id, "member_id": member_id, "claim_id": claim_id, "bonus_id": bonus_id},
+        )
         return await cur.fetchone()
 
     async def items(self, member_id=None, *, owned_only=False, admin=False, item_id=None, standalone_effects=False):

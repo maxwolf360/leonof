@@ -177,7 +177,9 @@ class Currency(commands.Cog):
         await LeonofGuildMember(self.bot.db, member, member.guild).async_init()
         await db.create_wallet(member.id)
 
-    async def announce_activity(self, member, amount, *, purchase=None, activity_bonus=0, series_bonus=None):
+    async def announce_activity(
+        self, member, amount, *, purchase=None, activity_bonus=0, series_bonus=None, timed_bonus_title=None,
+    ):
         guild = member.guild
         settings = self.settings(guild.id)
         field = "payday_announcements_channel_id" if purchase is None else "shop_announcements_channel_id"
@@ -193,8 +195,12 @@ class Currency(commands.Cog):
             thumbnail = None
             browse = None
             if purchase is None:
-                text = (f"💰 {member.mention} collected their payday of **{value}**!\n\n"
-                        f"{payday_breakdown(amount, activity_bonus, settings)}")
+                if timed_bonus_title is None:
+                    text = (f"💰 {member.mention} collected their payday of **{value}**!\n\n"
+                            f"{payday_breakdown(amount, activity_bonus, settings)}")
+                else:
+                    name = discord.utils.escape_markdown(timed_bonus_title)
+                    text = f"💰 {member.mention} claimed **{name}** for **{value}**!"
             else:
                 items = await self.db(guild.id).items(member.id, owned_only=True, item_id=purchase.item_id)
                 item = items[0] if items else {}
@@ -318,6 +324,7 @@ class Currency(commands.Cog):
             name = discord.utils.escape_markdown(bonus_title)
             value = amount_label(amount, settings)
             await log_activity(self.bot, guild, "currency", f"{member.mention} claimed {name} for {value}.")
+            await self.announce_activity(member, amount, timed_bonus_title=bonus_title)
             return f"Claimed **{name}** for **{value}**.\n**Wallet balance:** {amount_label(balance, settings)}"
 
         bonus = await db.timed_bonus(bonus_id, member.id)
@@ -336,6 +343,27 @@ class Currency(commands.Cog):
         if wallet["balance"] > MAX_CURRENCY_BALANCE - bonus["amount"]:
             return "Claiming this bonus would exceed your wallet balance limit."
         return "The bonus could not be claimed. Check its current availability and try again."
+
+    async def revert_timed_bonus(self, guild, bonus_id, member_id, claim_id, *, actor):
+        try:
+            member = await guild.fetch_member(member_id)
+        except discord.NotFound:
+            raise ValueError("That member is no longer in this server.") from None
+
+        result = await self.db(guild.id).revert_timed_bonus(bonus_id, member_id, claim_id)
+        if result is None:
+            raise ValueError("That claim has changed. Choose the member again to review their latest claim.")
+        amount, balance, bonus_title = result
+        if balance is None:
+            raise ValueError("That member’s wallet does not have enough currency to return the original payout.")
+
+        settings = self.settings(guild.id)
+        name = discord.utils.escape_markdown(bonus_title)
+        value = amount_label(amount, settings)
+        await log_activity(self.bot, guild, "currency",
+                           f"{actor.mention} reverted {member.mention}’s claim for {name} and recovered {value}.")
+        return (f"Reverted {member.mention}’s claim for **{name}** and removed **{value}**.\n"
+                f"**Wallet balance:** {amount_label(balance, settings)}")
 
     async def purchase_quote(self, member, item_id):
         guild_id = member.guild.id

@@ -2361,8 +2361,10 @@ class PanelView(ui.LayoutView):
             kind = entry["kind"]
             if kind == "payday":
                 label = "Payday"
-            elif kind == "timed_bonus":
+            elif kind in {"timed_bonus", "timed_bonus_reversal"}:
                 label = title(entry["bonus_title"][:75])
+                if kind == "timed_bonus_reversal":
+                    label = f"Reverted {label}"
             elif kind == "purchase":
                 label = title((entry["title"] or "Shop purchase")[:100])
                 if entry["amount"] > 0:
@@ -2453,6 +2455,8 @@ class PanelView(ui.LayoutView):
             self.row(button)
             return
 
+        self.select(ui.UserSelect(placeholder="Choose a member to revert their bonus claim"),
+                    self.timed_bonus_revert_form(currency, db))
         if bonus["cancelled"]:
             return
 
@@ -2468,6 +2472,37 @@ class PanelView(ui.LayoutView):
         self.row(self.timed_bonus_form(db, bonus), share, self.form("Cancel bonus", [
             ("Type CANCEL to confirm", text_input(limit=6)),
         ], cancel, style=discord.ButtonStyle.danger))
+
+    def timed_bonus_revert_form(self, currency, db):
+        async def select(event, members):
+            if not await self.interaction_check(event):
+                return
+            member = members[0]
+            if not isinstance(member, discord.Member) or member.guild.id != self.guild.id:
+                await ephemeral(event, "Choose a member of this server.")
+                return
+            bonus = await db.timed_bonus(self.bonus_id, member.id)
+            if bonus is None or not bonus["claimed"]:
+                await ephemeral(event, "That member has no claim to revert for this bonus.")
+                return
+            claim_id = bonus["claim_id"]
+            value = amount_label(bonus["claimed_amount"], currency.settings(self.guild.id))
+
+            async def revert(submission, confirmation):
+                if confirmation.strip().casefold() != "revert":
+                    raise ValueError("Type REVERT to confirm.")
+                return await currency.revert_timed_bonus(
+                    self.guild, self.bonus_id, member.id, claim_id, actor=submission.user,
+                )
+
+            summary = (f"Remove **{value}** from {member.mention}’s wallet for **{title(bonus['title'])}**. "
+                       "They can claim again while the bonus is open.")
+            form = self.form("Revert bonus claim", [
+                ("Type REVERT to confirm", text_input(limit=6)),
+            ], revert, summary=summary, style=discord.ButtonStyle.danger, private_response=True)
+            await form.callback(event)
+
+        return select
 
     def timed_bonus_form(self, db, bonus=None):
         defaults = bonus or {}
