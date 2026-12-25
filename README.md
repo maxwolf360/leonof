@@ -262,6 +262,7 @@ Turning off **Currency and shop** hides its sections on the private dashboard an
 - **Activity points for full bonus** adds up to five currency units based on points earned in the previous payday window. Leonof rounds down to whole units. With a threshold of 50, 30 points earn three units and 50 or more earn five. A threshold of zero turns off the bonus.
 - **Payday announcements** and **Shop announcements** are optional channel settings for claims and purchases. Both the private payday confirmation and the announcement show base pay and the activity bonus. The private confirmation also shows your wallet balance. Purchase posts show the collectible with its owner badge when Leonof can attach the artwork. For a collectible in a series, **Shop this series** opens that series in the shop.
 - Open **My wallet** with `/wallet` or from the dashboard to see your balance and transactions. **Gift currency** sends a whole amount to another member after confirmation. Administrators can use **Adjust currency** to add or remove currency.
+- Use `/admin` → **Currency and shop** → **Revert payday** to review and undo a member’s latest payday claim. Leonof deducts the allowance and its activity bonus, records the reversal in wallet history, and lets the member claim payday again. Timed bonus payouts have their own revert controls. The member needs enough currency in their wallet to return the original payday payout.
 
 #### Timed bonuses
 
@@ -269,9 +270,9 @@ Open **Currency and shop → Timed bonuses** in `/admin` and choose **Create bon
 
 Choose **Share bonus** to post an upcoming or open bonus in a channel, with an optional role ping. **View bonus** opens the current details even if the bonus was edited after the post. You can also edit or cancel a bonus from the same admin page. Cancelling closes claims immediately and keeps prior payouts in wallet history.
 
-Members can claim each bonus once from **Timed bonuses** in `/wallet`, from `/payday`, or through a shared post. Claims open at the opening time and close at the closing time. Currency must be enabled. Timed bonuses work even if the daily payday allowance is zero.
+Claiming payday also collects open, unclaimed timed bonuses. Eligibility uses the time you claim payday. You can also claim each bonus once from **Timed bonuses** in `/wallet` or `/payday`, or through a shared post. Currency must be enabled. Timed bonuses work even if you already claimed payday that day or the daily allowance is zero.
 
-When a member claims a timed bonus, Leonof posts the member, bonus title, and payout to the configured **Payday announcements** channel.
+Leonof reports timed bonus payouts in the configured **Payday announcements** channel. Bonuses collected with payday appear in the same announcement.
 
 To undo a claim, open the bonus in `/admin` and select the member under **Choose a member to revert their bonus claim**. Confirm **Revert bonus claim** to deduct the original payout and record the reversal in wallet history. The member can claim again while the bonus is open. If their balance is below the original payout, the claim stays in place.
 

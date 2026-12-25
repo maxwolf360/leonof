@@ -41,6 +41,31 @@ class TimedBonusesTest(unittest.IsolatedAsyncioTestCase):
         announcement = post["view"].children[0].children[0].content
         self.assertEqual(announcement, "💰 <@2> claimed **Holiday bonus** for **10 coins**!")
 
+    async def test_payday_reports_timed_bonus_payouts_in_the_confirmation_and_announcement(self):
+        channel = Mock(spec=discord.TextChannel, send=AsyncMock())
+        guild = SimpleNamespace(id=1, get_channel=Mock(return_value=channel))
+        member = Mock(spec=discord.Member, guild=guild, id=2, bot=False, mention="<@2>")
+        settings = {
+            "enabled": True, "symbol": "coins", "payday_amount": 5, "payday_reset_hour": 0,
+            "payday_time_zone": "UTC", "payday_announcements_channel_id": 3,
+        }
+        currency = Currency(SimpleNamespace(guild_settings={1: {"currency": SimpleNamespace(settings=settings)}}))
+        bonuses = [{"title": "Holiday bonus", "amount": 10}, {"title": "New year bonus", "amount": 8}]
+        currency.db = Mock(return_value=SimpleNamespace(payday=AsyncMock(return_value=(7, 2, 30, bonuses))))
+        currency.ensure_wallet = AsyncMock()
+
+        confirmation = await currency.claim_payday(member)
+
+        self.assertIn("Your wallet received **25 coins**", confirmation)
+        self.assertIn("**Wallet balance:** 30 coins", confirmation)
+        channel.send.assert_awaited_once()
+        announcement = channel.send.await_args.kwargs["view"].children[0].children[0].content
+        for message in (confirmation, announcement):
+            self.assertIn("**Activity bonus:** 2 coins", message)
+            self.assertIn("**Timed bonuses:** 18 coins", message)
+            self.assertIn("Holiday bonus: 10 coins", message)
+            self.assertIn("New year bonus: 8 coins", message)
+
     async def test_revert_confirmation_targets_the_reviewed_claim_and_rechecks_admin_permission(self):
         guild = SimpleNamespace(id=1)
         member = Mock(spec=discord.Member, guild=guild, id=2, mention="<@2>")
@@ -54,18 +79,18 @@ class TimedBonusesTest(unittest.IsolatedAsyncioTestCase):
         db = SimpleNamespace(timed_bonus=AsyncMock(return_value={
             "claimed": True, "claim_id": 5, "claimed_amount": 10, "amount": 20, "title": "Holiday bonus",
         }))
-        currency = SimpleNamespace(settings=lambda guild_id: {"symbol": "coins"}, revert_timed_bonus=AsyncMock())
-        await view.timed_bonus_revert_form(currency, db)(interaction, [member])
+        currency = SimpleNamespace(settings=lambda guild_id: {"symbol": "coins"}, revert_claim=AsyncMock())
+        await view.claim_revert_form(currency, db, bonus_id=4)(interaction, [member])
         modal = interaction.response.send_modal.await_args.args[0]
         self.assertIn("10 coins", modal.children[0].content)
-        currency.revert_timed_bonus.assert_not_awaited()
+        currency.revert_claim.assert_not_awaited()
 
         submission = SimpleNamespace(
             guild_id=guild.id, user=admin, permissions=discord.Permissions.none(),
             response=SimpleNamespace(is_done=lambda: False, send_message=AsyncMock()),
         )
         self.assertFalse(await modal.interaction_check(submission))
-        currency.revert_timed_bonus.assert_not_awaited()
+        currency.revert_claim.assert_not_awaited()
 
         async def apply_change(event, action, *, private_response):
             self.assertTrue(private_response)
@@ -75,7 +100,34 @@ class TimedBonusesTest(unittest.IsolatedAsyncioTestCase):
         submission.permissions.administrator = True
         self.assertTrue(await modal.interaction_check(submission))
         await modal.submit(submission, "REVERT")
-        currency.revert_timed_bonus.assert_awaited_once_with(guild, 4, 2, 5, actor=admin)
+        currency.revert_claim.assert_awaited_once_with(guild, 2, 5, actor=admin, bonus_id=4)
+
+    async def test_payday_revert_targets_the_members_latest_payday(self):
+        guild = SimpleNamespace(id=1)
+        member = Mock(spec=discord.Member, guild=guild, id=2, mention="<@2>")
+        admin = SimpleNamespace(id=3)
+        interaction = SimpleNamespace(
+            guild=guild, guild_id=guild.id, user=admin, created_at=discord.utils.utcnow(),
+            permissions=discord.Permissions(administrator=True),
+            response=SimpleNamespace(send_modal=AsyncMock()),
+        )
+        view = PanelView(SimpleNamespace(bot=SimpleNamespace()), interaction, "payday_revert")
+        db = SimpleNamespace(payday_claim=AsyncMock(return_value={
+            "claim_id": 5, "claimed_amount": 7, "title": "Payday", "date": interaction.created_at,
+        }))
+        currency = SimpleNamespace(settings=lambda guild_id: {"symbol": "coins"}, revert_claim=AsyncMock())
+
+        async def apply_change(event, action, *, private_response):
+            await action()
+
+        view.change = apply_change
+        await view.claim_revert_form(currency, db)(interaction, [member])
+        db.payday_claim.assert_awaited_once_with(2)
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertEqual(modal.title, "Revert payday claim")
+        self.assertIn("7 coins", modal.children[0].content)
+        await modal.submit(interaction, "REVERT")
+        currency.revert_claim.assert_awaited_once_with(guild, 2, 5, actor=admin, bonus_id=None)
 
     async def test_share_form_pings_only_the_selected_role_and_routes_to_current_bonus(self):
         role = SimpleNamespace(id=123456789012345678, is_default=lambda: False, mentionable=True)

@@ -100,6 +100,7 @@ PAGES = {
     "reaction_post_edit": "Edit reaction role post",
     "currency_settings": "Currency and shop",
     "currency": "Currency settings",
+    "payday_revert": "Revert payday",
     "manage_bonuses": "Timed bonuses",
     "wallet_tools": "Adjust currency",
     "manage_shop": "Manage shop",
@@ -133,6 +134,7 @@ SETTINGS_PARENTS = {
     "reaction_post_edit": "reaction_posts",
     "currency_settings": "settings",
     "currency": "currency_settings",
+    "payday_revert": "currency_settings",
     "manage_bonuses": "currency_settings",
     "wallet_tools": "currency_settings",
     "manage_shop": "currency_settings",
@@ -2067,6 +2069,7 @@ class PanelView(ui.LayoutView):
 
     async def show_currency_settings(self, interaction):
         self.section("**Currency**\nSet the name, symbol, and payday allowance.", self.link("currency"))
+        self.section("**Payday claims**\nUndo a member’s latest payday claim.", self.link("payday_revert"))
         self.section("**Timed bonuses**\nOffer a one-time payout during a claim window.", self.link("manage_bonuses"))
         self.section("**Member wallets**\nAdd or remove currency from a member’s wallet.", self.link("wallet_tools"))
         self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
@@ -2361,6 +2364,8 @@ class PanelView(ui.LayoutView):
             kind = entry["kind"]
             if kind == "payday":
                 label = "Payday"
+            elif kind == "payday_reversal":
+                label = "Reverted payday"
             elif kind in {"timed_bonus", "timed_bonus_reversal"}:
                 label = title(entry["bonus_title"][:75])
                 if kind == "timed_bonus_reversal":
@@ -2456,7 +2461,7 @@ class PanelView(ui.LayoutView):
             return
 
         self.select(ui.UserSelect(placeholder="Choose a member to revert their bonus claim"),
-                    self.timed_bonus_revert_form(currency, db))
+                    self.claim_revert_form(currency, db, bonus_id=self.bonus_id))
         if bonus["cancelled"]:
             return
 
@@ -2473,7 +2478,16 @@ class PanelView(ui.LayoutView):
             ("Type CANCEL to confirm", text_input(limit=6)),
         ], cancel, style=discord.ButtonStyle.danger))
 
-    def timed_bonus_revert_form(self, currency, db):
+    async def show_payday_revert(self, interaction):
+        currency = self.bot.get_cog("Currency")
+        if currency is None:
+            self.text("Currency is unavailable.")
+            return
+        self.text("Choose a member to review their latest payday claim and the amount to return.")
+        self.select(ui.UserSelect(placeholder="Choose a member"),
+                    self.claim_revert_form(currency, currency.db(self.guild.id)))
+
+    def claim_revert_form(self, currency, db, *, bonus_id=None):
         async def select(event, members):
             if not await self.interaction_check(event):
                 return
@@ -2481,23 +2495,29 @@ class PanelView(ui.LayoutView):
             if not isinstance(member, discord.Member) or member.guild.id != self.guild.id:
                 await ephemeral(event, "Choose a member of this server.")
                 return
-            bonus = await db.timed_bonus(self.bonus_id, member.id)
-            if bonus is None or not bonus["claimed"]:
-                await ephemeral(event, "That member has no claim to revert for this bonus.")
+            if bonus_id is None:
+                claim = await db.payday_claim(member.id)
+            else:
+                claim = await db.timed_bonus(bonus_id, member.id)
+            if claim is None or claim["claim_id"] is None:
+                await ephemeral(event, "That member has no matching claim to revert.")
                 return
-            claim_id = bonus["claim_id"]
-            value = amount_label(bonus["claimed_amount"], currency.settings(self.guild.id))
+            claim_id = claim["claim_id"]
+            value = amount_label(claim["claimed_amount"], currency.settings(self.guild.id))
 
             async def revert(submission, confirmation):
                 if confirmation.strip().casefold() != "revert":
                     raise ValueError("Type REVERT to confirm.")
-                return await currency.revert_timed_bonus(
-                    self.guild, self.bonus_id, member.id, claim_id, actor=submission.user,
+                return await currency.revert_claim(
+                    self.guild, member.id, claim_id, actor=submission.user, bonus_id=bonus_id,
                 )
 
-            summary = (f"Remove **{value}** from {member.mention}’s wallet for **{title(bonus['title'])}**. "
-                       "They can claim again while the bonus is open.")
-            form = self.form("Revert bonus claim", [
+            summary = f"Remove **{value}** from {member.mention}’s wallet for **{title(claim['title'])}**."
+            if bonus_id is None:
+                summary += f"\n**Claimed:** {discord.utils.format_dt(claim['date'], 'F')}"
+            else:
+                summary += " They can claim again while the bonus is open."
+            form = self.form("Revert payday claim" if bonus_id is None else "Revert bonus claim", [
                 ("Type REVERT to confirm", text_input(limit=6)),
             ], revert, summary=summary, style=discord.ButtonStyle.danger, private_response=True)
             await form.callback(event)
@@ -2620,7 +2640,7 @@ class PanelView(ui.LayoutView):
         badge_form = self.form("Edit Unique badge", [
             ("Unicode emoji (blank to hide)", text_input(badge_emoji or None, limit=32, required=False)),
         ], edit_badge)
-        self.row(currency_form, payday_form, badge_form, self.link("manage_bonuses"))
+        self.row(currency_form, payday_form, badge_form, self.link("manage_bonuses"), self.link("payday_revert"))
         for field, label in (
             ("payday_announcements_channel_id", "Payday announcements"),
             ("shop_announcements_channel_id", "Shop announcements"),

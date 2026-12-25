@@ -24,10 +24,20 @@ def amount_label(amount, settings):
     return f"{amount:,} {discord.utils.escape_markdown(settings['symbol'])}"
 
 
-def payday_breakdown(amount, activity_bonus, settings):
+def payday_breakdown(amount, activity_bonus, settings, *, timed_bonuses=()):
     base_pay = amount_label(amount - activity_bonus, settings)
     bonus = amount_label(activity_bonus, settings)
-    return f"**Base pay:** {base_pay}\n**Activity bonus:** {bonus}"
+    text = f"**Base pay:** {base_pay}\n**Activity bonus:** {bonus}"
+    if timed_bonuses:
+        timed_total = amount_label(sum(payment["amount"] for payment in timed_bonuses), settings)
+        lines = [f"**Timed bonuses:** {timed_total}"]
+        for payment in timed_bonuses[:10]:
+            name = discord.utils.escape_markdown(payment["title"])
+            lines.append(f"- {name}: {amount_label(payment['amount'], settings)}")
+        if len(timed_bonuses) > 10:
+            lines.append(f"- Plus {len(timed_bonuses) - 10} more in wallet history")
+        text += "\n\n" + "\n".join(lines)
+    return text
 
 
 def payday_window(reset_hour, time_zone, now):
@@ -178,7 +188,8 @@ class Currency(commands.Cog):
         await db.create_wallet(member.id)
 
     async def announce_activity(
-        self, member, amount, *, purchase=None, activity_bonus=0, series_bonus=None, timed_bonus_title=None,
+        self, member, amount, *, purchase=None, activity_bonus=0, series_bonus=None,
+        timed_bonus_title=None, timed_bonuses=(),
     ):
         guild = member.guild
         settings = self.settings(guild.id)
@@ -197,7 +208,7 @@ class Currency(commands.Cog):
             if purchase is None:
                 if timed_bonus_title is None:
                     text = (f"💰 {member.mention} collected their payday of **{value}**!\n\n"
-                            f"{payday_breakdown(amount, activity_bonus, settings)}")
+                            f"{payday_breakdown(amount, activity_bonus, settings, timed_bonuses=timed_bonuses)}")
                 else:
                     name = discord.utils.escape_markdown(timed_bonus_title)
                     text = f"💰 {member.mention} claimed **{name}** for **{value}**!"
@@ -278,12 +289,16 @@ class Currency(commands.Cog):
         previous_start, _ = payday_window(hour, zone, starts_at - timedelta(microseconds=1))
         payment = await db.payday(member.id, hour, zone, previous_start, starts_at, ends_at)
         if payment is not None:
-            amount, bonus, balance = payment
-            await log_activity(self.bot, member.guild, "currency",
-                               f"{member.mention} claimed payday of {amount_label(amount, settings)}.")
-            await self.announce_activity(member, amount, activity_bonus=bonus)
-            result = f"💰 Payday claimed. Your wallet received **{amount_label(amount, settings)}**."
-            return (f"{result}\n\n{payday_breakdown(amount, bonus, settings)}"
+            amount, bonus, balance, timed_bonuses = payment
+            timed_amount = sum(payment["amount"] for payment in timed_bonuses)
+            activity = f"{member.mention} claimed payday of {amount_label(amount, settings)}."
+            if timed_bonuses:
+                activity += f" Timed bonuses paid {amount_label(timed_amount, settings)}."
+            await log_activity(self.bot, member.guild, "currency", activity)
+            await self.announce_activity(member, amount, activity_bonus=bonus, timed_bonuses=timed_bonuses)
+            result = f"💰 Payday claimed. Your wallet received **{amount_label(amount + timed_amount, settings)}**."
+            breakdown = payday_breakdown(amount, bonus, settings, timed_bonuses=timed_bonuses)
+            return (f"{result}\n\n{breakdown}"
                     f"\n\n**Wallet balance:** {amount_label(balance, settings)}")
         wallet = await db.wallet(member.id)
         settings = self.settings(member.guild.id)
@@ -344,21 +359,23 @@ class Currency(commands.Cog):
             return "Claiming this bonus would exceed your wallet balance limit."
         return "The bonus could not be claimed. Check its current availability and try again."
 
-    async def revert_timed_bonus(self, guild, bonus_id, member_id, claim_id, *, actor):
+    async def revert_claim(self, guild, member_id, claim_id, *, actor, bonus_id=None):
         try:
             member = await guild.fetch_member(member_id)
         except discord.NotFound:
             raise ValueError("That member is no longer in this server.") from None
 
-        result = await self.db(guild.id).revert_timed_bonus(bonus_id, member_id, claim_id)
+        db = self.db(guild.id)
+        result = (await db.revert_payday(member_id, claim_id) if bonus_id is None
+                  else await db.revert_timed_bonus(bonus_id, member_id, claim_id))
         if result is None:
             raise ValueError("That claim has changed. Choose the member again to review their latest claim.")
-        amount, balance, bonus_title = result
+        amount, balance, payout_title = result
         if balance is None:
             raise ValueError("That member’s wallet does not have enough currency to return the original payout.")
 
         settings = self.settings(guild.id)
-        name = discord.utils.escape_markdown(bonus_title)
+        name = discord.utils.escape_markdown(payout_title)
         value = amount_label(amount, settings)
         await log_activity(self.bot, guild, "currency",
                            f"{actor.mention} reverted {member.mention}’s claim for {name} and recovered {value}.")

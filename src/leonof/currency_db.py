@@ -110,22 +110,90 @@ class DbCurrency:
                    FROM currency_settings AS settings
                    WHERE guild_id = %(guild_id)s AND enabled AND payday_amount > 0
                      AND payday_reset_hour = %(reset_hour)s AND payday_time_zone = %(time_zone)s
+               ), ready AS MATERIALIZED (
+                   SELECT wallet.guild_id, wallet.member_id, wallet.balance,
+                          allowance.payday_amount + allowance.bonus AS amount, allowance.bonus
+                   FROM currency_balances AS wallet CROSS JOIN allowance
+                   WHERE wallet.guild_id = allowance.guild_id AND wallet.member_id = %(member_id)s
+                     AND statement_timestamp() >= %(starts_at)s AND statement_timestamp() < %(ends_at)s
+                     AND (wallet.last_payday IS NULL OR wallet.last_payday < %(starts_at)s)
+                   FOR NO KEY UPDATE OF wallet
+               ), eligible AS (
+                   SELECT bonus.bonus_id, bonus.title, bonus.amount,
+                          sum(bonus.amount) OVER (ORDER BY bonus.amount, bonus.bonus_id) AS running_total
+                   FROM ready JOIN timed_bonuses AS bonus USING (guild_id)
+                   WHERE NOT bonus.cancelled
+                     AND statement_timestamp() >= bonus.starts_at AND statement_timestamp() < bonus.ends_at
+                     AND NOT EXISTS (
+                         SELECT 1 FROM currency_transactions AS entry
+                         WHERE (entry.guild_id, entry.timed_bonus_id, entry.member_id)
+                             = (bonus.guild_id, bonus.bonus_id, ready.member_id)
+                           AND entry.timed_bonus_reverted_at IS NULL
+                     )
+               ), bonus_claims AS (
+                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind, timed_bonus_id)
+                   SELECT ready.guild_id, ready.member_id, eligible.amount, 'timed_bonus', eligible.bonus_id
+                   FROM ready CROSS JOIN eligible
+                   WHERE ready.balance::numeric + ready.amount + eligible.running_total <= %(balance_limit)s
+                   ON CONFLICT (guild_id, timed_bonus_id, member_id)
+                       WHERE timed_bonus_id IS NOT NULL AND timed_bonus_reverted_at IS NULL DO NOTHING
+                   RETURNING amount, timed_bonus_id
                ), paid AS (
                    UPDATE currency_balances AS wallet
-                   SET balance = wallet.balance + allowance.payday_amount + allowance.bonus, last_payday = now()
-                   FROM allowance
-                   WHERE wallet.guild_id = allowance.guild_id AND wallet.member_id = %(member_id)s
-                     AND now() >= %(starts_at)s AND now() < %(ends_at)s
-                     AND (wallet.last_payday IS NULL OR wallet.last_payday < %(starts_at)s)
-                   RETURNING wallet.guild_id, wallet.member_id, allowance.payday_amount + allowance.bonus AS amount,
-                             allowance.bonus, wallet.balance
+                   SET balance = ready.balance + ready.amount + COALESCE((SELECT sum(amount) FROM bonus_claims), 0),
+                       last_payday = statement_timestamp()
+                   FROM ready WHERE (wallet.guild_id, wallet.member_id) = (ready.guild_id, ready.member_id)
+                   RETURNING wallet.guild_id, wallet.member_id, ready.amount, ready.bonus, wallet.balance
                ), logged AS (
-                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind)
-                   SELECT guild_id, member_id, amount, 'payday' FROM paid
-               ) SELECT amount, bonus, balance FROM paid""",
+                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind, date)
+                   SELECT guild_id, member_id, amount, 'payday', statement_timestamp() FROM paid
+               ) SELECT paid.amount, paid.bonus, paid.balance, COALESCE((
+                   SELECT jsonb_agg(jsonb_build_object('title', eligible.title, 'amount', claim.amount)
+                                    ORDER BY eligible.bonus_id)
+                   FROM bonus_claims AS claim JOIN eligible ON claim.timed_bonus_id = eligible.bonus_id
+               ), '[]'::jsonb) FROM paid""",
             {"guild_id": self.guild_id, "member_id": member_id, "reset_hour": reset_hour, "time_zone": time_zone,
              "previous_start": previous_start, "starts_at": starts_at, "ends_at": ends_at,
-             "bonus_limit": PAYDAY_ACTIVITY_BONUS},
+             "bonus_limit": PAYDAY_ACTIVITY_BONUS, "balance_limit": MAX_CURRENCY_BALANCE},
+        )
+        return await cur.fetchone()
+
+    async def payday_claim(self, member_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT claim.transaction_id AS claim_id, claim.amount AS claimed_amount, claim.date,
+                          'Payday' AS title
+                   FROM currency_balances AS wallet JOIN currency_transactions AS claim
+                     ON (wallet.guild_id, wallet.member_id, wallet.last_payday)
+                      = (claim.guild_id, claim.member_id, claim.date)
+                   WHERE wallet.guild_id = %s AND wallet.member_id = %s AND claim.kind = 'payday'
+                   ORDER BY claim.transaction_id DESC LIMIT 1""",
+                (self.guild_id, member_id),
+            )
+            return await cur.fetchone()
+
+    async def revert_payday(self, member_id, claim_id):
+        cur = await self.db.execute(
+            """WITH eligible AS MATERIALIZED (
+                   SELECT claim.guild_id, claim.member_id, claim.transaction_id, claim.amount
+                   FROM currency_balances AS wallet JOIN currency_transactions AS claim
+                     ON (wallet.guild_id, wallet.member_id, wallet.last_payday)
+                      = (claim.guild_id, claim.member_id, claim.date)
+                   WHERE wallet.guild_id = %s AND wallet.member_id = %s
+                     AND claim.transaction_id = %s AND claim.kind = 'payday'
+                   FOR NO KEY UPDATE OF wallet
+               ), deducted AS (
+                   UPDATE currency_balances AS wallet
+                   SET balance = wallet.balance - eligible.amount, last_payday = NULL
+                   FROM eligible WHERE (wallet.guild_id, wallet.member_id) = (eligible.guild_id, eligible.member_id)
+                     AND wallet.balance >= eligible.amount
+                   RETURNING wallet.guild_id, wallet.member_id, wallet.balance, eligible.transaction_id, eligible.amount
+               ), logged AS (
+                   INSERT INTO currency_transactions (guild_id, member_id, amount, kind, payday_claim_id)
+                   SELECT guild_id, member_id, -amount, 'payday_reversal', transaction_id FROM deducted
+               ) SELECT eligible.amount, deducted.balance, 'Payday' FROM eligible
+                 LEFT JOIN deducted USING (transaction_id)""",
+            (self.guild_id, member_id, claim_id),
         )
         return await cur.fetchone()
 
