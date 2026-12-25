@@ -1,3 +1,4 @@
+from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 
 
@@ -28,9 +29,11 @@ class DbCurrency:
     async def history(self, member_id, before=None):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT entry.*, COALESCE(item.title, entry.deleted_item_title) AS title,
+                """SELECT entry.*, COALESCE(item.title, entry.deleted_item_title) AS title, bonus.title AS bonus_title,
                           other.member_id AS gift_member_id FROM currency_transactions AS entry
                    LEFT JOIN shop_items AS item ON (entry.guild_id, entry.item_id) = (item.guild_id, item.item_id)
+                   LEFT JOIN timed_bonuses AS bonus
+                     ON (entry.guild_id, entry.timed_bonus_id) = (bonus.guild_id, bonus.bonus_id)
                    LEFT JOIN currency_transactions AS other ON other.guild_id = entry.guild_id
                      AND other.gift_id = entry.gift_id AND other.member_id <> entry.member_id
                    WHERE entry.guild_id = %s AND entry.member_id = %s AND (%s::bigint IS NULL OR entry.transaction_id < %s)
@@ -120,6 +123,85 @@ class DbCurrency:
              "previous_start": previous_start, "starts_at": starts_at, "ends_at": ends_at,
              "bonus_limit": PAYDAY_ACTIVITY_BONUS},
         )
+        return await cur.fetchone()
+
+    async def timed_bonuses(self, *, active_only=False):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT bonus_id, title, starts_at, ends_at, cancelled FROM timed_bonuses
+                   WHERE guild_id = %s AND (NOT %s OR (NOT cancelled AND now() >= starts_at AND now() < ends_at))
+                   ORDER BY bonus_id DESC""",
+                (self.guild_id, active_only),
+            )
+            return await cur.fetchall()
+
+    async def timed_bonus(self, bonus_id, member_id=None):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT bonus.*, entry.transaction_id IS NOT NULL AS claimed FROM timed_bonuses AS bonus
+                   LEFT JOIN currency_transactions AS entry ON (entry.guild_id, entry.timed_bonus_id, entry.member_id)
+                       = (bonus.guild_id, bonus.bonus_id, %s)
+                   WHERE bonus.guild_id = %s AND bonus.bonus_id = %s""",
+                (member_id, self.guild_id, bonus_id),
+            )
+            return await cur.fetchone()
+
+    async def save_timed_bonus(self, bonus_id, title, description, amount, starts_at, ends_at):
+        values = (title, description, amount, starts_at, ends_at)
+        if bonus_id is None:
+            cur = await self.db.execute(
+                """INSERT INTO timed_bonuses (title, description, amount, starts_at, ends_at, guild_id)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                (*values, self.guild_id),
+            )
+        else:
+            cur = await self.db.execute(
+                """UPDATE timed_bonuses SET (title, description, amount, starts_at, ends_at) = (%s, %s, %s, %s, %s)
+                   WHERE guild_id = %s AND bonus_id = %s AND NOT cancelled""",
+                (*values, self.guild_id, bonus_id),
+            )
+        return bool(cur.rowcount)
+
+    async def cancel_timed_bonus(self, bonus_id):
+        cur = await self.db.execute(
+            "UPDATE timed_bonuses SET cancelled = true WHERE guild_id = %s AND bonus_id = %s AND NOT cancelled",
+            (self.guild_id, bonus_id),
+        )
+        return bool(cur.rowcount)
+
+    async def claim_timed_bonus(self, bonus_id, member_id):
+        try:
+            cur = await self.db.execute(
+                """WITH eligible AS MATERIALIZED (
+                       SELECT bonus.* FROM timed_bonuses AS bonus JOIN currency_settings AS settings USING (guild_id)
+                       WHERE bonus.guild_id = %(guild_id)s AND bonus.bonus_id = %(bonus_id)s
+                         AND settings.enabled AND NOT bonus.cancelled
+                         AND statement_timestamp() >= bonus.starts_at AND statement_timestamp() < bonus.ends_at
+                         AND NOT EXISTS (
+                             SELECT 1 FROM currency_transactions AS entry
+                             WHERE (entry.guild_id, entry.timed_bonus_id, entry.member_id)
+                                 = (bonus.guild_id, bonus.bonus_id, %(member_id)s)
+                         )
+                       FOR SHARE OF bonus, settings
+                   ), paid AS (
+                       UPDATE currency_balances AS wallet SET balance = wallet.balance + eligible.amount
+                       FROM eligible
+                       WHERE wallet.guild_id = eligible.guild_id AND wallet.member_id = %(member_id)s
+                         AND wallet.balance <= %(limit)s - eligible.amount
+                       RETURNING wallet.guild_id, wallet.member_id, wallet.balance, eligible.bonus_id, eligible.amount,
+                                 eligible.title
+                   ), logged AS (
+                       INSERT INTO currency_transactions (guild_id, member_id, amount, kind, timed_bonus_id)
+                       SELECT guild_id, member_id, amount, 'timed_bonus', bonus_id FROM paid
+                   ) SELECT amount, balance, title FROM paid""",
+                {"guild_id": self.guild_id, "bonus_id": bonus_id, "member_id": member_id,
+                 "limit": MAX_CURRENCY_BALANCE},
+            )
+        except UniqueViolation as error:
+            if error.diag.constraint_name != "currency_transactions_timed_bonus":
+                raise
+            # A concurrent claim won. The unique violation rolls back this statement's wallet update.
+            return None
         return await cur.fetchone()
 
     async def items(self, member_id=None, *, owned_only=False, admin=False, item_id=None, standalone_effects=False):

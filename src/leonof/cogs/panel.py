@@ -23,7 +23,10 @@ from leonof.battles import (
     BATTLE_COLLECTIONS_LIMIT, MAX_BATTLE_DAYS, BattleVoteButton, Battles,
     battle_channel, battle_collection_keys, battle_collections, battle_item, battle_schedule_changes,
 )
-from leonof.cogs.currency import CurrencyGift, Gift, Purchase, PurchaseReceipt, amount_label, payday_window
+from leonof.cogs.currency import (
+    TIMED_BONUS_DESCRIPTION_LIMIT, TIMED_BONUS_TITLE_LIMIT, CurrencyGift, Gift, Purchase, PurchaseReceipt,
+    TimedBonusButton, amount_label, payday_window, timed_bonus_status, timed_bonus_text, timed_bonus_time,
+)
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
     MODERATION_LIST_LIMIT, WARNING_NOTE_LIMIT, moderation_list_fits, parse_link_rules,
@@ -46,7 +49,9 @@ from leonof.media import delete_media, save_media
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import ACTIVITY_CHANNEL_TYPES, ephemeral, media_urls, message_from_link, message_view
 from leonof.milestones import MilestoneButton, level_notice
-from leonof.paid_prompts import PROMPT_REQUIREMENTS, PaidPrompts, prompt_channel, prompt_details, prompt_post
+from leonof.paid_prompts import (
+    PROMPT_REQUIREMENTS, PROMPT_TITLE_LIMIT, PaidPrompts, prompt_channel, prompt_details, prompt_post,
+)
 from leonof.scheduled_messages import (
     FREQUENCIES, SKIPPED_WHILE_DISABLED, ScheduledMessages, delivery_channel, next_send, parse_schedule_time,
     scheduled_enabled_settings, scheduled_post_text,
@@ -72,6 +77,7 @@ PAGES = {
     "leaderboard": "Leaderboard",
     "rules": "Point rules",
     "wallet": "My wallet",
+    "timed_bonuses": "Timed bonuses",
     "shop": "Shop",
     "collection": "My collection",
     "battle_results": "Battle results",
@@ -94,6 +100,7 @@ PAGES = {
     "reaction_post_edit": "Edit reaction role post",
     "currency_settings": "Currency and shop",
     "currency": "Currency settings",
+    "manage_bonuses": "Timed bonuses",
     "wallet_tools": "Adjust currency",
     "manage_shop": "Manage shop",
     "manage_collections": "Manage collections",
@@ -126,6 +133,7 @@ SETTINGS_PARENTS = {
     "reaction_post_edit": "reaction_posts",
     "currency_settings": "settings",
     "currency": "currency_settings",
+    "manage_bonuses": "currency_settings",
     "wallet_tools": "currency_settings",
     "manage_shop": "currency_settings",
     "manage_collections": "currency_settings",
@@ -143,7 +151,7 @@ ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"settings"}
 MEMBER_FEATURES = {
     "points": "reputation", "leaderboard": "reputation", "rules": "reputation",
     "wallet": "currency", "shop": "currency", "collection": "currency", "battle_results": "currency",
-    "prompts": "currency",
+    "prompts": "currency", "timed_bonuses": "currency",
 }
 PRIMARY_DASHBOARD_BUTTONS = {"payday": discord.ButtonStyle.primary, "shop": discord.ButtonStyle.primary}
 MILESTONE_FEATURES = {"level": "reputation", "level_notice": "reputation", "series": "currency"}
@@ -585,7 +593,7 @@ class PanelView(ui.LayoutView):
     def __init__(self, cog, interaction, page, *, index=0, member_id=None, group=None, rule="reactions", limit=10,
                  purchase=None, gift=None, collection_receipt_id=None, before=None, schedule_id=None,
                  shop_filters=None, channel_id=None, shop_link=None, collection_item_id=None, milestone=None,
-                 battle_results_by_member=False, prompt_id=None, session=None):
+                 battle_results_by_member=False, prompt_id=None, bonus_id=None, session=None):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.cog = cog
         self.bot = cog.bot
@@ -602,6 +610,7 @@ class PanelView(ui.LayoutView):
         self.limit = limit
         self.purchase = purchase
         self.prompt_id = prompt_id
+        self.bonus_id = bonus_id
         self.gift = gift
         self.collection_receipt_id = collection_receipt_id
         self.before = before
@@ -714,6 +723,8 @@ class PanelView(ui.LayoutView):
         admin = self.page in ADMIN_PAGES
         root = "settings" if admin else "home"
         parent = SETTINGS_PARENTS.get(self.page, root)
+        if self.page == "timed_bonuses":
+            parent = "wallet"
         heading = PAGES[self.page]
         if self.page == "home":
             heading = f"{interaction.user.mention}'s {heading}"
@@ -798,7 +809,7 @@ class PanelView(ui.LayoutView):
             self.cog, interaction, self.page, index=self.index, member_id=self.member_id,
             group=self.group, purchase=purchase, gift=gift, before=self.before,
             schedule_id=self.schedule_id, shop_filters=self.shop_filters, channel_id=self.channel_id,
-            prompt_id=self.prompt_id, session=self._session,
+            prompt_id=self.prompt_id, bonus_id=self.bonus_id, session=self._session,
         ).render(interaction, None if purchase or gift else status)
 
     def form(self, label, fields, action, *, style=discord.ButtonStyle.secondary, summary=None, private_response=False):
@@ -1275,7 +1286,8 @@ class PanelView(ui.LayoutView):
             return
         settings = self.extension("currency").settings
         ends = discord.utils.format_dt(prompt["ends_at"], "F")
-        self.text(f"{prompt_details(prompt, settings)}\n\n**Replies close:** {ends}")
+        heading = f"### {title(prompt['title'])}\n" if prompt["title"] else ""
+        self.text(f"{heading}{prompt_details(prompt, settings)}\n\n**Replies close:** {ends}")
         self.row(ui.Button(label="Go to thread", url=f"https://discord.com/channels/{self.guild.id}/{prompt['message_id']}"))
 
     async def show_paid_prompts(self, interaction):
@@ -1379,14 +1391,15 @@ class PanelView(ui.LayoutView):
             self.text("The prompt queue is empty.")
             return
         self.text("### Queue")
-        start = self.list_page([title(prompt["body"].splitlines()[0][:95]) for prompt in queued])
+        names = [prompt["title"] or prompt["body"].splitlines()[0] for prompt in queued]
+        start = self.list_page([title(name[:100]) for name in names])
 
         async def choose(event, values):
             await self.open_page(event, "paid_prompt", prompt_id=int(values[0]))
 
         self.select(ui.Select(placeholder="Choose a queued prompt", options=[
-            discord.SelectOption(label=prompt["body"].splitlines()[0][:100], value=str(prompt["prompt_id"]))
-            for prompt in queued[start:start + PAGE_SIZE]
+            discord.SelectOption(label=name[:100], value=str(prompt["prompt_id"]))
+            for name, prompt in zip(names[start:start + PAGE_SIZE], queued[start:start + PAGE_SIZE])
         ]), choose)
 
     def paid_prompt_form(self, prompt=None):
@@ -1419,7 +1432,12 @@ class PanelView(ui.LayoutView):
             self.text("This prompt is no longer queued.")
             return
         currency = prompts.currency(self.guild.id) or {"symbol": "$$"}
-        self.text(prompt_details(prompt, currency))
+        heading = title(prompt["title"] or "Paid prompt")
+        self.text(f"### {heading}\n{prompt_details(prompt, currency)}")
+
+        async def edit_title(event, value):
+            await prompts.set_title(self.guild.id, self.prompt_id, value)
+            return "Prompt title saved."
 
         async def preview(event):
             if await self.interaction_check(event):
@@ -1441,7 +1459,10 @@ class PanelView(ui.LayoutView):
 
             await self.change(event, action)
         self.row(
-            self.paid_prompt_form(prompt), self.button("Preview post", preview), self.button("Move to front", move),
+            self.paid_prompt_form(prompt), self.form("Edit title", [
+                ("Title (optional)", text_input(prompt["title"], limit=PROMPT_TITLE_LIMIT, required=False)),
+            ], edit_title, summary="Leave the title blank to use Paid prompt."),
+            self.button("Preview post", preview), self.button("Move to front", move),
             self.button("Remove prompt", remove, style=discord.ButtonStyle.danger),
         )
 
@@ -2046,6 +2067,7 @@ class PanelView(ui.LayoutView):
 
     async def show_currency_settings(self, interaction):
         self.section("**Currency**\nSet the name, symbol, and payday allowance.", self.link("currency"))
+        self.section("**Timed bonuses**\nOffer a one-time payout during a claim window.", self.link("manage_bonuses"))
         self.section("**Member wallets**\nAdd or remove currency from a member’s wallet.", self.link("wallet_tools"))
         self.section("**Collectibles**\nAdd, edit, list, or unlist items in this server’s shop.", self.link("manage_shop"))
         self.section("**Member collections**\nRemove a purchased collectible and refund its original price.",
@@ -2330,7 +2352,7 @@ class PanelView(ui.LayoutView):
                 self.text(f"**Activity bonus:** Up to {amount_label(PAYDAY_ACTIVITY_BONUS, settings)}, "
                           "based on activity points earned between the last two payday resets. "
                           f"Full bonus at {threshold:,} activity points.")
-        self.row(*controls)
+        self.row(*controls, self.link("timed_bonuses"))
 
         history = await db.history(self.owner, self.before)
         self.text("**Transaction history**")
@@ -2339,6 +2361,8 @@ class PanelView(ui.LayoutView):
             kind = entry["kind"]
             if kind == "payday":
                 label = "Payday"
+            elif kind == "timed_bonus":
+                label = title(entry["bonus_title"][:75])
             elif kind == "purchase":
                 label = title((entry["title"] or "Shop purchase")[:100])
                 if entry["amount"] > 0:
@@ -2375,6 +2399,137 @@ class PanelView(ui.LayoutView):
             if self.before:
                 buttons.append(self.button("Latest transactions", newest))
             self.row(*buttons)
+
+    async def show_timed_bonuses(self, interaction):
+        await self.show_bonus_page(interaction, admin=False)
+
+    async def show_manage_bonuses(self, interaction):
+        await self.show_bonus_page(interaction, admin=True)
+
+    async def show_bonus_page(self, interaction, *, admin):
+        currency = self.bot.get_cog("Currency")
+        if currency is None:
+            self.text("Currency is unavailable.")
+            return
+        db = currency.db(self.guild.id)
+        now = discord.utils.utcnow()
+        if self.bonus_id is None:
+            if admin:
+                self.row(self.timed_bonus_form(db))
+            bonuses = await db.timed_bonuses(active_only=not admin)
+            if not bonuses:
+                self.text("No timed bonuses have been configured." if admin else "No timed bonuses are open right now.")
+                return
+            start = self.list_page([
+                f"{title(bonus['title'])} - {timed_bonus_status(bonus, now)}" for bonus in bonuses
+            ])
+
+            async def select(event, values):
+                await self.open_page(event, self.page, bonus_id=int(values[0]), index=self.index)
+
+            self.select(ui.Select(placeholder="Choose a bonus", options=[
+                discord.SelectOption(label=bonus["title"], value=str(bonus["bonus_id"]),
+                                     description=timed_bonus_status(bonus, now))
+                for bonus in bonuses[start:start + PAGE_SIZE]
+            ]), select)
+            return
+
+        self.row(self.link(self.page, "All timed bonuses", index=self.index))
+        bonus = await db.timed_bonus(self.bonus_id, None if admin else self.owner)
+        if bonus is None:
+            self.text("This bonus is unavailable.")
+            return
+        state = timed_bonus_status(bonus, now)
+        settings = currency.settings(self.guild.id)
+        self.text(timed_bonus_text(bonus, settings))
+        self.text(f"**Status:** {'Claimed' if bonus['claimed'] else state}")
+
+        if not admin:
+            async def claim(event):
+                await self.change(event, lambda: currency.claim_timed_bonus(event.user, self.bonus_id))
+
+            button = self.button("Claim bonus", claim, style=discord.ButtonStyle.primary)
+            button.disabled = bonus["claimed"] or state != "Open"
+            self.row(button)
+            return
+
+        if bonus["cancelled"]:
+            return
+
+        async def cancel(event, confirmation):
+            if confirmation.strip().casefold() != "cancel":
+                raise ValueError("Type CANCEL to cancel this bonus.")
+            if not await db.cancel_timed_bonus(self.bonus_id):
+                raise ValueError("This bonus is no longer available to cancel.")
+            return "Bonus cancelled. Members can no longer claim it."
+
+        share = self.timed_bonus_share_form(currency, db)
+        share.disabled = not settings.get("enabled") or state == "Ended"
+        self.row(self.timed_bonus_form(db, bonus), share, self.form("Cancel bonus", [
+            ("Type CANCEL to confirm", text_input(limit=6)),
+        ], cancel, style=discord.ButtonStyle.danger))
+
+    def timed_bonus_form(self, db, bonus=None):
+        defaults = bonus or {}
+
+        def time_input(key):
+            value = defaults.get(key)
+            return ui.TextInput(
+                default=value.astimezone(UTC).strftime("%Y-%m-%d %H:%M") if value is not None else None,
+                placeholder="YYYY-MM-DD HH:MM [America/New_York]", max_length=100,
+            )
+
+        async def save(event, name, description, amount, starts_at, ends_at):
+            name, description = " ".join(name.split()), description.strip()
+            if not name or not description:
+                raise ValueError("Enter a title and description for the bonus.")
+            amount = integer(amount, "Payout", minimum=1, maximum=MAX_CURRENCY_BALANCE)
+            starts_at, ends_at = timed_bonus_time(starts_at), timed_bonus_time(ends_at)
+            if ends_at <= starts_at or ends_at <= discord.utils.utcnow():
+                raise ValueError("The closing time must be after the opening time and in the future.")
+            if not await db.save_timed_bonus(self.bonus_id, name, description, amount, starts_at, ends_at):
+                raise ValueError("This bonus is no longer available to edit.")
+            return "Bonus saved."
+
+        return self.form("Edit bonus" if bonus else "Create bonus", [
+            ("Title", text_input(defaults.get("title"), limit=TIMED_BONUS_TITLE_LIMIT)),
+            ("Description", text_input(
+                defaults.get("description"), paragraph=True, limit=TIMED_BONUS_DESCRIPTION_LIMIT,
+            )),
+            ("Payout per member", text_input(defaults.get("amount"), limit=19)),
+            ("Opens (UTC unless you enter a zone)", time_input("starts_at")),
+            ("Closes (UTC unless you enter a zone)", time_input("ends_at")),
+        ], save, style=discord.ButtonStyle.primary)
+
+    def timed_bonus_share_form(self, currency, db):
+        async def share(event, channels, roles):
+            settings = currency.settings(self.guild.id)
+            if not settings.get("enabled"):
+                raise ValueError("Enable currency before sharing a bonus.")
+            bonus = await db.timed_bonus(self.bonus_id)
+            if bonus is None or bonus["cancelled"] or bonus["ends_at"] <= discord.utils.utcnow():
+                raise ValueError("Only upcoming or open bonuses can be shared.")
+            channel = await self.share_channel(event.user, channels[0].id, attach_files=False)
+            text = timed_bonus_text(bonus, settings)
+            mentions = NO_MENTIONS
+            if roles:
+                role = log_ping_role(self.guild, roles[0].id, channel)
+                if role is None:
+                    raise ValueError("Choose a role Leonof can ping in the selected channel.")
+                text = f"{role.mention}\n{text}"
+                mentions = discord.AllowedMentions(roles=[role], users=False, everyone=False, replied_user=False)
+            view = message_view(text)
+            view.children[0].add_item(ui.ActionRow(TimedBonusButton(self.guild.id, self.bonus_id)))
+            post = await channel.send(view=view, allowed_mentions=mentions, nonce=event.id)
+            name = title(bonus["title"])
+            await log_activity(self.bot, self.guild, "currency",
+                               f"{event.user.mention} shared {name} in <#{channel.id}>. [Message]({post.jump_url})")
+            return f"Shared **{name}**.\n{post.jump_url}"
+
+        return self.form("Share bonus", [
+            ("Channel", ui.ChannelSelect(channel_types=MESSAGE_CHANNELS)),
+            ("Role to ping (optional)", ui.RoleSelect(min_values=0)),
+        ], share, private_response=True)
 
     async def show_currency(self, interaction):
         settings = self.bot.get_cog("Currency").settings(self.guild.id)
@@ -2430,7 +2585,7 @@ class PanelView(ui.LayoutView):
         badge_form = self.form("Edit Unique badge", [
             ("Unicode emoji (blank to hide)", text_input(badge_emoji or None, limit=32, required=False)),
         ], edit_badge)
-        self.row(currency_form, payday_form, badge_form)
+        self.row(currency_form, payday_form, badge_form, self.link("manage_bonuses"))
         for field, label in (
             ("payday_announcements_channel_id", "Payday announcements"),
             ("shop_announcements_channel_id", "Shop announcements"),

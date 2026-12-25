@@ -35,11 +35,17 @@ class PaidPromptsTest(unittest.IsolatedAsyncioTestCase):
         prompt = {"prompt_id": 6, "message_id": 4, "starts_at": starts, "ends_at": ends,
                   "requirement": "text_and_media"}
         photo = SimpleNamespace(url="https://example.com/photo.png", content_type="image/png")
+        album = "https://imgur.com/a/Example"
+        gifv = discord.Embed.from_dict({
+            "url": album, "type": "gifv",
+            "video": {"url": "https://i.imgur.com/example.mp4", "proxy_url": "https://example.com/video.mp4"},
+        })
 
-        def reply(member, content, *, attachment=photo, bot=False):
+        def reply(member, content, *, attachment=photo, embed=None, bot=False):
             return SimpleNamespace(
                 author=SimpleNamespace(id=member, bot=bot), content=content,
-                attachments=[attachment] if attachment else [], embeds=[], webhook_id=None, is_system=lambda: False,
+                attachments=[attachment] if attachment else [], embeds=[embed] if embed else [],
+                webhook_id=None, is_system=lambda: False,
             )
 
         async def history(**kwargs):
@@ -49,6 +55,8 @@ class PaidPromptsTest(unittest.IsolatedAsyncioTestCase):
             yield reply(13, "https://example.com/photo.png")
             yield reply(14, "Reply removed by moderation")
             yield reply(15, "Bot reply", bot=True)
+            yield reply(16, f"My first game {album}", attachment=None, embed=gifv)
+            yield reply(17, album, attachment=None, embed=gifv)
 
         thread = Mock(spec=discord.Thread)
         thread.history = Mock(side_effect=history)
@@ -60,4 +68,4 @@ class PaidPromptsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await service.settle(guild, prompt))
         thread.history.assert_called_once_with(limit=None, oldest_first=False, after=starts, before=ends)
         db.execute.assert_awaited_once()
-        self.assertEqual(db.execute.await_args.args[1], (1, 6, [11]))
+        self.assertEqual(db.execute.await_args.args[1], (1, 6, [11, 16]))

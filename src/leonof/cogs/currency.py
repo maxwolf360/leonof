@@ -15,7 +15,8 @@ from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owne
 from leonof.collectible_views import ShopBrowseButton
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
-from leonof.messages import message_view
+from leonof.messages import ephemeral, message_view
+from leonof.scheduled_messages import parse_schedule_time
 from leonof.util import LeonofGuildMember, logger
 
 
@@ -36,6 +37,67 @@ def payday_window(reset_hour, time_zone, now):
     if now < reset:
         return (today - timedelta(days=1)).astimezone(UTC), reset
     return reset, (today + timedelta(days=1)).astimezone(UTC)
+
+
+TIMED_BONUS_TITLE_LIMIT = 100
+TIMED_BONUS_DESCRIPTION_LIMIT = 2000
+
+
+def timed_bonus_time(value):
+    local_time, zone_name = parse_schedule_time(value)
+    zoned = local_time.replace(tzinfo=ZoneInfo(zone_name))
+    if zoned.utcoffset() != zoned.replace(fold=1).utcoffset():
+        raise ValueError("That local time falls in a clock change. Enter the time in UTC.")
+    try:
+        return zoned.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("Enter a date that can be converted to UTC.") from None
+
+
+def timed_bonus_status(bonus, now):
+    if bonus["cancelled"]:
+        return "Cancelled"
+    if now < bonus["starts_at"]:
+        return "Upcoming"
+    if now >= bonus["ends_at"]:
+        return "Ended"
+    return "Open"
+
+
+def timed_bonus_text(bonus, settings):
+    title = discord.utils.escape_markdown(bonus["title"])
+    return (
+        f"### {title}\n{bonus['description']}\n\n"
+        f"**Payout:** {amount_label(bonus['amount'], settings)}\n"
+        f"**Opens:** {discord.utils.format_dt(bonus['starts_at'], 'f')}\n"
+        f"**Closes:** {discord.utils.format_dt(bonus['ends_at'], 'f')}"
+    )
+
+
+class TimedBonusButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"leonof:timed-bonus:(?P<guild>[0-9]{1,20}):(?P<bonus>[0-9]{1,19}|all)",
+):
+    def __init__(self, guild_id, bonus_id=None):
+        self.guild_id = guild_id
+        self.bonus_id = bonus_id
+        suffix = "all" if bonus_id is None else str(bonus_id)
+        super().__init__(discord.ui.Button(
+            label="Timed bonuses" if bonus_id is None else "View bonus",
+            style=discord.ButtonStyle.primary if bonus_id is not None else discord.ButtonStyle.secondary,
+            custom_id=f"leonof:timed-bonus:{guild_id}:{suffix}",
+        ))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["guild"]), None if match["bonus"] == "all" else int(match["bonus"]))
+
+    async def callback(self, interaction):
+        panel = interaction.client.get_cog("Panel")
+        if panel is None or interaction.guild_id != self.guild_id or not isinstance(interaction.user, discord.Member):
+            await ephemeral(interaction, "Timed bonuses are unavailable here.")
+            return
+        await panel.open_panel(interaction, "timed_bonuses", bonus_id=self.bonus_id)
 
 
 @dataclass(frozen=True)
@@ -76,9 +138,11 @@ class Currency(commands.Cog):
         self.bot = bot
 
     async def cog_load(self):
+        self.bot.add_dynamic_items(TimedBonusButton)
         self.retry_collectible_roles.start()
 
     async def cog_unload(self):
+        self.bot.remove_dynamic_items(TimedBonusButton)
         self.retry_collectible_roles.cancel()
 
     @tasks.loop(seconds=30)
@@ -233,7 +297,45 @@ class Currency(commands.Cog):
     async def respond_to_payday(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         result = await self.claim_payday(interaction.user)
-        await interaction.edit_original_response(view=message_view(result), allowed_mentions=discord.AllowedMentions.none())
+        view = message_view(result)
+        if interaction.guild_id is not None and self.settings(interaction.guild_id).get("enabled"):
+            view.children[0].add_item(discord.ui.ActionRow(TimedBonusButton(interaction.guild_id)))
+        await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
+
+    async def claim_timed_bonus(self, member, bonus_id):
+        if not isinstance(member, discord.Member) or member.bot:
+            return "Only members of this server can claim timed bonuses."
+        guild = member.guild
+        settings = self.settings(guild.id)
+        if not settings.get("enabled"):
+            return "Currency is disabled in this server."
+
+        db = self.db(guild.id)
+        await self.ensure_wallet(member, db)
+        payment = await db.claim_timed_bonus(bonus_id, member.id)
+        if payment is not None:
+            amount, balance, bonus_title = payment
+            name = discord.utils.escape_markdown(bonus_title)
+            value = amount_label(amount, settings)
+            await log_activity(self.bot, guild, "currency", f"{member.mention} claimed {name} for {value}.")
+            return f"Claimed **{name}** for **{value}**.\n**Wallet balance:** {amount_label(balance, settings)}"
+
+        bonus = await db.timed_bonus(bonus_id, member.id)
+        if bonus is None:
+            return "This bonus is unavailable."
+        if bonus["claimed"]:
+            return "You’ve already claimed this bonus."
+        state = timed_bonus_status(bonus, discord.utils.utcnow())
+        if state == "Upcoming":
+            return f"This bonus opens {discord.utils.format_dt(bonus['starts_at'], 'R')}."
+        if state == "Ended":
+            return "This bonus has ended."
+        if state == "Cancelled":
+            return "This bonus was cancelled."
+        wallet = await db.wallet(member.id)
+        if wallet["balance"] > MAX_CURRENCY_BALANCE - bonus["amount"]:
+            return "Claiming this bonus would exceed your wallet balance limit."
+        return "The bonus could not be claimed. Check its current availability and try again."
 
     async def purchase_quote(self, member, item_id):
         guild_id = member.guild.id

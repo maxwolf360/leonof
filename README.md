@@ -20,6 +20,7 @@ Leonof is a general-purpose Discord bot with reaction roles, welcome messages, m
   - [Paid prompts](#paid-prompts)
   - [Showcase](#showcase)
   - [Currency and shop](#currency-and-shop)
+    - [Timed bonuses](#timed-bonuses)
     - [Collectibles](#collectibles)
     - [Import a series](#import-a-series)
     - [Collectible battles](#collectible-battles)
@@ -162,7 +163,7 @@ Once Leonof is online, the bot owner can run `$globalsync` to register slash com
 - **Publish dashboard** posts shortcuts for the server’s enabled member features. Each shortcut opens its view privately, and **Claim payday** appears when payday is enabled. Publish a new post to pick up shortcut or layout changes.
 - **Publish admin dashboard** posts the admin shortcuts and server icon. Each button checks administrator permission when clicked and opens its view privately. Dismiss the private view to return to the post. Both publishing forms accept optional introductory text, and the buttons work after a restart.
 
-Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and showcase emoji IDs before importing into another server. Selected battle collections must already exist in the destination server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, scheduled posts, reaction role groups, showcase history, and battle results.
+Use **Export settings** for a JSON backup of feature settings. **Import settings** can restore all included features or a selection. Edit channel, role, and showcase emoji IDs before importing into another server. Selected battle collections must already exist in the destination server. Review the changes and resolved references, then choose **Apply settings**. Omitted settings keep their values. The backup excludes member data, collectibles, timed bonuses, scheduled posts, reaction role groups, showcase history, and battle results.
 
 If a moderation list exceeds the dashboard’s field limit, the export names the omitted field. When the link policy or content blocklist is incomplete, the destination keeps all settings for those rules and keeps its moderation switch. Copy omitted rules manually in the destination server’s admin dashboard and shorten each list to fit.
 
@@ -223,7 +224,7 @@ Turning the feature off pauses delivery across the server. On re-enable, recurri
 
 Enable **Currency and shop** and **Paid prompts** in **Feature switches**. Set the channel and reply window in **Edit prompt delivery**. In **Edit prompt schedule**, choose how many weeks between posts, which weekdays are allowed, and the daily posting hours and time zone. Leonof saves one random time per period and skips missed posting windows.
 
-Use **Add prompt** to enter the text, reply requirement, participation payout, and optional winner prize. Choose any reply, text, an image or video, or text plus an image or video. Media follows the showcase rules. A winner prize can be currency, a collectible, or both. Open a queued prompt to preview, edit, remove, or move it to the front.
+Use **Add prompt** to enter the text, reply requirement, participation payout, and optional winner prize. Choose any reply, text, an image or video, or text plus an image or video. Media follows the same rules as activity awards and the showcase. A winner prize can be currency, a collectible, or both. Open a queued prompt to preview, edit, remove, or move it to the front. Use **Edit title** to set the heading on the prompt and its result. A blank title uses **Paid prompt**.
 
 Members can find an active prompt from **Paid prompts** under **Currency** on the dashboard, or reply in the Discord thread attached to the prompt. At the deadline, Leonof checks for qualifying replies that are still present and pass moderation. Each qualifying member receives the participation payout once. The result appears on the original post, and payouts appear in **My wallet**.
 
@@ -261,6 +262,14 @@ Turning off **Currency and shop** hides its sections on the private dashboard an
 - **Activity points for full bonus** adds up to five currency units based on points earned in the previous payday window. Leonof rounds down to whole units. With a threshold of 50, 30 points earn three units and 50 or more earn five. A threshold of zero turns off the bonus.
 - **Payday announcements** and **Shop announcements** are optional channel settings for claims and purchases. Both the private payday confirmation and the announcement show base pay and the activity bonus. The private confirmation also shows your wallet balance. Purchase posts show the collectible with its owner badge when Leonof can attach the artwork. For a collectible in a series, **Shop this series** opens that series in the shop.
 - Open **My wallet** with `/wallet` or from the dashboard to see your balance and transactions. **Gift currency** sends a whole amount to another member after confirmation. Administrators can use **Adjust currency** to add or remove currency.
+
+#### Timed bonuses
+
+Open **Currency and shop → Timed bonuses** in `/admin` and choose **Create bonus**. Enter the title, description, payout per member, and opening and closing times. Use `YYYY-MM-DD HH:MM` in UTC, or add a time zone such as `America/New_York`. For example, `2026-12-25 00:00 America/New_York` through `2027-01-02 00:00 America/New_York` includes all of New Year’s Day.
+
+Choose **Share bonus** to post an upcoming or open bonus in a channel, with an optional role ping. **View bonus** opens the current details even if the bonus was edited after the post. You can also edit or cancel a bonus from the same admin page. Cancelling closes claims immediately and keeps prior payouts in wallet history.
+
+Members can claim each bonus once from **Timed bonuses** in `/wallet`, from `/payday`, or through a shared post. Claims open at the opening time and close at the closing time. Currency must be enabled. Timed bonuses work even if the daily payday allowance is zero.
 
 #### Collectibles
 

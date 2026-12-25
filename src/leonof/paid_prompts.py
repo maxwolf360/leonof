@@ -22,6 +22,7 @@ PROMPT_REQUIREMENTS = {
     "media": "Image or video",
     "text_and_media": "Text plus an image or video",
 }
+PROMPT_TITLE_LIMIT = 100
 DEFAULT_PROMPT_SETTINGS = {
     "enabled": False, "channel_id": None, "cadence_weeks": 1, "posting_days": [1, 2, 3],
     "window_start": time(12), "window_end": time(20), "time_zone": "UTC", "reply_hours": 24, "next_at": None,
@@ -95,10 +96,11 @@ def prompt_details(prompt, settings):
 
 
 def prompt_post(prompt, settings):
+    title = discord.utils.escape_markdown(prompt["title"]) if prompt["title"] else "Paid prompt"
     details = prompt_details(prompt, settings)
     ends = prompt["ends_at"]
     if prompt["state"] != "closed":
-        return f"## Paid prompt\n{details}\n\nReply in the thread before {discord.utils.format_dt(ends, 'F')}."
+        return f"## {title}\n{details}\n\nReply in the thread before {discord.utils.format_dt(ends, 'F')}."
 
     results = [f"**Qualifying participants:** {prompt['participants']:,}"]
     if prompt["participation_currency"]:
@@ -107,15 +109,16 @@ def prompt_post(prompt, settings):
         prizes = []
         if amount := prompt["winner_currency_paid"]:
             prizes.append(amount_label(amount, settings))
-        if title := prompt["prize_title"]:
-            prizes.append(f"**{discord.utils.escape_markdown(title)}**")
+        if prize_title := prompt["prize_title"]:
+            prizes.append(f"**{discord.utils.escape_markdown(prize_title)}**")
         if prizes:
             results.append(f"**Draw winner:** <@{prompt['winner_id']}> received {' and '.join(prizes)}.")
         else:
             results.append("**Draw:** No prize awarded.")
         if prompt["collectible_draw"] and not prompt["prize_title"] and prizes:
             results.append("No collectible could be awarded.")
-    return f"## Paid prompt closed\n{details}\n\n" + "\n".join(results)
+    heading = f"{title} (closed)" if prompt["title"] else "Paid prompt closed"
+    return f"## {heading}\n{details}\n\n" + "\n".join(results)
 
 
 class PaidPrompts:
@@ -180,6 +183,17 @@ class PaidPrompts:
                    SELECT max(queue_priority) FROM paid_prompts WHERE guild_id = %s AND state = 'queued'
                ) WHERE guild_id = %s AND prompt_id = %s AND state = 'queued'""",
             (guild_id, guild_id, prompt_id),
+        )
+        if not cur.rowcount:
+            raise ValueError("That prompt is no longer queued.")
+
+    async def set_title(self, guild_id, prompt_id, title):
+        title = title.strip()
+        if len(title.splitlines()) > 1 or len(title) > PROMPT_TITLE_LIMIT:
+            raise ValueError(f"Use one line of up to {PROMPT_TITLE_LIMIT} characters.")
+        cur = await self.db.execute(
+            "UPDATE paid_prompts SET title = %s WHERE guild_id = %s AND prompt_id = %s AND state = 'queued'",
+            (title or None, guild_id, prompt_id),
         )
         if not cur.rowcount:
             raise ValueError("That prompt is no longer queued.")
@@ -341,7 +355,8 @@ class PaidPrompts:
             if post is None:
                 post = await channel.fetch_message(prompt["message_id"])
             if not post.flags.has_thread:
-                await post.create_thread(name=prompt["body"].splitlines()[0][:100], auto_archive_duration=10080)
+                name = prompt["title"] or prompt["body"].splitlines()[0][:PROMPT_TITLE_LIMIT]
+                await post.create_thread(name=name, auto_archive_duration=10080)
         except DISCORD_ERRORS as error:
             await self.fail(guild, prompt, "Could not open the reply thread", error)
             return
