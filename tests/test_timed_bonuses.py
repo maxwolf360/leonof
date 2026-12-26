@@ -66,6 +66,54 @@ class TimedBonusesTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Holiday bonus: 10 coins", message)
             self.assertIn("New year bonus: 8 coins", message)
 
+    async def test_admin_grant_confirms_the_selected_member_and_pays_the_reviewed_amount(self):
+        channel = Mock(spec=discord.TextChannel, send=AsyncMock())
+        guild = SimpleNamespace(id=1, fetch_member=AsyncMock(), get_channel=Mock(return_value=channel))
+        member = Mock(spec=discord.Member, guild=guild, id=2, bot=False, mention="<@2>")
+        guild.fetch_member.return_value = member
+        admin = SimpleNamespace(id=3, mention="<@3>")
+        interaction = SimpleNamespace(
+            guild=guild, guild_id=guild.id, user=admin, created_at=discord.utils.utcnow(),
+            permissions=discord.Permissions(administrator=True),
+            response=SimpleNamespace(send_modal=AsyncMock()),
+        )
+        settings = {"enabled": True, "symbol": "coins", "payday_announcements_channel_id": 4}
+        bot = SimpleNamespace(guild_settings={1: {"currency": SimpleNamespace(settings=settings)}})
+        currency = Currency(bot)
+        db = SimpleNamespace(
+            timed_bonus=AsyncMock(return_value={
+                "claimed": False, "cancelled": False, "title": "Holiday bonus", "amount": 10,
+            }),
+            claim_timed_bonus=AsyncMock(return_value=(10, 25, "Holiday bonus")),
+        )
+        currency.db = Mock(return_value=db)
+        currency.ensure_wallet = AsyncMock()
+        view = PanelView(SimpleNamespace(bot=bot), interaction, "manage_bonuses", bonus_id=5)
+        await view.timed_bonus_grant_form(currency, db)(interaction, [member])
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertIn("10 coins", modal.children[0].content)
+        db.claim_timed_bonus.assert_not_awaited()
+
+        async def apply_change(event, action, *, private_response):
+            self.assertTrue(private_response)
+            return await action()
+
+        view.change = apply_change
+        interaction.permissions.administrator = False
+        interaction.response.is_done = lambda: False
+        interaction.response.send_message = AsyncMock()
+        self.assertFalse(await modal.interaction_check(interaction))
+        db.claim_timed_bonus.assert_not_awaited()
+
+        interaction.permissions.administrator = True
+        self.assertTrue(await modal.interaction_check(interaction))
+        await modal.submit(interaction, "GRANT")
+        guild.fetch_member.assert_awaited_once_with(2)
+        db.claim_timed_bonus.assert_awaited_once_with(5, 2, grant_amount=10)
+        post = channel.send.await_args.kwargs
+        self.assertEqual(post["allowed_mentions"].to_dict(), {"parse": []})
+        self.assertIn("<@2> received **10 coins** from **Holiday bonus**", post["view"].children[0].children[0].content)
+
     async def test_revert_confirmation_targets_the_reviewed_claim_and_rechecks_admin_permission(self):
         guild = SimpleNamespace(id=1)
         member = Mock(spec=discord.Member, guild=guild, id=2, mention="<@2>")

@@ -189,7 +189,7 @@ class Currency(commands.Cog):
 
     async def announce_activity(
         self, member, amount, *, purchase=None, activity_bonus=0, series_bonus=None,
-        timed_bonus_title=None, timed_bonuses=(),
+        timed_bonus_title=None, timed_bonuses=(), timed_bonus_granted=False,
     ):
         guild = member.guild
         settings = self.settings(guild.id)
@@ -211,7 +211,10 @@ class Currency(commands.Cog):
                             f"{payday_breakdown(amount, activity_bonus, settings, timed_bonuses=timed_bonuses)}")
                 else:
                     name = discord.utils.escape_markdown(timed_bonus_title)
-                    text = f"💰 {member.mention} claimed **{name}** for **{value}**!"
+                    if timed_bonus_granted:
+                        text = f"💰 {member.mention} received **{value}** from **{name}**!"
+                    else:
+                        text = f"💰 {member.mention} claimed **{name}** for **{value}**!"
             else:
                 items = await self.db(guild.id).items(member.id, owned_only=True, item_id=purchase.item_id)
                 item = items[0] if items else {}
@@ -324,40 +327,66 @@ class Currency(commands.Cog):
         await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
 
     async def claim_timed_bonus(self, member, bonus_id):
+        try:
+            return await self._pay_timed_bonus(member, bonus_id)
+        except ValueError as error:
+            return str(error)
+
+    async def grant_timed_bonus(self, guild, bonus_id, member_id, amount, *, actor):
+        try:
+            member = await guild.fetch_member(member_id)
+        except discord.NotFound:
+            raise ValueError("That member is no longer in this server.") from None
+        return await self._pay_timed_bonus(member, bonus_id, actor=actor, grant_amount=amount)
+
+    async def _pay_timed_bonus(self, member, bonus_id, *, actor=None, grant_amount=None):
         if not isinstance(member, discord.Member) or member.bot:
-            return "Only members of this server can claim timed bonuses."
+            raise ValueError("Only members of this server can claim timed bonuses.")
         guild = member.guild
         settings = self.settings(guild.id)
         if not settings.get("enabled"):
-            return "Currency is disabled in this server."
+            raise ValueError("Currency is disabled in this server.")
 
         db = self.db(guild.id)
         await self.ensure_wallet(member, db)
-        payment = await db.claim_timed_bonus(bonus_id, member.id)
+        payment = await db.claim_timed_bonus(bonus_id, member.id, grant_amount=grant_amount)
         if payment is not None:
             amount, balance, bonus_title = payment
             name = discord.utils.escape_markdown(bonus_title)
             value = amount_label(amount, settings)
-            await log_activity(self.bot, guild, "currency", f"{member.mention} claimed {name} for {value}.")
-            await self.announce_activity(member, amount, timed_bonus_title=bonus_title)
-            return f"Claimed **{name}** for **{value}**.\n**Wallet balance:** {amount_label(balance, settings)}"
+            if actor is None:
+                activity = f"{member.mention} claimed {name} for {value}."
+                receipt = f"Claimed **{name}** for **{value}**."
+            else:
+                activity = f"{actor.mention} granted {name} ({value}) to {member.mention}."
+                receipt = f"Granted **{value}** to {member.mention} for **{name}**."
+            await log_activity(self.bot, guild, "currency", activity)
+            await self.announce_activity(
+                member, amount, timed_bonus_title=bonus_title, timed_bonus_granted=actor is not None,
+            )
+            return f"{receipt}\n**Wallet balance:** {amount_label(balance, settings)}"
 
         bonus = await db.timed_bonus(bonus_id, member.id)
         if bonus is None:
-            return "This bonus is unavailable."
+            raise ValueError("This bonus is unavailable.")
         if bonus["claimed"]:
-            return "You’ve already claimed this bonus."
+            raise ValueError("You’ve already claimed this bonus." if actor is None
+                             else "That member has already received this bonus.")
         state = timed_bonus_status(bonus, discord.utils.utcnow())
-        if state == "Upcoming":
-            return f"This bonus opens {discord.utils.format_dt(bonus['starts_at'], 'R')}."
-        if state == "Ended":
-            return "This bonus has ended."
         if state == "Cancelled":
-            return "This bonus was cancelled."
+            raise ValueError("This bonus was cancelled.")
+        if grant_amount is None:
+            if state == "Upcoming":
+                raise ValueError(f"This bonus opens {discord.utils.format_dt(bonus['starts_at'], 'R')}.")
+            if state == "Ended":
+                raise ValueError("This bonus has ended.")
+        elif bonus["amount"] != grant_amount:
+            raise ValueError("The payout changed. Select the member again to review the new amount.")
         wallet = await db.wallet(member.id)
         if wallet["balance"] > MAX_CURRENCY_BALANCE - bonus["amount"]:
-            return "Claiming this bonus would exceed your wallet balance limit."
-        return "The bonus could not be claimed. Check its current availability and try again."
+            owner = "your" if actor is None else "the member’s"
+            raise ValueError(f"This payout would exceed {owner} wallet balance limit.")
+        raise ValueError("The bonus could not be paid. Check its current availability and try again.")
 
     async def revert_claim(self, guild, member_id, claim_id, *, actor, bonus_id=None):
         try:

@@ -274,6 +274,8 @@ Claiming payday also collects open, unclaimed timed bonuses. Eligibility uses th
 
 Leonof reports timed bonus payouts in the configured **Payday announcements** channel. Bonuses collected with payday appear in the same announcement.
 
+To pay a bonus on a member’s behalf, open the bonus in `/admin` and use **Choose a member to grant this bonus**. Confirm **Grant bonus** to credit their wallet and record the claim. Admins can grant bonuses before or after the claim window for bonuses that haven’t been cancelled. You can undo the grant using the same steps as any other claim.
+
 To undo a claim, open the bonus in `/admin` and select the member under **Choose a member to revert their bonus claim**. Confirm **Revert bonus claim** to deduct the original payout and record the reversal in wallet history. The member can claim again while the bonus is open. If their balance is below the original payout, the claim stays in place.
 
 #### Collectibles

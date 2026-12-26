@@ -2465,6 +2465,9 @@ class PanelView(ui.LayoutView):
         if bonus["cancelled"]:
             return
 
+        grant = ui.UserSelect(placeholder="Choose a member to grant this bonus", disabled=not settings.get("enabled"))
+        self.select(grant, self.timed_bonus_grant_form(currency, db))
+
         async def cancel(event, confirmation):
             if confirmation.strip().casefold() != "cancel":
                 raise ValueError("Type CANCEL to cancel this bonus.")
@@ -2477,6 +2480,44 @@ class PanelView(ui.LayoutView):
         self.row(self.timed_bonus_form(db, bonus), share, self.form("Cancel bonus", [
             ("Type CANCEL to confirm", text_input(limit=6)),
         ], cancel, style=discord.ButtonStyle.danger))
+
+    def timed_bonus_grant_form(self, currency, db):
+        async def select(event, members):
+            if not await self.interaction_check(event):
+                return
+            member = members[0]
+            if not isinstance(member, discord.Member) or member.guild.id != self.guild.id or member.bot:
+                await ephemeral(event, "Choose a member of this server who can claim bonuses.")
+                return
+            settings = currency.settings(self.guild.id)
+            if not settings.get("enabled"):
+                await ephemeral(event, "Enable currency to grant bonuses.")
+                return
+            bonus = await db.timed_bonus(self.bonus_id, member.id)
+            if bonus is None or bonus["cancelled"]:
+                await ephemeral(event, "This bonus is unavailable to grant.")
+                return
+            if bonus["claimed"]:
+                await ephemeral(event, "That member has already received this bonus.")
+                return
+            amount = bonus["amount"]
+            value = amount_label(amount, settings)
+
+            async def grant(submission, confirmation):
+                if confirmation.strip().casefold() != "grant":
+                    raise ValueError("Type GRANT to confirm.")
+                return await currency.grant_timed_bonus(
+                    self.guild, self.bonus_id, member.id, amount, actor=submission.user,
+                )
+
+            summary = (f"Pay **{value}** to {member.mention} for **{title(bonus['title'])}**. "
+                       "This counts as their claim.")
+            form = self.form("Grant bonus", [
+                ("Type GRANT to confirm", text_input(limit=5)),
+            ], grant, summary=summary, style=discord.ButtonStyle.primary, private_response=True)
+            await form.callback(event)
+
+        return select
 
     async def show_payday_revert(self, interaction):
         currency = self.bot.get_cog("Currency")

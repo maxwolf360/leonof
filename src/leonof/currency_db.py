@@ -243,14 +243,16 @@ class DbCurrency:
         )
         return bool(cur.rowcount)
 
-    async def claim_timed_bonus(self, bonus_id, member_id):
+    async def claim_timed_bonus(self, bonus_id, member_id, *, grant_amount=None):
         try:
             cur = await self.db.execute(
                 """WITH eligible AS MATERIALIZED (
                        SELECT bonus.* FROM timed_bonuses AS bonus JOIN currency_settings AS settings USING (guild_id)
                        WHERE bonus.guild_id = %(guild_id)s AND bonus.bonus_id = %(bonus_id)s
                          AND settings.enabled AND NOT bonus.cancelled
-                         AND statement_timestamp() >= bonus.starts_at AND statement_timestamp() < bonus.ends_at
+                         AND ((%(grant_amount)s::bigint IS NULL
+                               AND statement_timestamp() >= bonus.starts_at AND statement_timestamp() < bonus.ends_at)
+                              OR bonus.amount = %(grant_amount)s)
                          AND NOT EXISTS (
                              SELECT 1 FROM currency_transactions AS entry
                              WHERE (entry.guild_id, entry.timed_bonus_id, entry.member_id)
@@ -270,7 +272,7 @@ class DbCurrency:
                        SELECT guild_id, member_id, amount, 'timed_bonus', bonus_id FROM paid
                    ) SELECT amount, balance, title FROM paid""",
                 {"guild_id": self.guild_id, "bonus_id": bonus_id, "member_id": member_id,
-                 "limit": MAX_CURRENCY_BALANCE},
+                 "limit": MAX_CURRENCY_BALANCE, "grant_amount": grant_amount},
             )
         except UniqueViolation as error:
             if error.diag.constraint_name != "currency_transactions_timed_bonus":
