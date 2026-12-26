@@ -12,7 +12,7 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
 from leonof.activity_log import log_activity
 from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image
-from leonof.collectible_views import ShopBrowseButton
+from leonof.collectible_views import ShopBrowseButton, collectible_gallery
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
 from leonof.messages import ephemeral, message_view
@@ -203,7 +203,7 @@ class Currency(commands.Cog):
             if not isinstance(channel, discord.TextChannel):
                 raise ValueError("Choose a text or announcement channel.")
             value = amount_label(amount, settings)
-            thumbnail = None
+            artwork = None
             browse = None
             if purchase is None:
                 if timed_bonus_title is None:
@@ -236,13 +236,15 @@ class Currency(commands.Cog):
                             budget=min(guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET),
                         )
                         if isinstance(image, discord.File):
-                            thumbnail = image
+                            artwork = image
                     except Exception:
                         logger.exception(f"Could not render purchase artwork for item {purchase.item_id} in guild {guild.id}")
-            view = message_view(text, thumbnail=thumbnail)
+            view = message_view(text)
+            if artwork is not None and purchase is not None:
+                view.children[0].add_item(collectible_gallery(artwork, purchase.title))
             if browse is not None:
                 view.children[0].add_item(discord.ui.ActionRow(browse))
-            await channel.send(view=view, file=thumbnail, allowed_mentions=discord.AllowedMentions.none())
+            await channel.send(view=view, file=artwork, allowed_mentions=discord.AllowedMentions.none())
         except Exception:
             logger.exception(f"Could not post a currency announcement to channel {channel_id} in guild {guild.id}")
 

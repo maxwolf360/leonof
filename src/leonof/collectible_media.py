@@ -1,7 +1,10 @@
 import asyncio
+from collections import OrderedDict
 from functools import lru_cache
+from heapq import nsmallest
 from io import BytesIO
 from mimetypes import guess_extension
+from threading import Lock
 
 import discord
 from PIL import Image, ImageDraw
@@ -9,7 +12,7 @@ from PIL import Image, ImageDraw
 from leonof.collectibles import (
     ARTWORK_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, MAX_ARTWORK_PIXELS, SERIES_PREVIEW_CELL,
     card_font, collectible_id, encode_artwork, render_collectible_artwork, render_collectible_face,
-    render_series_preview, shop_series_stack,
+    render_series_preview, series_fan_offsets, shop_series_stack,
 )
 from leonof.media import media_path, read_media, save_media
 from leonof.util import logger
@@ -18,6 +21,38 @@ from leonof.util import logger
 # Leave room for components and multipart overhead within Discord's message limit.
 COLLECTIBLE_UPLOAD_BUDGET = 24 * 1024 * 1024
 IMAGE_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
+
+
+class _RenderedArtworkCache:
+    def __init__(self, byte_limit=16 * 1024 * 1024, entry_limit=128):
+        self.entries = OrderedDict()
+        self.byte_limit = byte_limit
+        self.entry_limit = entry_limit
+        self.size = 0
+        self.lock = Lock()
+
+    def get(self, key):
+        with self.lock:
+            data = self.entries.get(key)
+            if data is not None:
+                self.entries.move_to_end(key)
+            return data
+
+    def put(self, key, data):
+        if len(data) > self.byte_limit:
+            return
+        with self.lock:
+            previous = self.entries.pop(key, None)
+            if previous is not None:
+                self.size -= len(previous)
+            self.entries[key] = data
+            self.size += len(data)
+            while self.size > self.byte_limit or len(self.entries) > self.entry_limit:
+                _, evicted = self.entries.popitem(last=False)
+                self.size -= len(evicted)
+
+
+_rendered_artwork = _RenderedArtworkCache()
 
 
 def collectible_image_extension(data, *, zip_import=False):
@@ -64,21 +99,37 @@ def artwork_options(item):
 
 async def load_collectible_image(
     media_dir, guild_id, item, owner=None, *, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
-    budget=COLLECTIBLE_UPLOAD_BUDGET, shop_preview=False, detail=False,
+    budget=COLLECTIBLE_UPLOAD_BUDGET, shop_preview=False, collection_preview=False, detail=False,
 ):
     if budget <= 0:
         return None
 
     def prepare():
         key = item["image"]
-        image = read_media(media_dir, guild_id, key)
+        path = media_path(media_dir, guild_id, key)
+        source = path.stat()
         stem = f"collectible-{item['item_id']}"
+        filename = f"{stem}.{ARTWORK_FORMAT.lower()}"
+        label = collectible_id(item)
+        options = artwork_options(item)
+        # A tight upload budget can change the encoded image. Keep that variant separate.
+        cache_key = (
+            path, source.st_mtime_ns, source.st_ctime_ns, source.st_size, label, tuple(owner) if owner else None,
+            unique, unique_emoji, shop_preview, collection_preview, detail, budget, tuple(options.items()),
+        )
+        cached = _rendered_artwork.get(cache_key)
+        if cached is not None:
+            return discord.File(BytesIO(cached), filename=filename)
+
+        image = path.read_bytes()
         rendered = render_collectible_artwork(
-            image, collectible_id(item), owner, unique=unique, unique_emoji=unique_emoji,
-            shop_preview=shop_preview, detail=detail, budget=budget, **artwork_options(item),
+            image, label, owner, unique=unique, unique_emoji=unique_emoji,
+            shop_preview=shop_preview, collection_preview=collection_preview, detail=detail, budget=budget,
+            **options,
         )
         if rendered is not None and len(rendered) <= budget:
-            return discord.File(BytesIO(rendered), filename=f"{stem}.{ARTWORK_FORMAT.lower()}")
+            _rendered_artwork.put(cache_key, rendered)
+            return discord.File(BytesIO(rendered), filename=filename)
         if owner is None and rendered is None and len(image) <= budget:
             return discord.File(BytesIO(image), filename=f"{stem}.{key.rsplit('.', 1)[1]}")
         return None
@@ -98,12 +149,14 @@ def collectible_original(media_dir, guild_id, item, *, budget):
     return discord.File(path, filename=filename, description=item["title"])
 
 
-def composite_card(media_dir, guild_id, item, *, size, unique_emoji):
+def composite_card(media_dir, guild_id, item, *, size, unique_emoji, extra_rotation=0):
     width = min(size[0], size[1] * 5 // 7)
+    options = artwork_options(item)
+    options["rotation"] += extra_rotation
     image = render_collectible_face(
         read_media(media_dir, guild_id, item["image"]), collectible_id(item), item.get("owner"),
         unique=item.get("unique_series", False), unique_emoji=unique_emoji,
-        size=size, portrait_size=(width, width * 7 // 5), still=True, **artwork_options(item),
+        size=size, portrait_size=(width, width * 7 // 5), still=True, **options,
     )
     if image is not None:
         image.thumbnail(size, Image.Resampling.LANCZOS)
@@ -114,10 +167,11 @@ async def load_series_preview(media_dir, guild_id, items, *, unique_emoji, budge
     def prepare():
         width, height = SERIES_PREVIEW_CELL
         thumbnails = []
-        for item in items:
+        offsets = series_fan_offsets(len(items)) if layout == "fan" else (0,) * len(items)
+        for item, offset in zip(items, offsets):
             try:
                 image = composite_card(media_dir, guild_id, item, size=(width - 24, height - 24),
-                                       unique_emoji=unique_emoji)
+                                       unique_emoji=unique_emoji, extra_rotation=16 * offset)
             except (OSError, ValueError, Image.DecompressionBombError):
                 image = None
             if image is None:
@@ -138,7 +192,7 @@ def render_shop_series_preview(media_dir, guild_id, sources):
 
 
 async def load_shop_series_preview(media_dir, guild_id, items):
-    selected = sorted(items, key=lambda item: item["collectible_number"])[:3]
+    selected = nsmallest(3, items, key=lambda item: item["collectible_number"])
     if not selected:
         return None
     sources = tuple(

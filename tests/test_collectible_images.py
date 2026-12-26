@@ -14,10 +14,10 @@ from PIL import Image, features
 
 from leonof.cogs.currency import Currency, Purchase
 from leonof.cogs.panel import Panel, PanelView
-from leonof.collectible_media import collectible_owner
+from leonof.collectible_media import collectible_owner, load_collectible_image
 from leonof.collectible_views import ShopBrowseButton
 from leonof.collectibles import collectible_id, render_collectible_artwork, tilt_artwork
-from leonof.media import read_media
+from leonof.media import read_media, save_media
 
 
 class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
@@ -37,16 +37,25 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(shadowed.width, size[0])
             self.assertGreater(shadowed.height, size[1])
 
-    def test_perspective_tilt_keeps_antialiased_edges(self):
+    def test_tilt_and_rotation_keep_antialiased_edges(self):
         source = Image.new("RGBA", (96, 128), "white")
-        for rotation in (0, 12):
-            with self.subTest(rotation=rotation):
-                alpha = tilt_artwork(source, 14, -17, rotation=rotation).getchannel("A")
+        for tilt_x, tilt_y, rotation in ((14, -17, 0), (14, -17, 12), (0, 0, 28)):
+            with self.subTest(tilt_x=tilt_x, tilt_y=tilt_y, rotation=rotation):
+                alpha = tilt_artwork(source, tilt_x, tilt_y, rotation=rotation).getchannel("A")
                 left, top, right, bottom = alpha.getbbox()
                 self.assertGreater(min(left, top, alpha.width - right, alpha.height - bottom), 0)
                 middle = alpha.crop((0, alpha.height // 3, alpha.width, 2 * alpha.height // 3))
                 histogram = middle.histogram()
                 self.assertGreater(sum(histogram[32:224]), middle.height // 2)
+
+    def test_zoomed_portrait_uses_the_larger_bound_without_upscaling(self):
+        for size, expected in (((1800, 2400), (1500, 2100)), ((600, 840), (600, 840))):
+            with self.subTest(size=size):
+                source = io.BytesIO()
+                Image.new("RGB", size, "gold").save(source, "JPEG")
+                data = render_collectible_artwork(source.getvalue(), detail=True, crop=True, drop_shadow=False)
+                with Image.open(io.BytesIO(data)) as rendered:
+                    self.assertEqual(rendered.size, expected)
 
     def test_owner_badge_renders_display_name_emoji_in_color(self):
         source = io.BytesIO()
@@ -74,7 +83,7 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_uploaded_media_renders_at_the_size_for_each_view(self):
         artwork = io.BytesIO()
-        Image.new("RGB", (800, 1200), "gold").save(artwork, format="JPEG")
+        Image.new("RGB", (960, 1440), "gold").save(artwork, format="JPEG")
         image_bytes = artwork.getvalue()
         viewer = SimpleNamespace(id=11, display_name="Collector", name="collector.11")
         guild = SimpleNamespace(id=30)
@@ -97,28 +106,55 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         expected_format = "WEBP" if features.check("webp") else "PNG"
         with handle_message_parameters(view=view, attachments=view.image_files) as request:
             payload = json.loads(request.multipart[0]["value"])
-            section = next(component for component in payload["components"][0]["components"]
-                           if component["type"] == discord.ComponentType.section.value)
-            self.assertEqual(section["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
+            gallery = next(component for component in payload["components"][0]["components"]
+                           if component["type"] == discord.ComponentType.media_gallery.value)
+            self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{request.files[0].filename}")
             expected = await asyncio.to_thread(
                 render_collectible_artwork, image_bytes, collectible_id(item), collectible_owner(viewer),
                 name=item["title"], gloss=70, tilt_x=-8, tilt_y=14, drop_shadow=False, rotation=-12,
+                collection_preview=True,
             )
             self.assertEqual(request.files[0].fp.getvalue(), expected)
             with Image.open(request.files[0].fp) as rendered:
                 self.assertEqual((rendered.format, rendered.mode), (expected_format, "RGBA"))
 
-        for crop, size in ((False, (512, 768)), (True, (550, 770))):
-            with self.subTest(crop=crop):
-                shop = PanelView(view.cog, interaction, "shop")
-                shop_item = dict(item, crop_artwork=crop, gloss=0, tilt_x=0, tilt_y=0, rotation=0)
-                await shop.show_item(shop_item, "Collectible", None, None, 0)
-                image, = shop.image_files
+        for page, crop, size in (
+            ("shop", False, (512, 768)), ("shop", True, (550, 770)),
+            ("collection", False, (853, 1280)), ("collection", True, (850, 1190)),
+        ):
+            with self.subTest(page=page, crop=crop):
+                panel = PanelView(view.cog, interaction, page)
+                preview_item = dict(item, crop_artwork=crop, gloss=0, tilt_x=0, tilt_y=0, rotation=0)
+                await panel.show_item(preview_item, "Collectible", None, None, 0)
+                image, = panel.image_files
                 try:
                     with Image.open(image.fp) as rendered:
                         self.assertEqual(rendered.size, size)
                 finally:
                     image.close()
+
+    async def test_repeat_artwork_reuses_encoded_bytes_and_respects_render_inputs(self):
+        media_dir = Path(self.enterContext(TemporaryDirectory()))
+        source = io.BytesIO()
+        Image.new("RGB", (80, 100), "green").save(source, "PNG")
+        media_key = save_media(media_dir, 30, source.getvalue(), ".png")
+        item = {"item_id": 1, "image": media_key, "title": "First"}
+        owner = ("@Collector", "collector", "ID 11")
+
+        async def render(target, *, budget=1024 * 1024):
+            file = await load_collectible_image(media_dir, 30, target, owner, collection_preview=True, budget=budget)
+            try:
+                return file.fp.getvalue()
+            finally:
+                file.close()
+
+        with patch("leonof.collectible_media.render_collectible_artwork", wraps=render_collectible_artwork) as draw:
+            initial = await render(item)
+            self.assertEqual(await render(item), initial)
+            draw.assert_called_once()
+            self.assertNotEqual(await render(item | {"title": "Updated"}), initial)
+            self.assertEqual(await render(item, budget=len(initial)), initial)
+            self.assertEqual(draw.call_count, 3)
 
     async def test_view_original_sends_exact_bytes_after_a_guild_scoped_lookup(self):
         artwork = io.BytesIO()
@@ -228,13 +264,14 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((button.scope, button.key), ("series", series_key))
         with handle_message_parameters(**destination.send.await_args.kwargs) as request:
             payload = json.loads(request.multipart[0]["value"])
-            intro, gap, details, _ = payload["components"][0]["components"]
+            intro, gap, details, gallery, _ = payload["components"][0]["components"]
             self.assertIn(owner.mention, intro["content"])
             self.assertTrue(intro["content"].endswith(f"*{caption}*"))
             self.assertEqual(gap["type"], discord.ComponentType.separator.value)
             self.assertFalse(gap["divider"])
-            self.assertEqual(details["accessory"]["type"], discord.ComponentType.thumbnail.value)
-            self.assertEqual(details["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
+            self.assertEqual(details["type"], discord.ComponentType.text_display.value)
+            self.assertEqual(gallery["type"], discord.ComponentType.media_gallery.value)
+            self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{request.files[0].filename}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
 
         db.items.return_value = []
