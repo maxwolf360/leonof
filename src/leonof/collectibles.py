@@ -5,7 +5,7 @@ from math import ceil, cos, exp, floor, pi, radians, sin
 from xml.sax.saxutils import escape
 
 from emoji import emoji_list
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, features
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 from resvg_py import svg_to_bytes
 
 
@@ -17,6 +17,8 @@ THUMBNAIL_SIZE = (1024, 1024)
 PORTRAIT_SIZE = (700, 980)
 SHOP_THUMBNAIL_SIZE = (768, 768)
 SHOP_PORTRAIT_SIZE = (550, 770)
+DETAIL_SIZE = (1600, 1600)
+DETAIL_PORTRAIT_SIZE = (1000, 1400)
 HORIZONTAL_ALIGNMENT = {"left": 0.0, "center": 0.5, "right": 1.0}
 VERTICAL_ALIGNMENT = {"top": 0.0, "center": 0.5, "bottom": 1.0}
 MAX_ARTWORK_PIXELS = 32_000_000
@@ -35,14 +37,35 @@ def collectible_id(item):
     return None
 
 
-def rounded_mask(size, radius, *, opacity=255):
+@lru_cache(maxsize=64)
+def rounded_corners(radius):
+    # Only the curved corners need supersampling.
+    circle = Image.new("L", (6 * radius, 6 * radius))
+    ImageDraw.Draw(circle).ellipse((0, 0, circle.width - 1, circle.height - 1), fill=255)
+    circle = circle.resize((2 * radius, 2 * radius), Image.Resampling.LANCZOS)
+    return tuple(circle.crop((x, y, x + radius, y + radius)) for y in (0, radius) for x in (0, radius))
+
+
+def rounded_mask(size, radius):
     width, height = size
-    # Draw at 3× resolution so the curved edges have smooth alpha transitions.
-    mask = Image.new("L", (width * 3, height * 3))
-    ImageDraw.Draw(mask).rounded_rectangle(
-        (0, 0, mask.width - 1, mask.height - 1), radius=radius * 3, fill=opacity,
-    )
-    return mask.resize(size, Image.Resampling.LANCZOS)
+    mask = Image.new("L", size, 255)
+    radius = min(radius, width // 2, height // 2)
+    if radius:
+        positions = ((0, 0), (width - radius, 0), (0, height - radius), (width - radius, height - radius))
+        for corner, position in zip(rounded_corners(radius), positions):
+            mask.paste(corner, position)
+    return mask
+
+
+@lru_cache(maxsize=1)
+def inter_font_data():
+    return INTER_FONT.read_bytes()
+
+
+def card_font(size, weight):
+    font = ImageFont.truetype(BytesIO(inter_font_data()), size=max(1, round(size)))
+    font.set_variation_by_axes([14, weight])  # Optical size, weight
+    return font
 
 
 @lru_cache(maxsize=128)
@@ -62,12 +85,14 @@ def badge_emoji_image(value):
         return image.crop(bounds) if bounds else None
 
 
+@lru_cache(maxsize=128)
 def supports_badge_emoji(value):
     icon = badge_emoji_image(value)
     missing = badge_emoji_image("\U0010ffff")
     return icon is not None and (missing is None or (icon.size, icon.tobytes()) != (missing.size, missing.tobytes()))
 
 
+@lru_cache(maxsize=256)
 def badge_text_parts(label):
     parts = []
     offset = 0
@@ -84,7 +109,7 @@ def badge_text_parts(label):
         offset = end
     if offset < len(label) or not parts:
         parts.append(label[offset:])
-    return parts
+    return tuple(parts)
 
 
 def layout_badge_row(parts, font, size):
@@ -108,54 +133,97 @@ def layout_badge_row(parts, font, size):
     return runs, (min(left), min(top), max(right), max(bottom))
 
 
-def draw_badge(overlay, labels, font_size, *, top=False, left_aligned=False, area_width=None, icon=None,
-               subtitle_size=None):
-    margin = round(min(overlay.size) * 0.035)
-    area_width = overlay.width if area_width is None else area_width
-    font_data = INTER_FONT.read_bytes()
-    lines = [badge_text_parts(label) for label in labels]
-    while True:
-        rows = []
-        sizes = (font_size, int(font_size * 0.72), int(font_size * 0.53))
-        if subtitle_size is not None:
-            sizes = (font_size, min(subtitle_size, font_size - 1))
-        for parts, size in zip(lines, sizes):
-            size = max(1, size)
-            font = ImageFont.truetype(BytesIO(font_data), size=size)
-            font.set_variation_by_axes([14, 400 if top else 200])  # Optical size, weight
-            runs, bounds = layout_badge_row(parts, font, size)
-            rows.append((runs, font, bounds))
-        pad_x, pad_y = round(font_size * 0.55), round(font_size * 0.35)
-        gap = round(font_size * 0.2)
-        icon_width = font_size + gap if icon else 0
-        text_width = max(right - left for _, _, (left, _, right, _) in rows)
-        text_height = sum(bottom - upper for _, _, (_, upper, _, bottom) in rows) + gap * (len(rows) - 1)
-        width = text_width + icon_width + 2 * pad_x
-        height = max(text_height, font_size if icon else 0) + 2 * pad_y
-        if (width + 2 * margin <= area_width and height + 2 * margin <= overlay.height) or font_size == 1:
-            break
-        font_size -= 1
+def text_line(text, font):
+    runs, (left, top, right, bottom) = layout_badge_row(badge_text_parts(text), font, font.size)
+    return font, runs, left, top, right - left, bottom - top
 
-    x = margin if left_aligned else overlay.width - margin - width
-    y = margin if top else overlay.height - margin - height
-    badge = Image.new("RGBA", (width, height), (12, 16, 24))
-    badge.putalpha(rounded_mask(badge.size, round(height * 0.3), opacity=175))
-    draw = ImageDraw.Draw(badge)
-    line_y = (height - text_height) // 2
-    for runs, font, (_, upper, right, bottom) in rows:
-        for part, x_offset, y_offset in runs:
-            position = (width - pad_x - right + x_offset, line_y - upper + y_offset)
-            if isinstance(part, str):
-                draw.text(position, part, font=font, anchor="ls", fill="white")
-            else:
-                badge.alpha_composite(part, position)
-        line_y += bottom - upper + gap
+
+def draw_line(image, draw, row, x, y, color):
+    font, runs, left, top, _, _ = row
+    for part, dx, dy in runs:
+        position = (x + dx - left, y + dy - top)
+        if isinstance(part, str):
+            draw.text(position, part, font=font, anchor="ls", fill=color)
+        else:
+            image.alpha_composite(part, position)
+
+
+def draw_badge(art, labels, sizes, weight, *, max_width, right=False, icon=None):
+    edge = min(art.size)
+    margin = round(edge * .053)
+    pad_x, pad_y = round(edge * .0265), round(edge * .0155)
+    gap = max(1, round(edge * .006))
     if icon:
-        symbol = icon.copy()
-        symbol.thumbnail((font_size, font_size), Image.Resampling.LANCZOS)
-        badge.alpha_composite(symbol, (pad_x + (font_size - symbol.width) // 2, (height - symbol.height) // 2))
-    overlay.alpha_composite(badge, (x, y))
-    return font_size
+        icon = icon.copy()
+        icon.thumbnail((max(1, round(edge * .0435)),) * 2, Image.Resampling.LANCZOS)
+    icon_width = icon.width + 2 * gap if icon else 0
+    rows = [text_line(label, card_font(edge * size, weight)) for label, size in zip(labels, sizes)]
+    text_width = max(row[-2] for row in rows)
+    if text_width + 2 * pad_x + icon_width > max_width:
+        scale = max(1, max_width - 2 * pad_x - icon_width) / max(1, text_width)
+        rows = [text_line(label, card_font(edge * size * scale, weight)) for label, size in zip(labels, sizes)]
+        text_width = max(row[-2] for row in rows)
+    text_height = sum(row[-1] for row in rows) + gap * (len(rows) - 1)
+    width = max(1, text_width + 2 * pad_x + icon_width)
+    height = max(1, max(text_height, icon.height if icon else 0) + 2 * pad_y)
+    radius = round(edge * .0335)
+    mask = rounded_mask((width, height), radius)
+    badge = Image.new("RGBA", mask.size, (25, 21, 29, 232))
+    draw = ImageDraw.Draw(badge)
+    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=radius, outline=(95, 84, 79, 239))
+    badge.putalpha(ImageChops.multiply(badge.getchannel("A"), mask))
+    y = (height - text_height) // 2
+    for row in rows:
+        x = width - pad_x - row[-2] if right else pad_x + icon_width
+        draw_line(badge, draw, row, x, y, "white" if right else "#f9ecd1")
+        y += row[-1] + gap
+    if icon:
+        badge.alpha_composite(icon, (pad_x, (height - icon.height) // 2))
+    art.alpha_composite(badge, (art.width - margin - width if right else margin, margin))
+    return width
+
+
+def caption_rows(name, label, edge, max_width):
+    rows = []
+    if name:
+        font = card_font(edge * .076, 630)
+        title = text_line(name, font)
+        if title[-2] <= max_width:
+            rows.append(title)
+        else:
+            words = name.split()
+            current, remaining = words[0], words[1:]
+            for index, word in enumerate(words[1:], 1):
+                candidate = f"{current} {word}"
+                if text_line(candidate, font)[-2] > max_width:
+                    break
+                current, remaining = candidate, words[index + 1:]
+            rows.append(fit_caption(current, font, max_width))
+            if remaining:
+                rows.append(fit_caption(" ".join(remaining), font, max_width))
+    if label:
+        rows.append(fit_caption(label, card_font(edge * .0345, 560), max_width))
+    return rows
+
+
+def fit_caption(text, font, max_width):
+    row = text_line(text, font)
+    if row[-2] <= max_width:
+        return row
+    # Cut between emoji runs, without splitting joined emoji into separate glyphs.
+    boundaries = list(range(len(text)))
+    for match in reversed(emoji_list(text)):
+        del boundaries[match["match_start"] + 1:match["match_end"]]
+    low, high = 0, len(boundaries) - 1
+    row = text_line("…", font)
+    while low <= high:
+        middle = (low + high) // 2
+        candidate = text_line(text[:boundaries[middle]].rstrip() + "…", font)
+        if candidate[-2] <= max_width:
+            row, low = candidate, middle + 1
+        else:
+            high = middle - 1
+    return row
 
 
 @lru_cache(maxsize=1)
@@ -195,6 +263,7 @@ def perspective_coefficients(output_corners, input_corners):
 def tilt_artwork(image, tilt_x, tilt_y, *, rotation=0):
     width, height = image.size
     pitch, yaw = radians(tilt_x), radians(tilt_y)
+    cosine, sine = cos(radians(rotation)), sin(radians(rotation))
     camera_distance = max(image.size) * 1.21
     corners = ((0, 0), (width, 0), (width, height), (0, height))
     projected = []
@@ -206,11 +275,12 @@ def tilt_artwork(image, tilt_x, tilt_y, *, rotation=0):
         vertical = y * cos(pitch) - depth * sin(pitch)
         depth = y * sin(pitch) + depth * cos(pitch)
         scale = camera_distance / (camera_distance + depth)
-        projected.append((horizontal * scale, vertical * scale))
+        projected.append(((horizontal * cosine - vertical * sine) * scale,
+                          (horizontal * sine + vertical * cosine) * scale))
 
     x_coords, y_coords = zip(*projected)
     # Leave space for the filter at the edges and downsample after all transforms.
-    padding, samples = 3, 3
+    padding, samples = 3, 2
     left, top = floor(min(x_coords)) - padding, floor(min(y_coords)) - padding
     width = ceil(max(x_coords)) - left + padding
     height = ceil(max(y_coords)) - top + padding
@@ -218,117 +288,164 @@ def tilt_artwork(image, tilt_x, tilt_y, *, rotation=0):
     coefficients = perspective_coefficients(scaled_corners, corners)
     tilted = image.transform((width * samples, height * samples), Image.Transform.PERSPECTIVE, coefficients,
                              Image.Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
-    if rotation:
-        tilted = tilted.rotate(-rotation, Image.Resampling.BICUBIC, expand=True)
-    return tilted.resize((ceil(tilted.width / samples), ceil(tilted.height / samples)), Image.Resampling.LANCZOS)
+    return tilted.resize((width, height), Image.Resampling.LANCZOS)
 
 
-def render_collectible_artwork(
+def resize_artwork(source, size, *, alignment=None, upscale=False):
+    # Preserve the requested bounds on EXIF-rotated photos and let JPEGs decode smaller when possible.
+    rotated = source.getexif().get(274) in (5, 6, 7, 8)
+    if alignment is None:
+        source.thumbnail(size[::-1] if rotated else size, Image.Resampling.LANCZOS)
+        return ImageOps.exif_transpose(source).convert("RGBA")
+
+    width, height = source.size[::-1] if rotated else source.size
+    scale = max(size[0] / width, size[1] / height)
+    if scale > 1 and not upscale:
+        size = tuple(max(1, floor(value / scale)) for value in size)
+    elif scale < 1:
+        source.draft("RGB", tuple(ceil(value * scale) for value in source.size))
+    horizontal, vertical = alignment
+    return ImageOps.fit(
+        ImageOps.exif_transpose(source).convert("RGBA"), size, Image.Resampling.LANCZOS,
+        centering=(HORIZONTAL_ALIGNMENT[horizontal], VERTICAL_ALIGNMENT[vertical]),
+    )
+
+
+@lru_cache(maxsize=2)
+def vignette_gradient(top):
+    levels = ((245, 174, 0), 0.53) if top else ((0, 168, 245), 0.48)
+    (first, middle, last), turn = levels
+    mask = Image.new("L", (1, 256))
+    opacity = []
+    for step in range(256):
+        progress = step / 255
+        value = (first + (middle - first) * progress / turn if progress < turn
+                 else middle + (last - middle) * (progress - turn) / (1 - turn))
+        opacity.append(round(value))
+    mask.putdata(opacity)
+    return mask
+
+
+def shade_edge(image, height, *, top):
+    height = min(image.height, max(1, height))
+    y = 0 if top else image.height - height
+    mask = vignette_gradient(top).resize((image.width, height), Image.Resampling.BILINEAR)
+    image.paste((16, 16, 23, 255), (0, y, image.width, y + height), mask)
+
+
+def frame_card(image):
+    edge = min(image.size)
+    radius = round(edge * .052)
+    outer = rounded_mask(image.size, radius)
+    image.putalpha(ImageChops.multiply(image.getchannel("A"), outer))
+    inset = max(1, round(edge * .007))
+    if edge > 2 * inset:
+        inner = Image.new("L", image.size)
+        inside_size = image.width - 2 * inset, image.height - 2 * inset
+        inner.paste(rounded_mask(inside_size, max(0, radius - inset)), (inset, inset))
+        rim = ImageChops.subtract(outer, inner).point(lambda value: value * 52 // 255)
+        border = Image.new("RGBA", image.size, (234, 225, 210))
+        border.putalpha(rim)
+        image.alpha_composite(border)
+    return image
+
+
+def card_shadow(image, blur, *, opacity=89):
+    padding = 4 * blur
+    size = image.width + 2 * padding, image.height + 2 * padding
+    shadow = Image.new("L", size)
+    shadow.paste(image.getchannel("A"), (padding, padding))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(blur)).point(lambda alpha: alpha * opacity // 255)
+    result = Image.new("RGBA", size)
+    result.putalpha(shadow)
+    result.alpha_composite(image, (padding, padding))
+    return result
+
+
+def render_collectible_face(
     artwork, label=None, owner=None, *, name=None, unique=False, unique_emoji=DEFAULT_UNIQUE_BADGE_EMOJI,
     crop=False, alignment=("center", "center"), gloss=0, tilt_x=0, tilt_y=0, drop_shadow=True, rotation=0,
-    shop_preview=False,
+    size=THUMBNAIL_SIZE, portrait_size=PORTRAIT_SIZE, still=False, upscale_crop=True,
 ):
     try:
         with Image.open(BytesIO(artwork)) as source:
             if source.width * source.height > MAX_ARTWORK_PIXELS:
                 return None
-            needs_still = owner or unique or crop or gloss or tilt_x or tilt_y or rotation
+            needs_still = still or owner or unique or crop or gloss or tilt_x or tilt_y or rotation
             if not needs_still and getattr(source, "is_animated", False):
                 return None
-            if crop:
-                horizontal, vertical = alignment
-                size = SHOP_PORTRAIT_SIZE if shop_preview else PORTRAIT_SIZE
-                image = ImageOps.fit(
-                    ImageOps.exif_transpose(source).convert("RGBA"), size, Image.Resampling.LANCZOS,
-                    centering=(HORIZONTAL_ALIGNMENT[horizontal], VERTICAL_ALIGNMENT[vertical]),
-                )
-            else:
-                source.thumbnail(SHOP_THUMBNAIL_SIZE if shop_preview else THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
-                image = ImageOps.exif_transpose(source).convert("RGBA")
+            image = resize_artwork(
+                source, portrait_size if crop else size, alignment=alignment if crop else None, upscale=upscale_crop,
+            )
     except (OSError, Image.DecompressionBombError):
         return None
 
-    width, height = image.size
-    edge = min(width, height)
-    radius = max(1, round(edge * 0.025))
-    inset = round(edge * 0.02)
-    if inset:
-        edge_mask = Image.new("L", image.size, 255)
-        ImageDraw.Draw(edge_mask).rounded_rectangle(
-            (inset, inset, width - 1 - inset, height - 1 - inset),
-            radius=max(0, radius - inset),
-            fill=0,
-        )
-        edge_mask = edge_mask.filter(ImageFilter.GaussianBlur(inset))
-        shade = Image.new("RGBA", image.size)
-        shade.putalpha(edge_mask.point(lambda a: round(a * 0.4)))
-        image = Image.alpha_composite(image, shade)
-
+    edge = min(image.size)
+    art_alpha = image.getchannel("A")
+    shade_edge(image, round(edge * .33), top=True)
+    margin = round(edge * .064)
+    name = " ".join(name.split()) if name else None
+    rows = caption_rows(name, label, edge, max(1, image.width - 2 * margin))
+    gap = max(1, round(edge * .02))
+    caption_height = sum(row[-1] for row in rows) + gap * max(0, len(rows) - 1)
+    shade_edge(image, caption_height + margin + round(edge * .16), top=False)
     if gloss:
         reflection = Image.new("RGBA", image.size, (234, 243, 255))
-        opacity = gloss_mask().resize(image.size, Image.Resampling.BICUBIC)
+        opacity = gloss_mask().resize(image.size, Image.Resampling.BILINEAR)
         reflection.putalpha(opacity.point(lambda value: round(value * gloss / MAX_GLOSS_INTENSITY)))
-        image = Image.alpha_composite(image, reflection)
+        image.alpha_composite(reflection)
+    image.putalpha(art_alpha)
 
-    name = " ".join(name.split()) if name else None
-    labels = tuple(part for part in (name, label) if part)
-    if labels or owner or unique:
-        overlay = Image.new("RGBA", image.size)
-        owner_size = max(1, round(edge * 0.029))
-        if owner:
-            owner_width = width * 3 // 4 if unique else None
-            owner_size = draw_badge(overlay, owner, owner_size, top=True, area_width=owner_width)
-        if labels:
-            draw_badge(overlay, labels, max(1, round(edge * 0.065)), subtitle_size=owner_size)
-        if unique:
-            draw_badge(overlay, ("Unique",), owner_size, top=True, left_aligned=True,
-                       icon=badge_emoji_image(unique_emoji))
-        image = Image.alpha_composite(image, overlay)
+    if rows:
+        y = image.height - margin - caption_height
+        draw = ImageDraw.Draw(image)
+        for row in rows:
+            draw_line(image, draw, row, margin, y, "white")
+            y += row[-1] + gap
+    badge_width = 0
+    if unique:
+        badge_width = draw_badge(
+            image, ("Unique",), (.0335,), 630, max_width=image.width // 3, icon=badge_emoji_image(unique_emoji),
+        )
+    if owner:
+        draw_badge(
+            image, owner, (.0322, .0302, .029), 450,
+            max_width=image.width - badge_width - round(edge * .16), right=True,
+        )
 
-    image.putalpha(rounded_mask(image.size, radius))
+    frame_card(image)
     if tilt_x or tilt_y:
         image = tilt_artwork(image, tilt_x, tilt_y, rotation=rotation)
     elif rotation:
         image = image.rotate(-rotation, Image.Resampling.BICUBIC, expand=True)
+    return card_shadow(image, max(1, round(edge * .018))) if drop_shadow else image
 
-    result = image
-    if drop_shadow:
-        blur = max(1, round(edge * 0.02))
-        padding = 4 * blur
-        size = image.width + 2 * padding, image.height + 2 * padding
-        shadow = Image.new("L", size)
-        shadow.paste(image.getchannel("A"), (padding, padding))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(blur)).point(lambda a: round(a * 0.35))
-        result = Image.new("RGBA", size)
-        result.putalpha(shadow)
-        result.alpha_composite(image, (padding, padding))
+
+def encode_artwork(image, *, quality=85, budget=None):
     output = BytesIO()
-    if ARTWORK_FORMAT == "WEBP":
-        result.save(output, format="WEBP", quality=85)
-    else:
-        result.save(output, format="PNG")
-    return output.getvalue()
+    options = {"quality": quality, "method": 3} if ARTWORK_FORMAT == "WEBP" else {"compress_level": 4}
+    image.save(output, format=ARTWORK_FORMAT, **options)
+    if budget is not None and output.tell() > budget and min(image.size) >= 3:
+        smaller = image.resize(tuple(length * 2 // 3 for length in image.size), Image.Resampling.LANCZOS)
+        output.seek(0)
+        output.truncate()
+        smaller.save(output, format=ARTWORK_FORMAT, **options)
+    output.seek(0)
+    return output
 
 
-def series_preview_thumbnail(artwork, *, size=None, alignment=None):
-    with Image.open(BytesIO(artwork)) as source:
-        if source.width * source.height > MAX_ARTWORK_PIXELS:
-            raise ValueError("Artwork is too large to preview.")
-        image = ImageOps.exif_transpose(source)
-    if image.mode not in ("RGB", "RGBA"):
-        image = image.convert("RGBA")
-    if size is None:
-        width, height = SERIES_PREVIEW_CELL
-        size = (width - 24, height - 24)
-    if alignment is not None:
-        horizontal, vertical = alignment
-        image = ImageOps.fit(
-            image, size, Image.Resampling.LANCZOS,
-            centering=(HORIZONTAL_ALIGNMENT[horizontal], VERTICAL_ALIGNMENT[vertical]),
-        )
+def render_collectible_artwork(artwork, label=None, owner=None, *, shop_preview=False, detail=False, budget=None,
+                               **effects):
+    if detail:
+        sizes = {"size": DETAIL_SIZE, "portrait_size": DETAIL_PORTRAIT_SIZE, "still": True, "upscale_crop": False}
+    elif shop_preview:
+        sizes = {"size": SHOP_THUMBNAIL_SIZE, "portrait_size": SHOP_PORTRAIT_SIZE}
     else:
-        image.thumbnail(size, Image.Resampling.LANCZOS)
-    return image.convert("RGBA")
+        sizes = {}
+    image = render_collectible_face(artwork, label, owner, **sizes, **effects)
+    if image is None:
+        return None
+    return encode_artwork(image, budget=budget).getvalue()
 
 
 def series_grid(thumbnails):
@@ -345,64 +462,57 @@ def series_grid(thumbnails):
     return grid
 
 
-def series_fan(thumbnails, remaining, *, spacing=None):
+def series_fan(thumbnails):
     middle = (len(thumbnails) - 1) / 2
-    tight_spread = len(thumbnails) > 5
-    spacing = spacing if spacing is not None else (0.46 if tight_spread else 0.65)
-    # Rotate and composite at 2×, then downsample to smooth the edges.
-    samples = 2
-    step = round(max(image.width for image in thumbnails) * spacing * samples)
+    spacing = 0.46 if len(thumbnails) > 5 else 0.65
+    step = round(max(image.width for image in thumbnails) * spacing)
     layers = []
     for index, image in enumerate(thumbnails):
         offset = (index - middle) / max(2, middle)
-        angle = -16 * offset
-        image = image.resize((image.width * samples, image.height * samples), Image.Resampling.BICUBIC)
-        rotated = image.rotate(angle, Image.Resampling.BICUBIC, expand=True)
-        face = rotated.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0).getbbox()
+        rotated = image.rotate(-16 * offset, Image.Resampling.BICUBIC, expand=True)
         left = index * step - rotated.width // 2
-        # Overlap exposes the raised inner corners on a tighter fan.
-        drop = 42 * offset**2 + (32 * offset**4 if tight_spread else 0)
-        top = round(drop * samples) - (face[1] if face else 0)
+        drop = 42 * offset**2
+        top = round(drop)
         layers.append((rotated, left, top))
-
-    # Draw from right to left so each collectible overlaps the one to its right.
-    layers.reverse()
-    if remaining:
-        image, x, y = layers[0]
-        face = image.getchannel("A")
-        back = Image.new("RGBA", image.size, "#596c88")
-        back.paste("#23324a", mask=face.filter(ImageFilter.MinFilter(4 * samples + 1)))
-        back.putalpha(face)
-        layers[:0] = [
-            (back, x + 8 * samples * depth, y + 9 * samples * depth) for depth in range(min(remaining, 3), 0, -1)
-        ]
 
     left = min(x for _, x, _ in layers)
     top = min(y for _, _, y in layers)
     right = max(x + image.width for image, x, _ in layers)
     bottom = max(y + image.height for image, _, y in layers)
-    margin = 24 * samples
+    margin = 18
     preview = Image.new("RGBA", (right - left + 2 * margin, bottom - top + 2 * margin))
-    for image, x, y in layers:
+    for image, x, y in reversed(layers):
         preview.alpha_composite(image, (x - left + margin, y - top + margin))
-    return preview.resize((ceil(preview.width / samples), ceil(preview.height / samples)), Image.Resampling.BOX)
+    return preview
 
 
-def render_series_preview(
-    thumbnails, *, layout="grid", series_total=None, budget=None, max_size=None, fan_spacing=None, lossless=False,
-):
-    remaining = (series_total or len(thumbnails)) - len(thumbnails)
-    preview = series_fan(thumbnails, remaining, spacing=fan_spacing) if layout == "fan" else series_grid(thumbnails)
-    if max_size is not None:
-        preview.thumbnail(max_size, Image.Resampling.LANCZOS)
-    options = {"quality": 85, "lossless": lossless} if ARTWORK_FORMAT == "WEBP" else {}
-    output = BytesIO()
-    preview.save(output, format=ARTWORK_FORMAT, **options)
-    if budget is not None and output.tell() > budget:
-        width, height = preview.size
-        preview.thumbnail((width * 2 // 3, height * 2 // 3), Image.Resampling.LANCZOS)
-        output.seek(0)
-        output.truncate()
-        preview.save(output, format=ARTWORK_FORMAT, **options)
-    output.seek(0)
-    return output
+def render_series_preview(thumbnails, *, layout="grid", budget=None):
+    preview = series_fan(thumbnails) if layout == "fan" else series_grid(thumbnails)
+    return encode_artwork(preview, budget=budget)
+
+
+def shop_series_stack(sources):
+    cards = []
+    for index, (artwork, alignment) in enumerate(sources):
+        size = (244, 342) if index else (286, 400)
+        with Image.open(BytesIO(artwork)) as source:
+            if source.width * source.height > MAX_ARTWORK_PIXELS:
+                raise ValueError("Artwork is too large to preview.")
+            picture = resize_artwork(source, size, alignment=alignment, upscale=True)
+        card = Image.new("RGBA", size, "#24232d")
+        card.alpha_composite(picture, ((card.width - picture.width) // 2, (card.height - picture.height) // 2))
+        cards.append(frame_card(card))
+    canvas = Image.new("RGBA", (560, 560))
+    # Keep the first collectible at the front, with one or two offset faces behind it.
+    placements = {
+        1: ((0, 280, 280, 0),),
+        2: ((1, 357, 272, -10), (0, 236, 287, 0)),
+        3: ((1, 179, 285, 11), (2, 381, 285, -11), (0, 280, 261, 0)),
+    }
+    for index, x, y, angle in placements[len(cards)]:
+        card = cards[index]
+        if angle:
+            card = card.rotate(angle, Image.Resampling.BICUBIC, expand=True)
+        card = card_shadow(card, 5 if index else 7, opacity=130)
+        canvas.alpha_composite(card, (x - card.width // 2, y - card.height // 2))
+    return encode_artwork(canvas, quality=83)

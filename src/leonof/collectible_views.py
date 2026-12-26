@@ -43,6 +43,29 @@ class ShopBrowseButton(
         await panel.open_panel(interaction, "shop", shop_link=(self.scope, self.key) if self.key else None)
 
 
+class CollectibleArtworkButton(
+    ui.DynamicItem[ui.Button],
+    template=r"leonof:collectible:(?P<mode>artwork|original):(?P<guild>[0-9]{1,20}):(?P<item>[0-9]{1,19})",
+):
+    def __init__(self, guild_id, item_id, *, original=False):
+        self.guild_id = guild_id
+        self.item_id = item_id
+        self.original = original
+        mode = "original" if original else "artwork"
+        super().__init__(ui.Button(label=f"View {mode}", custom_id=f"leonof:collectible:{mode}:{guild_id}:{item_id}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["guild"]), int(match["item"]), original=match["mode"] == "original")
+
+    async def callback(self, interaction):
+        panel = interaction.client.get_cog("Panel")
+        if panel is None or interaction.guild_id != self.guild_id:
+            await ephemeral(interaction, "This collectible is unavailable here.")
+            return
+        await panel.view_collectible_artwork(interaction, self.item_id, original=self.original)
+
+
 def collectible_text(item, *, unique_emoji, role_id, progress=None, fields=(), notice=None):
     title = discord.utils.escape_markdown(item["title"])
     heading = [f"### {title}"]
@@ -76,5 +99,8 @@ def collectible_post_view(guild_id, item, text, image, *, intro=None):
         button = ShopBrowseButton.for_series(guild_id, collection, series)
     else:
         button = ShopBrowseButton()
-    container.add_item(ui.ActionRow(button))
+    controls = [button]
+    if item_id := item.get("item_id"):
+        controls.append(CollectibleArtworkButton(guild_id, item_id))
+    container.add_item(ui.ActionRow(*controls))
     return view

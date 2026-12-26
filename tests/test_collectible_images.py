@@ -13,7 +13,7 @@ from discord.http import handle_message_parameters
 from PIL import Image, features
 
 from leonof.cogs.currency import Currency, Purchase
-from leonof.cogs.panel import PanelView
+from leonof.cogs.panel import Panel, PanelView
 from leonof.collectible_media import collectible_owner
 from leonof.collectible_views import ShopBrowseButton
 from leonof.collectibles import collectible_id, render_collectible_artwork, tilt_artwork
@@ -59,6 +59,18 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
             badge = rendered.crop((rendered.width // 2, 0, rendered.width, rendered.height // 4)).convert("RGB")
             colors = badge.getcolors(badge.width * badge.height)
             self.assertTrue(any(red > 180 and green > 100 and blue < 90 for _, (red, green, blue) in colors))
+
+    def test_card_vignette_and_frame_keep_transparent_artwork_transparent(self):
+        source = io.BytesIO()
+        image = Image.new("RGBA", (300, 400), "blue")
+        image.paste((0, 0, 0, 0), (90, 5, 210, 390))
+        image.save(source, "PNG")
+        artwork = render_collectible_artwork(source.getvalue(), drop_shadow=False, gloss=30)
+        with Image.open(io.BytesIO(artwork)) as rendered:
+            alpha = rendered.getchannel("A")
+            self.assertEqual(alpha.getpixel((150, 36)), 0)
+            self.assertEqual(alpha.getpixel((150, 370)), 0)
+            self.assertEqual(alpha.getpixel((250, 200)), 255)
 
     async def test_uploaded_media_renders_at_the_size_for_each_view(self):
         artwork = io.BytesIO()
@@ -107,6 +119,51 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(rendered.size, size)
                 finally:
                     image.close()
+
+    async def test_view_original_sends_exact_bytes_after_a_guild_scoped_lookup(self):
+        artwork = io.BytesIO()
+        Image.new("RGB", (40, 50), "green").save(artwork, "GIF")
+        original = artwork.getvalue()
+        guild = SimpleNamespace(id=30)
+        member = Mock(spec=discord.Member, id=11, guild=guild)
+        db = SimpleNamespace(items=AsyncMock())
+        currency = SimpleNamespace(settings=lambda guild_id: {"enabled": True}, db=Mock(return_value=db))
+        bot = SimpleNamespace(
+            media_dir=Path(self.enterContext(TemporaryDirectory())), db=None, guild_settings={guild.id: {}},
+            get_cog={"Currency": currency}.get,
+        )
+        panel = Panel(bot)
+
+        async def read_upload(*, view, attachments, allowed_mentions):
+            self.assertEqual(allowed_mentions.to_dict(), {"parse": []})
+            self.assertIsInstance(view.children[0].children[1], discord.ui.MediaGallery)
+            self.assertEqual(attachments[0].fp.read(), original)
+
+        event = SimpleNamespace(
+            guild=guild, guild_id=guild.id, user=member, response=SimpleNamespace(defer=AsyncMock()),
+            permissions=discord.Permissions.none(), filesize_limit=len(original),
+            edit_original_response=AsyncMock(side_effect=read_upload),
+        )
+        admin = PanelView(panel, event, "manage_shop")
+        media_key = await admin.upload_collectible_image(SimpleNamespace(read=AsyncMock(return_value=original)))
+        db.items.return_value = [{
+            "item_id": 12, "owned": True, "draft": False, "image": media_key, "title": "Original",
+            "description": "", "purchased_role_id": None,
+        }]
+        await panel.view_collectible_artwork(event, 12, original=True)
+        currency.db.assert_called_once_with(guild.id)
+        db.items.assert_awaited_once_with(member.id, item_id=12, admin=False)
+
+        event.edit_original_response.side_effect = None
+        event.filesize_limit -= 1
+        await panel.view_collectible_artwork(event, 12, original=True)
+        self.assertEqual(event.edit_original_response.await_args.kwargs["attachments"], [])
+
+        db.items.return_value = []
+        await panel.view_collectible_artwork(event, 12, original=True)
+        reply = event.edit_original_response.await_args.kwargs
+        self.assertEqual(reply["attachments"], [])
+        self.assertIn("no longer available", reply["view"].children[0].children[0].content)
 
     async def test_only_the_owner_can_share_a_personalized_collectible_from_the_collection(self):
         owner = SimpleNamespace(id=123456789012345678, display_name="Collector", name="collector.11")

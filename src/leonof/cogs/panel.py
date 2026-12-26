@@ -35,10 +35,13 @@ from leonof.cogs.reputation import level_points
 from leonof.cogs.welcome import DEFAULT_WELCOME_MESSAGE, WELCOME_MESSAGE_LIMIT, welcome_text
 from leonof.collectible_import import MAX_IMPORT_BYTES, read_collectible_zip
 from leonof.collectible_media import (
-    COLLECTIBLE_UPLOAD_BUDGET, collectible_owner, load_collectible_image, load_series_preview,
+    COLLECTIBLE_UPLOAD_BUDGET, IMAGE_EXTENSIONS, collectible_original, collectible_owner,
+    load_collectible_image, load_series_preview,
     load_shop_series_preview, save_collectible_media,
 )
-from leonof.collectible_views import SHOP_SERIES_LABEL, ShopBrowseButton, collectible_post_view, collectible_text
+from leonof.collectible_views import (
+    SHOP_SERIES_LABEL, CollectibleArtworkButton, ShopBrowseButton, collectible_post_view, collectible_text,
+)
 from leonof.collectibles import (
     DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES,
     SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, supports_badge_emoji,
@@ -436,7 +439,7 @@ class Panel(commands.Cog):
         self.admin_dashboard_post = DashboardPost(self, "## Admin dashboard", admin_features=FEATURES)
         self.bot.add_view(self.dashboard_post)
         self.bot.add_view(self.admin_dashboard_post)
-        self.bot.add_dynamic_items(ShopBrowseButton, MilestoneButton, BattleVoteButton)
+        self.bot.add_dynamic_items(ShopBrowseButton, CollectibleArtworkButton, MilestoneButton, BattleVoteButton)
         self.scheduled.dispatch.start()
         self.showcase.dispatch.start()
         self.battles.dispatch.start()
@@ -445,7 +448,7 @@ class Panel(commands.Cog):
     async def cog_unload(self):
         self.dashboard_post.stop()
         self.admin_dashboard_post.stop()
-        self.bot.remove_dynamic_items(ShopBrowseButton, MilestoneButton, BattleVoteButton)
+        self.bot.remove_dynamic_items(ShopBrowseButton, CollectibleArtworkButton, MilestoneButton, BattleVoteButton)
         self.scheduled.dispatch.cancel()
         self.showcase.dispatch.cancel()
         self.battles.dispatch.cancel()
@@ -546,6 +549,62 @@ class Panel(commands.Cog):
             await ephemeral(interaction, "Payday is unavailable.")
             return
         await currency.respond_to_payday(interaction)
+
+    async def view_collectible_artwork(self, interaction, item_id, *, original):
+        if not await self.panel_available(interaction, admin=False):
+            return
+        if not isinstance(interaction.user, discord.Member):
+            await ephemeral(interaction, "Open this collectible from within its server.")
+            return
+        currency = self.bot.get_cog("Currency")
+        settings = currency.settings(interaction.guild_id) if currency else {}
+        admin = interaction.permissions.administrator
+        if not currency or not (admin or settings.get("enabled")):
+            await ephemeral(interaction, "The shop is unavailable right now.")
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        db = currency.db(interaction.guild_id)
+        items = await db.items(interaction.user.id, item_id=item_id, admin=admin)
+        file = None
+        if not items or (items[0]["draft"] and not admin):
+            view = message_view("This collectible is no longer available to you.")
+        else:
+            item = items[0]
+            budget = min(interaction.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET)
+            if original:
+                try:
+                    file = await asyncio.to_thread(collectible_original, self.bot.media_dir, interaction.guild_id,
+                                                   item, budget=budget)
+                    view = message_view(f"### {title(item['title'])}\nOriginal artwork")
+                except ValueError as error:
+                    view = message_view(str(error))
+                except OSError:
+                    view = message_view("The original artwork is unavailable.")
+            else:
+                owner = collectible_owner(interaction.user) if item["owned"] else None
+                unique_emoji = settings.get("unique_badge_emoji", DEFAULT_UNIQUE_BADGE_EMOJI)
+                role_id = item["purchased_role_id"] if item["owned"] else item["role_id"]
+                details = collectible_text(item, unique_emoji=unique_emoji, role_id=role_id)
+                file = await load_collectible_image(
+                    self.bot.media_dir, interaction.guild_id, item, owner, unique=item["unique_series"],
+                    unique_emoji=unique_emoji, budget=budget, detail=True,
+                )
+                view = message_view(details if file else f"{details}\n\nThe rendered artwork is unavailable.")
+            if file:
+                container = view.children[0]
+                if original and not file.filename.endswith(tuple(IMAGE_EXTENSIONS.values())):
+                    container.add_item(ui.File(file.uri))
+                else:
+                    container.add_item(ui.MediaGallery(discord.MediaGalleryItem(file, description=item["title"])))
+            if not original:
+                button = CollectibleArtworkButton(interaction.guild_id, item_id, original=True)
+                view.children[0].add_item(ui.ActionRow(button))
+        try:
+            await interaction.edit_original_response(view=view, attachments=[file] if file else [],
+                                                     allowed_mentions=NO_MENTIONS)
+        finally:
+            if file:
+                file.close()
 
 
 class PanelForm(ui.Modal):
@@ -2699,6 +2758,7 @@ class PanelView(ui.LayoutView):
         if isinstance(quote, PurchaseReceipt):
             self.text(quote.message)
             self.row(
+                CollectibleArtworkButton(self.guild.id, quote.item_id),
                 self.collectible_share_button(currency.db(self.guild.id), quote.item_id),
                 self.link("collection", "View in my collection", collection_item_id=quote.item_id),
                 self.link("shop", "Continue shopping", index=self.index, shop_filters=self.shop_filters),
@@ -3034,6 +3094,7 @@ class PanelView(ui.LayoutView):
                 else:
                     items = await self.sort_shop_items(db, items)
         if admin:
+            items_per_page = 2
             draft_note = ui.TextDisplay("New items start as drafts. Use **Edit series** to group them, "
                                         "then **Publish series** to list them together.")
             self.container.add_item(draft_note)
@@ -3042,15 +3103,15 @@ class PanelView(ui.LayoutView):
                 self.collectible_effects_form(db, settings),
             )
             self.container.add_item(toolbar)
-            if any(item["collection_key"] for item in items):
-                items_per_page = 2  # Leave room for two filters within the component limit.
             items = self.filter_shop_items(items)
             if items and self.shop_filters.collection is not None:
+                # Reserve room for filters, artwork, and the item management buttons.
+                if any(not item.get("has_owner") for item in items):
+                    items_per_page = 1
                 toolbar.add_item(self.collectible_effects_form(db, settings, item=items[0]))
                 if self.shop_filters.series_number is not None:
                     self.text(series_average_price(items, settings))
                     if not items[0]["unique_series"]:
-                        # Leave room for the series settings, item actions, and pagination.
                         items_per_page = 1
                         await self.show_series_reward_settings(db, items[0], settings)
         if collection:
@@ -3174,6 +3235,7 @@ class PanelView(ui.LayoutView):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         own_collection = self.page == "collection" and item["owned"]
+        artwork = CollectibleArtworkButton(self.guild.id, item["item_id"])
         owner = collectible_owner(self._interaction.user) if own_collection else None
         budget = COLLECTIBLE_UPLOAD_BUDGET - sum(file.fp.getbuffer().nbytes for file in self.image_files)
         image = await self.load_collectible_image(item, owner, budget=budget, shop_preview=shop)
@@ -3221,7 +3283,10 @@ class PanelView(ui.LayoutView):
             ]
             if not item.get("has_owner"):
                 controls.append(self.delete_item_form(db, item))
-            self.row(*controls)
+                self.row(*controls)
+                self.row(artwork)
+            else:
+                self.row(artwork, *controls)
         elif shop and not item["owned"]:
             async def buy(event):
                 await self.change(event, lambda: currency.purchase_quote(event.user, item["item_id"]))
@@ -3229,12 +3294,12 @@ class PanelView(ui.LayoutView):
             price = f"{item['price']:,} {currency.settings(self.guild.id)['symbol']}"
             purchase = self.button(f"Buy item ({price})", buy, style=discord.ButtonStyle.primary)
             purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
-            controls = [purchase, self.collectible_share_button(db, item["item_id"])]
+            controls = [purchase, artwork, self.collectible_share_button(db, item["item_id"])]
             if share_progress:
                 controls.append(share_progress)
             self.row(*controls)
         else:
-            controls = []
+            controls = [artwork]
             if shop:
                 controls.append(self.link("collection", "View in my collection", collection_item_id=item["item_id"]))
             if own_collection:
@@ -3256,8 +3321,7 @@ class PanelView(ui.LayoutView):
                 controls.append(self.button("Claim role", claim_role))
             if share_progress:
                 controls.append(share_progress)
-            if controls:
-                self.row(*controls)
+            self.row(*controls)
 
     def series_progress_share_button(self, db, key):
         collection, series_number = key
@@ -3464,7 +3528,6 @@ class PanelView(ui.LayoutView):
             image = await load_series_preview(
                 self.bot.media_dir, self.guild.id, items[:limit], unique_emoji=badge,
                 budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET), layout=layout,
-                series_total=len(items),
             )
             try:
                 mentions = discord.AllowedMentions(
