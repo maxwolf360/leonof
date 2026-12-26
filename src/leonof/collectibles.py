@@ -387,7 +387,7 @@ def resize_artwork(source, size, *, alignment=None, upscale=False, detail=False)
 
 @lru_cache(maxsize=2)
 def vignette_gradient(top):
-    levels = ((245, 174, 0), 0.53) if top else ((0, 168, 245), 0.48)
+    levels = ((82, 56, 0), 0.52) if top else ((0, 168, 245), 0.48)
     (first, middle, last), turn = levels
     mask = Image.new("L", (1, 256))
     opacity = []
