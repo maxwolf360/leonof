@@ -158,7 +158,7 @@ def draw_line(image, draw, row, x, y, color):
             image.alpha_composite(part, position)
 
 
-def draw_badge(art, labels, sizes, weight, *, max_width, right=False, icon=None):
+def draw_badge(art, labels, styles, *, max_width, right=False, icon=None):
     edge = min(art.size)
     margin = round(edge * .053)
     pad_x, pad_y = round(edge * .0265), round(edge * .0155)
@@ -167,11 +167,14 @@ def draw_badge(art, labels, sizes, weight, *, max_width, right=False, icon=None)
         icon = icon.copy()
         icon.thumbnail((max(1, round(edge * .0435)),) * 2, Image.Resampling.LANCZOS)
     icon_width = icon.width + 2 * gap if icon else 0
-    rows = [text_line(label, card_font(edge * size, weight)) for label, size in zip(labels, sizes)]
+    rows = [text_line(label, card_font(edge * size, weight)) for label, (size, weight) in zip(labels, styles)]
     text_width = max(row[-2] for row in rows)
     if text_width + 2 * pad_x + icon_width > max_width:
         scale = max(1, max_width - 2 * pad_x - icon_width) / max(1, text_width)
-        rows = [text_line(label, card_font(edge * size * scale, weight)) for label, size in zip(labels, sizes)]
+        rows = [
+            text_line(label, card_font(edge * size * scale, weight))
+            for label, (size, weight) in zip(labels, styles)
+        ]
         text_width = max(row[-2] for row in rows)
     text_height = sum(row[-1] for row in rows) + gap * (len(rows) - 1)
     width = max(1, text_width + 2 * pad_x + icon_width)
@@ -487,11 +490,11 @@ def render_collectible_face(
     badge_width = 0
     if unique:
         badge_width = draw_badge(
-            image, ("Unique",), (.0335,), 630, max_width=image.width // 3, icon=badge_emoji_image(unique_emoji),
+            image, ("Unique",), ((.0335, 630),), max_width=image.width // 3, icon=badge_emoji_image(unique_emoji),
         )
     if owner:
         draw_badge(
-            image, owner, (.0322, .0302, .029), 450,
+            image, owner, ((.0322, 700), (.0302, 450), (.029, 450)),
             max_width=image.width - badge_width - round(edge * .16), right=True,
         )
 

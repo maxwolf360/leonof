@@ -40,8 +40,7 @@ from leonof.collectible_media import (
     load_shop_series_preview, save_collectible_media,
 )
 from leonof.collectible_views import (
-    SHOP_SERIES_LABEL, CollectibleArtworkButton, ShopBrowseButton,
-    collectible_gallery, collectible_post_view, collectible_text,
+    SHOP_SERIES_LABEL, CollectibleArtworkButton, ShopBrowseButton, collectible_post_view, collectible_text,
 )
 from leonof.collectibles import (
     DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES,
@@ -596,7 +595,7 @@ class Panel(commands.Cog):
                 if original and not file.filename.endswith(tuple(IMAGE_EXTENSIONS.values())):
                     container.add_item(ui.File(file.uri))
                 else:
-                    container.add_item(collectible_gallery(file, item["title"]))
+                    container.add_item(ui.MediaGallery(discord.MediaGalleryItem(file, description=item["title"])))
             if not original:
                 button = CollectibleArtworkButton(interaction.guild_id, item_id, original=True)
                 view.children[0].add_item(ui.ActionRow(button))
@@ -3241,13 +3240,14 @@ class PanelView(ui.LayoutView):
         budget = COLLECTIBLE_UPLOAD_BUDGET - sum(file.fp.getbuffer().nbytes for file in self.image_files)
         image = await self.load_collectible_image(item, owner, budget=budget, shop_preview=shop,
                                                   collection_preview=own_collection)
-        if image is None and admin:
-            details += COLLECTIBLE_ARTWORK_NOTICE
-        self.text(details)
+        if isinstance(image, discord.File):
+            self.image_files.append(image)
         if image is not None:
-            if isinstance(image, discord.File):
-                self.image_files.append(image)
-            self.container.add_item(collectible_gallery(image, item["title"]))
+            self.section(details, ui.Thumbnail(image, description=item["title"]))
+        else:
+            if admin:
+                details += COLLECTIBLE_ARTWORK_NOTICE
+            self.text(details)
 
         if admin:
             if item["draft"]:

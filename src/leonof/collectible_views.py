@@ -85,18 +85,12 @@ def collectible_text(item, *, unique_emoji, role_id, progress=None, fields=(), n
     return "\n\n".join(sections)
 
 
-def collectible_gallery(image, title):
-    return ui.MediaGallery(discord.MediaGalleryItem(image, description=title))
-
-
 def collectible_post_view(guild_id, item, text, image, *, intro=None):
-    view = message_view(text if intro is None else intro)
+    view = message_view(text, image=image) if intro is None else message_view(intro)
     container = view.children[0]
     if intro is not None:
         container.add_item(ui.Separator(visible=False))
-        container.add_item(ui.TextDisplay(text))
-    if image is not None:
-        container.add_item(collectible_gallery(image, item["title"]))
+        container.add_item(ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(image, description=item["title"])))
     collection = item.get("collection_key")
     if collection is None and item.get("collection_name"):
         collection = item["collection_name"].replace(" ", "").lower()

@@ -106,9 +106,9 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         expected_format = "WEBP" if features.check("webp") else "PNG"
         with handle_message_parameters(view=view, attachments=view.image_files) as request:
             payload = json.loads(request.multipart[0]["value"])
-            gallery = next(component for component in payload["components"][0]["components"]
-                           if component["type"] == discord.ComponentType.media_gallery.value)
-            self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{request.files[0].filename}")
+            section = next(component for component in payload["components"][0]["components"]
+                           if component["type"] == discord.ComponentType.section.value)
+            self.assertEqual(section["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
             expected = await asyncio.to_thread(
                 render_collectible_artwork, image_bytes, collectible_id(item), collectible_owner(viewer),
                 name=item["title"], gloss=70, tilt_x=-8, tilt_y=14, drop_shadow=False, rotation=-12,
@@ -264,14 +264,13 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((button.scope, button.key), ("series", series_key))
         with handle_message_parameters(**destination.send.await_args.kwargs) as request:
             payload = json.loads(request.multipart[0]["value"])
-            intro, gap, details, gallery, _ = payload["components"][0]["components"]
+            intro, gap, details, _ = payload["components"][0]["components"]
             self.assertIn(owner.mention, intro["content"])
             self.assertTrue(intro["content"].endswith(f"*{caption}*"))
             self.assertEqual(gap["type"], discord.ComponentType.separator.value)
             self.assertFalse(gap["divider"])
-            self.assertEqual(details["type"], discord.ComponentType.text_display.value)
-            self.assertEqual(gallery["type"], discord.ComponentType.media_gallery.value)
-            self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{request.files[0].filename}")
+            self.assertEqual(details["accessory"]["type"], discord.ComponentType.thumbnail.value)
+            self.assertEqual(details["accessory"]["media"]["url"], f"attachment://{request.files[0].filename}")
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
 
         db.items.return_value = []
