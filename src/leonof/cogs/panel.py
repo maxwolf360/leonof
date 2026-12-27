@@ -3657,12 +3657,15 @@ class PanelView(ui.LayoutView):
             if selected and await db.role_used_elsewhere(selected.id):
                 raise ValueError("Choose a collectible-only role. This role is used by levels or reaction roles.")
             image = await self.upload_collectible_image(images[0]) if images else None
-            await db.save_item(
+            queued = await db.save_item(
                 values.get("item_id"), heading, description, image, price, selected.id if selected else None,
                 alignment=alignment,
             )
             action = "edited" if item else "created a draft for"
             await log_activity(self.bot, self.guild, "collectibles", f"{event.user.mention} {action} {title(heading)}.")
+            if queued:
+                owners = "owner" if queued == 1 else "owners"
+                return f"Item saved. Role delivery queued for {queued:,} existing {owners}."
             return "Item saved." if item else "Draft item saved. Use Edit item to attach an optional role."
 
         fields = [

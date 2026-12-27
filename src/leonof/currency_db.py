@@ -486,12 +486,26 @@ class DbCurrency:
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
                 (title, description, image, price, role_id, self.guild_id, *alignment),
             )
-        else:
-            await self.db.execute(
-                """UPDATE shop_items SET title = %s, description = %s, image = COALESCE(%s, image), price = %s, role_id = %s
-                   WHERE guild_id = %s AND item_id = %s""",
-                (title, description, image, price, role_id, self.guild_id, item_id),
-            )
+            return 0
+
+        cur = await self.db.execute(
+            """WITH saved AS (
+                   UPDATE shop_items SET title = %s, description = %s, image = COALESCE(%s, image),
+                       price = %s, role_id = %s
+                   WHERE guild_id = %s AND item_id = %s
+                   RETURNING guild_id, item_id, role_id
+               ), attached AS (
+                   UPDATE shop_purchases AS purchase SET role_id = saved.role_id, role_pending = true
+                   FROM saved WHERE (purchase.guild_id, purchase.item_id) = (saved.guild_id, saved.item_id)
+                     AND purchase.role_id IS NULL AND saved.role_id IS NOT NULL
+                   RETURNING purchase.guild_id, purchase.member_id, purchase.role_id
+               ), queued AS (
+                   INSERT INTO shop_role_updates (guild_id, member_id, role_id)
+                   SELECT guild_id, member_id, role_id FROM attached ON CONFLICT DO NOTHING
+               ) SELECT count(*) FROM attached""",
+            (title, description, image, price, role_id, self.guild_id, item_id),
+        )
+        return (await cur.fetchone())[0]
 
     async def save_item_artwork(self, item_id, image, horizontal, vertical):
         await self.db.execute(

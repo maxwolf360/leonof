@@ -280,7 +280,7 @@ To undo a claim, open the bonus in `/admin` and select the member under **Choose
 
 #### Collectibles
 
-1. Under **Manage shop**, add an item with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role.
+1. Under **Manage shop**, add an item with a title, image, and price. Descriptions are optional. Use **Edit item** to attach a role. Saving an included role also queues it for current owners whose copies have no included role. To apply an already configured role to those owners, save the item again.
 2. Use **Edit series** to set the collection name, series number, and collectible number. Collectible 2 in series 1 of Best Players displays `BestPlayers-01-02`. Renaming the collection updates its collectible IDs. Clear all three fields to make the item standalone. Rendered artwork shows the collectible name, with the ID below it for items in a series.
 3. New collectibles are drafts. Use **Publish series** to list the drafts in the series or **Publish item** for a standalone item. Unlisting an item hides it from the shop and keeps existing ownership. Use **List item** to relist it.
 4. Use **Delete item** to permanently remove a collectible that nobody owns. Later items in the same series move down one number. Deleting a published item also removes it from series progress. Past purchases and refunds remain in wallet history.
