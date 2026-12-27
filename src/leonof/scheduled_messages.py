@@ -9,7 +9,7 @@ from psycopg import Error
 from psycopg.rows import dict_row
 
 from leonof.activity_log import log_activity
-from leonof.messages import message_view
+from leonof.messages import message_view, role_ping_mentions, role_ping_text
 from leonof.util import logger
 
 
@@ -51,11 +51,6 @@ def next_send(starts_at, time_zone, frequency, now):
     if due <= now:
         due = (candidate + timedelta(days=days)).replace(tzinfo=zone).astimezone(UTC)
     return due
-
-
-def scheduled_post_text(body, role_ids):
-    mentions = " ".join(f"<@&{role_id}>" for role_id in role_ids)
-    return f"{body.rstrip()} {mentions}" if mentions else body
 
 
 def delivery_channel(guild, channel_id, role_ids):
@@ -196,13 +191,9 @@ class ScheduledMessages:
 
     async def deliver(self, guild, channel_id, body, role_ids, nonce_key):
         channel = delivery_channel(guild, channel_id, role_ids)
-        mentions = discord.AllowedMentions(
-            roles=[discord.Object(id=role_id) for role_id in role_ids],
-            users=False, everyone=False, replied_user=False,
-        )
         nonce = sha256(nonce_key.encode()).hexdigest()[:25]
-        return await channel.send(view=message_view(scheduled_post_text(body, role_ids)),
-                                  allowed_mentions=mentions, nonce=nonce)
+        return await channel.send(view=message_view(role_ping_text(body, role_ids)),
+                                  allowed_mentions=role_ping_mentions(role_ids), nonce=nonce)
 
     async def send_one(self, guild, schedule_id):
         settings = await self.settings(guild.id)

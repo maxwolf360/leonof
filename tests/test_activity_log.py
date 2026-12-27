@@ -30,7 +30,7 @@ class ActivityLogTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(payload.get("silent", False))
         self.assertIsInstance(payload["view"], discord.ui.LayoutView)
         display = next(item for item in payload["view"].walk_children() if isinstance(item, discord.ui.TextDisplay))
-        self.assertIn(role.mention, display.content)
+        self.assertEqual(display.content, f"**Moderation:** {entry} {role.mention}")
 
         await log_activity(bot, guild, "activity", entry)
         self.assertEqual(channel.send.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})

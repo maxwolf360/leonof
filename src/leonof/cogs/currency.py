@@ -15,7 +15,7 @@ from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owne
 from leonof.collectible_views import ShopBrowseButton
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
-from leonof.messages import ephemeral, message_view
+from leonof.messages import ephemeral, message_view, role_ping_text
 from leonof.scheduled_messages import parse_schedule_time
 from leonof.util import LeonofGuildMember, logger
 
@@ -74,10 +74,11 @@ def timed_bonus_status(bonus, now):
     return "Open"
 
 
-def timed_bonus_text(bonus, settings):
+def timed_bonus_text(bonus, settings, *, role_ids=()):
     title = discord.utils.escape_markdown(bonus["title"])
+    description = role_ping_text(bonus["description"], role_ids)
     return (
-        f"### {title}\n{bonus['description']}\n\n"
+        f"### {title}\n{description}\n\n"
         f"**Payout:** {amount_label(bonus['amount'], settings)}\n"
         f"**Opens:** {discord.utils.format_dt(bonus['starts_at'], 'f')}\n"
         f"**Closes:** {discord.utils.format_dt(bonus['ends_at'], 'f')}"

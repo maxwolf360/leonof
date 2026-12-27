@@ -20,7 +20,7 @@ from leonof.collectible_media import (
 from leonof.collectible_views import collectible_post_view, collectible_text
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id
 from leonof.currency_db import DbCurrency
-from leonof.messages import message_view
+from leonof.messages import ROLE_MENTION, message_view, role_ping_mentions, role_ping_text
 from leonof.scheduled_messages import delivery_channel
 from leonof.util import logger
 
@@ -182,7 +182,7 @@ class BattleVoteButton(
         await interaction.response.send_message(view=message_view(status), ephemeral=True, allowed_mentions=NO_MENTIONS)
 
 
-def battle_view(battle, artwork=None, *, currency_symbol="$$", vote_count=0):
+def battle_view(battle, artwork=None, *, currency_symbol="$$", vote_count=0, role_ids=()):
     entries = battle_entries(battle)
     closed = battle["closed_at"] is not None
     is_test = battle.get("is_test", True)
@@ -228,6 +228,7 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$", vote_count=0):
         text += f"\n\n**Prize:** {prize_label}\n**Votes submitted:** {vote_count:,}\n\nVoting closes {deadline}."
         if battle["reveal_voters"]:
             text += " Voter names will be posted in the thread at that time."
+        text = role_ping_text(text, role_ids)
     view = message_view(f"## {heading}\n{text}")
     if artwork is not None:
         view.children[0].add_item(ui.MediaGallery(discord.MediaGalleryItem(artwork, description="Collectible matchup")))
@@ -238,6 +239,17 @@ def battle_view(battle, artwork=None, *, currency_symbol="$$", vote_count=0):
     buttons.append(BattleVoteButton(battle["battle_id"], 0, label="Remove vote", disabled=closed))
     view.children[0].add_item(ui.ActionRow(*buttons))
     return view
+
+
+def battle_post_role_ids(message):
+    # Older posts put the role in a separate top-level text display.
+    for part in message.components:
+        if isinstance(part, discord.Container) and part.children:
+            part = part.children[0]
+        if isinstance(part, discord.TextDisplay):
+            if match := ROLE_MENTION.fullmatch(part.content.rpartition(" ")[2]):
+                return [int(match[1])]
+    return []
 
 
 class Battles:
@@ -743,11 +755,11 @@ class Battles:
                 names = ", ".join(mentions[start:start + 80]) or "None"
                 await self.thread_post(thread, battle, f"voters-{choice}-{start}", f"{heading}\n{names}")
 
-    def view(self, battle, artwork, *, vote_count=0):
+    def view(self, battle, artwork, *, vote_count=0, role_ids=()):
         symbol = "$$"
         if battle.get("winner_prize"):
             symbol = self.currency_settings(battle["guild_id"]).get("symbol", "$$")
-        return battle_view(battle, artwork, currency_symbol=symbol, vote_count=vote_count)
+        return battle_view(battle, artwork, currency_symbol=symbol, vote_count=vote_count, role_ids=role_ids)
 
     async def post(self, guild, battle, channel):
         channel = battle_channel(guild, channel.id)
@@ -759,18 +771,13 @@ class Battles:
                 logger.warning(f"Could not ping the battle role in guild {guild.id}: {error}")
                 role_id = None
 
+        role_ids = [role_id] if role_id is not None else []
         items = [item for _, item in battle_entries(battle)]
         artwork = await load_battle_preview(self.bot.media_dir, guild, items)
         try:
-            view = self.view(battle, artwork)
-            mentions = NO_MENTIONS
-            if role_id is not None:
-                view.add_item(ui.TextDisplay(f"<@&{role_id}>"))
-                mentions = discord.AllowedMentions(
-                    roles=[discord.Object(id=role_id)], users=False, everyone=False, replied_user=False,
-                )
+            view = self.view(battle, artwork, role_ids=role_ids)
             return await channel.send(view=view, files=[artwork] if artwork else [],
-                                      allowed_mentions=mentions, nonce=battle_nonce(battle, "post"))
+                                      allowed_mentions=role_ping_mentions(role_ids), nonce=battle_nonce(battle, "post"))
         finally:
             if artwork:
                 artwork.close()
@@ -802,12 +809,8 @@ class Battles:
                     None,
                 )
         try:
-            view = self.view(battle, artwork, vote_count=vote_count)
-            if not closed:
-                # Keep the role mention from the original post visible on count updates.
-                for part in message.components:
-                    if isinstance(part, discord.TextDisplay):
-                        view.add_item(ui.TextDisplay(part.content))
+            role_ids = [] if closed else battle_post_role_ids(message)
+            view = self.view(battle, artwork, vote_count=vote_count, role_ids=role_ids)
             edits = {"attachments": attachments} if attachments else {}
             await message.edit(view=view, allowed_mentions=NO_MENTIONS, **edits)
         finally:

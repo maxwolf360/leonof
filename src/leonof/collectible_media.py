@@ -10,7 +10,7 @@ import discord
 from PIL import Image, ImageDraw
 
 from leonof.collectibles import (
-    ARTWORK_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, MAX_ARTWORK_PIXELS, SERIES_PREVIEW_CELL,
+    ARTWORK_FORMAT, DEFAULT_UNIQUE_BADGE_EMOJI, MAX_ARTWORK_PIXELS, SERIES_PREVIEW_FACE_SIZE,
     card_font, collectible_id, encode_artwork, render_collectible_artwork, render_collectible_face,
     render_series_preview, series_fan_offsets, shop_series_stack,
 )
@@ -149,7 +149,7 @@ def collectible_original(media_dir, guild_id, item, *, budget):
     return discord.File(path, filename=filename, description=item["title"])
 
 
-def composite_card(media_dir, guild_id, item, *, size, unique_emoji, extra_rotation=0):
+def composite_card(media_dir, guild_id, item, *, size, unique_emoji, extra_rotation=0, fit_after_transform=True):
     width = min(size[0], size[1] * 5 // 7)
     options = artwork_options(item)
     options["rotation"] += extra_rotation
@@ -158,20 +158,22 @@ def composite_card(media_dir, guild_id, item, *, size, unique_emoji, extra_rotat
         unique=item.get("unique_series", False), unique_emoji=unique_emoji,
         size=size, portrait_size=(width, width * 7 // 5), still=True, **options,
     )
-    if image is not None:
+    if image is not None and fit_after_transform:
         image.thumbnail(size, Image.Resampling.LANCZOS)
     return image
 
 
 async def load_series_preview(media_dir, guild_id, items, *, unique_emoji, budget, layout="grid"):
     def prepare():
-        width, height = SERIES_PREVIEW_CELL
         thumbnails = []
-        offsets = series_fan_offsets(len(items)) if layout == "fan" else (0,) * len(items)
+        fanned = layout == "fan"
+        offsets = series_fan_offsets(len(items)) if fanned else (0,) * len(items)
         for item, offset in zip(items, offsets):
             try:
-                image = composite_card(media_dir, guild_id, item, size=(width - 24, height - 24),
-                                       unique_emoji=unique_emoji, extra_rotation=16 * offset)
+                image = composite_card(
+                    media_dir, guild_id, item, size=SERIES_PREVIEW_FACE_SIZE, unique_emoji=unique_emoji,
+                    extra_rotation=16 * offset, fit_after_transform=not fanned,
+                )
             except (OSError, ValueError, Image.DecompressionBombError):
                 image = None
             if image is None:

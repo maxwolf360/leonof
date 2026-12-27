@@ -42,5 +42,7 @@ class ShowcaseReminderTest(unittest.IsolatedAsyncioTestCase):
                 payload = request.payload
                 self.assertTrue(payload["flags"] & discord.MessageFlags(components_v2=True).value)
                 self.assertEqual(payload["allowed_mentions"], {"roles": [33], "parse": []})
+                text = payload["components"][0]["components"][0]["content"]
+                self.assertTrue(text.endswith("Vote for your favorites by reacting with ⭐. <@&33>"))
                 nonces.add(payload["nonce"])
         self.assertEqual(len(nonces), 2)

@@ -19,6 +19,11 @@ DISCORD_ATTACHMENT_URL = re.compile(
 )
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v")
 MEDIA_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif") + VIDEO_EXTENSIONS
+ROLE_MENTION = re.compile(r"<@&([0-9]{1,20})>")
+ROLE_PING_TEXT = re.compile(
+    r"```[\s\S]*?(?:```|\Z)|(?P<ticks>`{1,2})(?!`)[^\n]*?(?P=ticks)(?!`)|\\[^\n]"
+    rf"|(?P<mentions>[ \t]*(?:{ROLE_MENTION.pattern}[ \t]*)+)"
+)
 
 
 def hyperlinks(content):
@@ -78,6 +83,44 @@ def media_urls(message):
     ]
     urls.extend(embed_media_urls(message))
     return list(dict.fromkeys(url for url in urls if url))
+
+
+def role_ping_text(body, role_ids):
+    if not role_ids:
+        return body
+    mentions = " ".join(f"<@&{role_id}>" for role_id in dict.fromkeys(role_ids))
+    body = body.rstrip()
+    if not body:
+        return mentions
+    last_line = body.rpartition("\n")[2].lstrip()
+    separator = "\n" if last_line.startswith(("# ", "## ", "### ", "-# ", ">")) or body.endswith("```") else " "
+    return f"{body}{separator}{mentions}"
+
+
+def extract_role_pings(body):
+    role_ids = []
+
+    def remove(match):
+        if not (mentions := match["mentions"]):
+            # A mention inside code or preceded by an escape is literal text.
+            return match[0]
+        role_ids.extend(int(role_id) for role_id in ROLE_MENTION.findall(mentions))
+        before = body[match.start() - 1:match.start()]
+        after = body[match.end():match.end() + 1]
+        if before and before != "\n" and after and after not in "\n.,!?;:)]}":
+            return " "
+        return ""
+
+    return ROLE_PING_TEXT.sub(remove, body).strip(), list(dict.fromkeys(role_ids))
+
+
+def role_ping_mentions(role_ids):
+    if not role_ids:
+        return discord.AllowedMentions.none()
+    return discord.AllowedMentions(
+        roles=[discord.Object(id=role_id) for role_id in dict.fromkeys(role_ids)],
+        users=False, everyone=False, replied_user=False,
+    )
 
 
 def message_view(text: str, *, thumbnail: str | discord.File | None = None, filename: str | None = None,

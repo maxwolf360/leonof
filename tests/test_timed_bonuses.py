@@ -201,6 +201,8 @@ class TimedBonusesTest(unittest.IsolatedAsyncioTestCase):
 
         post = channel.send.await_args.kwargs
         self.assertEqual(post["allowed_mentions"].to_dict(), {"roles": [role.id], "parse": []})
+        text = post["view"].children[0].children[0].content
+        self.assertIn(f"\n{bonus['description']} {role.mention}\n\n**Payout:**", text)
         button = next(item for item in post["view"].walk_children() if isinstance(item, TimedBonusButton))
         click = SimpleNamespace(user=member, guild_id=guild.id, client=SimpleNamespace(get_cog=lambda name: panel))
         match = TimedBonusButton.__discord_ui_compiled_template__.fullmatch(button.custom_id)

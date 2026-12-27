@@ -50,14 +50,17 @@ from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY
 from leonof.db import DbReactionRolesGroups, DbReputationPoints
 from leonof.media import delete_media, save_media
 from leonof.emojis import matching_emoji, parse_unicode_emoji
-from leonof.messages import ACTIVITY_CHANNEL_TYPES, ephemeral, media_urls, message_from_link, message_view
+from leonof.messages import (
+    ACTIVITY_CHANNEL_TYPES, ephemeral, extract_role_pings, media_urls, message_from_link, message_view,
+    role_ping_mentions, role_ping_text,
+)
 from leonof.milestones import MilestoneButton, level_notice
 from leonof.paid_prompts import (
     PROMPT_REQUIREMENTS, PROMPT_TITLE_LIMIT, PaidPrompts, prompt_channel, prompt_details, prompt_post,
 )
 from leonof.scheduled_messages import (
     FREQUENCIES, SKIPPED_WHILE_DISABLED, ScheduledMessages, delivery_channel, next_send, parse_schedule_time,
-    scheduled_enabled_settings, scheduled_post_text,
+    scheduled_enabled_settings,
 )
 from leonof.settings_transfer import (
     FEATURES as TRANSFER_FEATURES,
@@ -319,7 +322,7 @@ def scheduled_status(message):
 def validated_scheduled_post_text(body, role_ids):
     if not body:
         raise ValueError("Enter a message.")
-    text = scheduled_post_text(body, role_ids)
+    text = role_ping_text(body, role_ids)
     if len(text) > 4000:
         raise ValueError("The message and role mentions must fit within 4,000 characters.")
     return text
@@ -1621,7 +1624,7 @@ class PanelView(ui.LayoutView):
                 return
             await event.response.defer(ephemeral=True, thinking=True)
             current = await scheduled.get(self.guild.id, self.schedule_id)
-            text = (scheduled_post_text(current["body"], current["role_ids"]) if current
+            text = (role_ping_text(current["body"], current["role_ids"]) if current
                     else "This scheduled message is no longer available.")
             await event.edit_original_response(view=message_view(text), allowed_mentions=NO_MENTIONS)
 
@@ -2665,17 +2668,15 @@ class PanelView(ui.LayoutView):
             if bonus is None or bonus["cancelled"] or bonus["ends_at"] <= discord.utils.utcnow():
                 raise ValueError("Only upcoming or open bonuses can be shared.")
             channel = await self.share_channel(event.user, channels[0].id, attach_files=False)
-            text = timed_bonus_text(bonus, settings)
-            mentions = NO_MENTIONS
+            role_ids = []
             if roles:
                 role = log_ping_role(self.guild, roles[0].id, channel)
                 if role is None:
                     raise ValueError("Choose a role Leonof can ping in the selected channel.")
-                text = f"{role.mention}\n{text}"
-                mentions = discord.AllowedMentions(roles=[role], users=False, everyone=False, replied_user=False)
-            view = message_view(text)
+                role_ids = [role.id]
+            view = message_view(timed_bonus_text(bonus, settings, role_ids=role_ids))
             view.children[0].add_item(ui.ActionRow(TimedBonusButton(self.guild.id, self.bonus_id)))
-            post = await channel.send(view=view, allowed_mentions=mentions, nonce=event.id)
+            post = await channel.send(view=view, allowed_mentions=role_ping_mentions(role_ids), nonce=event.id)
             name = title(bonus["title"])
             await log_activity(self.bot, self.guild, "currency",
                                f"{event.user.mention} shared {name} in <#{channel.id}>. [Message]({post.jump_url})")
@@ -3492,10 +3493,9 @@ class PanelView(ui.LayoutView):
             return
         await event.response.defer(ephemeral=True, thinking=True)
         try:
-            body = body.strip()
-            if role_id is not None:
-                body = scheduled_post_text(body, [role_id]).strip()
-            role_ids = list(dict.fromkeys(int(role_id) for role_id in re.findall(r"<@&([0-9]{1,20})>", body)))
+            body, role_ids = extract_role_pings(body)
+            if role_id is not None and role_id not in role_ids:
+                role_ids.append(role_id)
             if len(role_ids) > 100:
                 raise ValueError("Mention up to 100 roles in the preview message.")
             channel = delivery_channel(self.guild, channel_id, role_ids)
@@ -3521,11 +3521,11 @@ class PanelView(ui.LayoutView):
             settings = self.extension("currency").settings
             text += f"\n{series_average_price(items, settings)}"
             if not unique_series:
-                role_id, bonus = await db.series_rewards(collection, series)
-                text += series_reward_fields(role_id, bonus, settings)
+                reward_role_id, bonus = await db.series_rewards(collection, series)
+                text += series_reward_fields(reward_role_id, bonus, settings)
             text += "\n\n-# Preview totals and average price include drafts and unlisted items."
-            if body:
-                text += f"\n\n{body}"
+            if message := role_ping_text(body, role_ids):
+                text += f"\n\n{message}"
             if len(text) > 4000:
                 raise ValueError("Shorten the message so the series preview fits in 4,000 characters.")
             image = await load_series_preview(
@@ -3533,13 +3533,10 @@ class PanelView(ui.LayoutView):
                 budget=min(self.guild.filesize_limit, COLLECTIBLE_UPLOAD_BUDGET), layout=layout,
             )
             try:
-                mentions = discord.AllowedMentions(
-                    roles=[discord.Object(id=role_id) for role_id in role_ids],
-                    users=False, everyone=False, replied_user=False,
-                )
                 view = message_view(text, image=image)
                 view.children[0].add_item(ui.ActionRow(ShopBrowseButton.for_series(self.guild.id, collection, series)))
-                post = await channel.send(view=view, file=image, allowed_mentions=mentions, nonce=event.id)
+                post = await channel.send(view=view, file=image, allowed_mentions=role_ping_mentions(role_ids),
+                                          nonce=event.id)
             finally:
                 image.close()
             await log_activity(self.bot, self.guild, "collectibles",

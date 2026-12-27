@@ -1,7 +1,7 @@
 import discord
 from aiohttp import ClientError
 
-from leonof.messages import message_view
+from leonof.messages import message_view, role_ping_mentions, role_ping_text
 from leonof.util import logger
 
 
@@ -56,12 +56,9 @@ async def log_activity(bot, guild, feature, text):
     try:
         channel = log_channel(guild, channel_id)
         entry = " ".join(text.splitlines())
-        mentions = discord.AllowedMentions.none()
-        if feature in settings["ping_features"]:
-            if role := log_ping_role(guild, settings["ping_role_id"], channel):
-                entry = f"{role.mention} {entry}"
-                mentions = discord.AllowedMentions(roles=[role], users=False, everyone=False, replied_user=False)
-        await channel.send(view=message_view(f"**{LOG_FEATURES[feature]}:** {entry}"),
-                           allowed_mentions=mentions)
+        role = log_ping_role(guild, settings["ping_role_id"], channel) if feature in settings["ping_features"] else None
+        role_ids = [role.id] if role else []
+        text = role_ping_text(f"**{LOG_FEATURES[feature]}:** {entry}", role_ids)
+        await channel.send(view=message_view(text), allowed_mentions=role_ping_mentions(role_ids))
     except (ValueError, discord.HTTPException, ClientError, TimeoutError) as error:
         logger.warning(f"Could not send activity log to channel {channel_id} in guild {guild.id}: {error}")

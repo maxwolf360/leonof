@@ -30,6 +30,7 @@ MAX_ROTATION_DEGREES = 180
 SERIES_PREVIEW_LIMIT = 20
 SERIES_FAN_LIMIT = 10
 SERIES_PREVIEW_CELL = (384, 510)
+SERIES_PREVIEW_FACE_SIZE = (360, 486)
 
 
 def collectible_id(item):
@@ -563,11 +564,13 @@ def series_fan_offsets(count):
 
 def series_fan(thumbnails):
     spacing = 0.46 if len(thumbnails) > 5 else 0.65
-    step = round(max(image.width for image in thumbnails) * spacing)
+    face_width = min(SERIES_PREVIEW_FACE_SIZE[0], max(image.width for image in thumbnails))
+    step = round(face_width * spacing)
     layers = []
     for index, (image, offset) in enumerate(zip(thumbnails, series_fan_offsets(len(thumbnails)))):
         left = index * step - image.width // 2
-        top = round(42 * offset**2)
+        # Position the card's center on the arc so rotation does not change its drop.
+        top = round(42 * offset**2) - image.height // 2
         layers.append((image, left, top))
 
     left = min(x for _, x, _ in layers)
@@ -588,8 +591,8 @@ def render_series_preview(thumbnails, *, layout="grid", budget=None):
 
 def shop_series_stack(sources):
     cards = []
-    for index, (artwork, alignment) in enumerate(sources):
-        size = (244, 342) if index else (286, 400)
+    size = (286, 400)
+    for artwork, alignment in sources:
         with Image.open(BytesIO(artwork)) as source:
             if source.width * source.height > MAX_ARTWORK_PIXELS:
                 raise ValueError("Artwork is too large to preview.")
@@ -602,7 +605,7 @@ def shop_series_stack(sources):
     placements = {
         1: ((0, 280, 280, 0),),
         2: ((1, 357, 272, -10), (0, 236, 287, 0)),
-        3: ((1, 179, 285, 11), (2, 381, 285, -11), (0, 280, 261, 0)),
+        3: ((1, 205, 285, 11), (2, 355, 285, -11), (0, 280, 261, 0)),
     }
     for index, x, y, angle in placements[len(cards)]:
         card = cards[index]

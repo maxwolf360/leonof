@@ -14,9 +14,9 @@ from PIL import Image, features
 
 from leonof.cogs.currency import Currency, Purchase
 from leonof.cogs.panel import Panel, PanelView
-from leonof.collectible_media import collectible_owner, load_collectible_image
+from leonof.collectible_media import collectible_owner, load_collectible_image, load_series_preview
 from leonof.collectible_views import ShopBrowseButton
-from leonof.collectibles import collectible_id, render_collectible_artwork, tilt_artwork
+from leonof.collectibles import collectible_id, render_collectible_artwork, render_series_preview, tilt_artwork
 from leonof.media import read_media, save_media
 
 
@@ -47,6 +47,22 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
                 middle = alpha.crop((0, alpha.height // 3, alpha.width, 2 * alpha.height // 3))
                 histogram = middle.histogram()
                 self.assertGreater(sum(histogram[32:224]), middle.height // 2)
+
+    async def test_fanned_series_preview_keeps_rotated_cards_at_the_same_scale(self):
+        source = io.BytesIO()
+        Image.new("RGB", (400, 560), "gold").save(source, "PNG")
+        media_dir = Path(self.enterContext(TemporaryDirectory()))
+        key = save_media(media_dir, 1, source.getvalue(), ".png")
+        items = [{"image": key, "title": "Card", "drop_shadow": False}] * 5
+
+        with patch("leonof.collectible_media.render_series_preview", wraps=render_series_preview) as compose:
+            artwork = await load_series_preview(media_dir, 1, items, unique_emoji="✨", budget=1_000_000, layout="fan")
+        artwork.close()
+
+        cards = compose.call_args.args[0]
+        # Rotation changes each bounding box. The area of the card face should stay the same.
+        areas = [sum(card.getchannel("A").histogram()[128:]) for card in cards]
+        self.assertGreater(min(areas), max(areas) * .98)
 
     def test_zoomed_portrait_uses_the_larger_bound_without_upscaling(self):
         for size, expected in (((1800, 2400), (1500, 2100)), ((600, 840), (600, 840))):
@@ -310,6 +326,37 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(destination.send.await_count, 2)
         db.items.assert_awaited_with(owner.id, owned_only=True, item_id=item["item_id"])
         self.assertEqual(receipt.load_collectible_image.await_args.args[1], collectible_owner(owner))
+
+    async def test_series_share_places_only_intended_role_pings_after_the_caption(self):
+        channel = Mock(spec=discord.TextChannel, id=20)
+        channel.permissions_for.return_value = discord.Permissions(
+            view_channel=True, send_messages=True, attach_files=True,
+        )
+        channel.send = AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/1/20/50"))
+        role = SimpleNamespace(mentionable=True, is_default=lambda: False)
+        guild = SimpleNamespace(id=1, me=object(), get_channel={20: channel}.get, get_role={30: role, 40: role}.get,
+                                filesize_limit=8_000_000)
+        event = SimpleNamespace(id=50, guild=guild, user=SimpleNamespace(id=11, mention="<@11>"),
+                                response=SimpleNamespace(defer=AsyncMock()), edit_original_response=AsyncMock())
+        settings = SimpleNamespace(settings={"symbol": "$$"})
+        bot = SimpleNamespace(guild_settings={1: {"currency": settings}}, media_dir=None)
+        view = PanelView(SimpleNamespace(bot=bot), event, "manage_shop")
+        view.allowed = AsyncMock(return_value=True)
+        item = {"collection_key": "test", "collection_name": "Test", "series_number": 1, "collectible_number": 1,
+                "unique_series": False, "price": 10}
+        db = SimpleNamespace(items=AsyncMock(return_value=[item]), series_rewards=AsyncMock(return_value=(60, 0)))
+        artwork = discord.File(io.BytesIO(b"artwork"), filename="series.webp")
+        body = "<@&30> Check out <@&40> this series. <@&30> @everyone `<@&70>`"
+
+        with patch("leonof.cogs.panel.load_series_preview", return_value=artwork):
+            await view.share_series_preview(event, db, 20, "test", 1, body, role_id=40)
+
+        channel.send.assert_awaited_once()
+        post = channel.send.await_args.kwargs
+        text = post["view"].children[0].children[0].content
+        self.assertIn("**Completion role:** <@&60>", text)
+        self.assertTrue(text.endswith("\n\nCheck out this series. @everyone `<@&70>` <@&30> <@&40>"))
+        self.assertEqual(post["allowed_mentions"].to_dict(), {"roles": [30, 40], "parse": []})
 
     async def test_shop_share_checks_the_current_listing_and_links_to_the_shop(self):
         member = SimpleNamespace(id=11, mention="<@11>")

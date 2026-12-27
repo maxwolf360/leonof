@@ -158,8 +158,10 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(request.payload["flags"], discord.MessageFlags(components_v2=True).value)
                     mentions = {"parse": []} if is_test else {"parse": [], "roles": [50]}
                     self.assertEqual(request.payload["allowed_mentions"], mentions)
-                    text = [part.get("content") for part in request.payload["components"]]
-                    self.assertEqual("<@&50>" in text, not is_test)
+                    container, = request.payload["components"]
+                    text = container["components"][0]["content"]
+                    deadline = discord.utils.format_dt(battle["ends_at"], "R")
+                    self.assertTrue(text.endswith(f"Voting closes {deadline}." + ("" if is_test else " <@&50>")))
 
     async def test_battle_edits_retain_the_matchup_attachment(self):
         url = "https://cdn.discordapp.com/attachments/20/45/battle.webp"
@@ -177,12 +179,13 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
         cur = SimpleNamespace(fetchone=AsyncMock(return_value=(3,)))
         service = Battles(SimpleNamespace(db=SimpleNamespace(execute=AsyncMock(return_value=cur))), {})
 
-        for state in (battle | {"closed_at": None}, battle):
+        for state in (battle | {"closed_at": None}, battle | {"closed_at": None}, battle):
             await service.edit_post(None, state, message)
 
             with handle_message_parameters(**message.edit.await_args.kwargs) as request:
                 payload = request.payload
                 parts = payload["components"][0]["components"]
+                self.assertEqual(len(payload["components"]), 1)
                 gallery = next(part for part in parts if part["type"] == discord.ComponentType.media_gallery.value)
                 self.assertEqual([attachment["id"] for attachment in payload["attachments"]], [image.id])
                 self.assertEqual(gallery["items"][0]["media"]["url"], f"attachment://{image.filename}")
@@ -190,7 +193,10 @@ class BattleTest(unittest.IsolatedAsyncioTestCase):
                 if state["closed_at"] is None:
                     self.assertIn("**Votes submitted:** 3", parts[0]["content"])
                     self.assertNotIn("**Final score:**", parts[0]["content"])
-                    self.assertEqual(payload["components"][1]["content"], "<@&50>")
+                    self.assertTrue(parts[0]["content"].endswith(". <@&50>"))
+                    message.components = [discord.Container(payload["components"][0], state=None)]
+                else:
+                    self.assertNotIn("<@&50>", parts[0]["content"])
 
     async def test_result_retry_uses_the_settled_prize(self):
         message = object()
