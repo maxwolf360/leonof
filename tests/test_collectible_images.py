@@ -16,7 +16,9 @@ from leonof.cogs.currency import Currency, Purchase
 from leonof.cogs.panel import Panel, PanelView
 from leonof.collectible_media import collectible_owner, load_collectible_image, load_series_preview
 from leonof.collectible_views import ShopBrowseButton
-from leonof.collectibles import collectible_id, render_collectible_artwork, render_series_preview, tilt_artwork
+from leonof.collectibles import (
+    collectible_id, render_collectible_artwork, render_series_preview, series_fan, tilt_artwork,
+)
 from leonof.media import read_media, save_media
 
 
@@ -63,6 +65,20 @@ class CollectibleImageTest(unittest.IsolatedAsyncioTestCase):
         # Rotation changes each bounding box. The area of the card face should stay the same.
         areas = [sum(card.getchannel("A").histogram()[128:]) for card in cards]
         self.assertGreater(min(areas), max(areas) * .98)
+
+    def test_ten_card_fan_lowers_both_outer_card_faces(self):
+        cards = [Image.new("RGBA", (100, 140), "red") for _ in range(10)]
+        cards[4] = Image.new("RGBA", (100, 140), "lime")
+        outer = Image.new("RGBA", (100, 180))
+        outer.paste("blue", (0, 20, 100, 160))
+        cards[0] = cards[-1] = outer
+
+        preview = series_fan(cards)
+        center_top = preview.getchannel("G").getbbox()[1]
+        outer_faces = preview.getchannel("B")
+        for left, right in ((0, preview.width // 2), (preview.width // 2, preview.width)):
+            outer_top = outer_faces.crop((left, 0, right, preview.height)).getbbox()[1]
+            self.assertEqual(outer_top - center_top, 73)
 
     def test_zoomed_portrait_uses_the_larger_bound_without_upscaling(self):
         for size, expected in (((1800, 2400), (1500, 2100)), ((600, 840), (600, 840))):

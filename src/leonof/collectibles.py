@@ -563,14 +563,21 @@ def series_fan_offsets(count):
 
 
 def series_fan(thumbnails):
-    spacing = 0.46 if len(thumbnails) > 5 else 0.65
+    tight_spread = len(thumbnails) > 5
+    spacing = 0.46 if tight_spread else 0.65
     face_width = min(SERIES_PREVIEW_FACE_SIZE[0], max(image.width for image in thumbnails))
     step = round(face_width * spacing)
     layers = []
     for index, (image, offset) in enumerate(zip(thumbnails, series_fan_offsets(len(thumbnails)))):
         left = index * step - image.width // 2
-        # Position the card's center on the arc so rotation does not change its drop.
-        top = round(42 * offset**2) - image.height // 2
+        drop = 42 * offset**2
+        anchor = image.height // 2
+        if tight_spread:
+            # Align the visible top on a deeper arc so neighboring cards expose their upper corners.
+            drop += 32 * offset**4
+            face = image.getchannel("A").point(lambda alpha: 255 if alpha >= 128 else 0).getbbox()
+            anchor = face[1] if face else 0
+        top = round(drop) - anchor
         layers.append((image, left, top))
 
     left = min(x for _, x, _ in layers)
