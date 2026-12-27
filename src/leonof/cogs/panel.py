@@ -3523,7 +3523,6 @@ class PanelView(ui.LayoutView):
             if not unique_series:
                 reward_role_id, bonus = await db.series_rewards(collection, series)
                 text += series_reward_fields(reward_role_id, bonus, settings)
-            text += "\n\n-# Preview totals and average price include drafts and unlisted items."
             if message := role_ping_text(body, role_ids):
                 text += f"\n\n{message}"
             if len(text) > 4000:
