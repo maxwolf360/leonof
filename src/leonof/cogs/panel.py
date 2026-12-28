@@ -407,25 +407,27 @@ class DashboardPost(ui.LayoutView):
                 return button
 
             admin_dashboard_layout(container, admin_features, admin_button)
-        elif sections:
+        else:
+            def member_button(page, label):
+                style = PRIMARY_DASHBOARD_BUTTONS.get(page, discord.ButtonStyle.secondary)
+                if page == "payday":
+                    button = ui.Button(label=label, style=style, custom_id="leonof:claim-payday")
+                    button.callback = panel.claim_payday
+                    return button
+
+                async def open_page(interaction):
+                    await panel.open_panel(interaction, page, from_dashboard_post=True)
+
+                button = ui.Button(label=label, style=style, custom_id=f"leonof:dashboard:{page}")
+                button.callback = open_page
+                return button
+
+            if not sections:
+                container.add_item(ui.TextDisplay(NO_DASHBOARD_FEATURES))
             for heading, description, entries in sections:
                 container.add_item(ui.TextDisplay(f"### {heading}\n{description}"))
-                actions = ui.ActionRow()
-                for page, label in entries:
-                    style = PRIMARY_DASHBOARD_BUTTONS.get(page, discord.ButtonStyle.secondary)
-                    if page == "payday":
-                        button = ui.Button(label=label, style=style, custom_id="leonof:claim-payday")
-                        button.callback = panel.claim_payday
-                    else:
-                        async def open_page(interaction, *, page=page):
-                            await panel.open_panel(interaction, page, from_dashboard_post=True)
-
-                        button = ui.Button(label=label, style=style, custom_id=f"leonof:dashboard:{page}")
-                        button.callback = open_page
-                    actions.add_item(button)
-                container.add_item(actions)
-        else:
-            container.add_item(ui.TextDisplay(NO_DASHBOARD_FEATURES))
+                container.add_item(ui.ActionRow(*(member_button(page, label) for page, label in entries)))
+            container.add_item(ui.ActionRow(member_button("participation", PAGES["participation"])))
         self.add_item(container)
 
 

@@ -3,12 +3,45 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import discord
+from discord.http import handle_message_parameters
 
 from leonof.cogs.currency import Currency, Purchase
-from leonof.cogs.panel import PanelView
+from leonof.cogs.panel import Panel, PanelView
 
 
 class ParticipationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_published_dashboard_opens_participation_settings_privately(self):
+        channel = Mock(spec=discord.TextChannel, id=3, mention="<#3>")
+        channel.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
+        channel.send = AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/1/3/4"))
+        guild = SimpleNamespace(id=1, name="Test server", icon=None, me=object(), get_channel={3: channel}.get)
+        panel = Panel(SimpleNamespace(db=object(), guild_settings={guild.id: {}}))
+        admin = SimpleNamespace(id=2, mention="<@2>")
+        event = SimpleNamespace(id=4, guild=guild, user=admin)
+        view = PanelView(panel, event, "settings")
+        view.form = Mock()
+        view.dashboard_post_form()
+        publish = view.form.call_args.args[2]
+        await publish(event, [channel], "")
+
+        send = channel.send.await_args.kwargs
+        with handle_message_parameters(**send) as params:
+            row = params.payload["components"][0]["components"][-1]
+            button, = row["components"]
+            self.assertEqual(button["label"], "Participation settings")
+            self.assertEqual(button["custom_id"], "leonof:dashboard:participation")
+        self.assertTrue(send["view"].is_persistent())
+
+        shortcut, = [item for item in send["view"].walk_children() if isinstance(item, discord.ui.Button)]
+        member = SimpleNamespace(id=5)
+        click = SimpleNamespace(guild=guild, guild_id=guild.id, user=member,
+                                response=SimpleNamespace(defer=AsyncMock()))
+        with patch.object(PanelView, "render", autospec=True) as render:
+            await shortcut.callback(click)
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        target, _ = render.await_args.args
+        self.assertEqual((target.page, target.owner), ("participation", member.id))
+
     async def test_member_can_edit_each_preference_in_their_private_dashboard(self):
         guild = SimpleNamespace(id=1)
         member = Mock(spec=discord.Member, id=2, guild=guild, bot=False, system=False)
