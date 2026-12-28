@@ -15,9 +15,13 @@ from leonof.collectible_media import COLLECTIBLE_UPLOAD_BUDGET, collectible_owne
 from leonof.collectible_views import ShopBrowseButton
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE
+from leonof.db import DbParticipation
 from leonof.messages import ephemeral, message_view, role_ping_text
 from leonof.scheduled_messages import parse_schedule_time
 from leonof.util import LeonofGuildMember, logger
+
+
+CURRENCY_PAUSED = "Your currency participation is off. Open Participation settings in `/dashboard` to turn it back on."
 
 
 def amount_label(amount, settings):
@@ -184,6 +188,10 @@ class Currency(commands.Cog):
     def db(self, guild_id):
         return DbCurrency(self.bot.db, guild_id)
 
+    async def require_participation(self, guild_id, member_id, *, other=False):
+        if (await DbParticipation(self.bot.db, guild_id).get(member_id))["currency_paused"]:
+            raise ValueError("That member is unavailable for currency transactions." if other else CURRENCY_PAUSED)
+
     async def ensure_wallet(self, member, db):
         await LeonofGuildMember(self.bot.db, member, member.guild).async_init()
         await db.create_wallet(member.id)
@@ -265,6 +273,7 @@ class Currency(commands.Cog):
                 raise
             return "This adjustment was already applied."
         if balance is None:
+            await self.require_participation(guild.id, member.id, other=True)
             current = (await db.wallet(member.id))["balance"]
             if current + amount < 0:
                 raise ValueError("That member doesn’t have enough currency to remove that amount.")
@@ -304,6 +313,8 @@ class Currency(commands.Cog):
             breakdown = payday_breakdown(amount, bonus, settings, timed_bonuses=timed_bonuses)
             return (f"{result}\n\n{breakdown}"
                     f"\n\n**Wallet balance:** {amount_label(balance, settings)}")
+        if (await DbParticipation(self.bot.db, member.guild.id).get(member.id))["currency_paused"]:
+            return CURRENCY_PAUSED
         wallet = await db.wallet(member.id)
         settings = self.settings(member.guild.id)
         if not settings.get("enabled") or not settings["payday_amount"]:
@@ -367,6 +378,7 @@ class Currency(commands.Cog):
             )
             return f"{receipt}\n**Wallet balance:** {amount_label(balance, settings)}"
 
+        await self.require_participation(guild.id, member.id, other=actor is not None)
         bonus = await db.timed_bonus(bonus_id, member.id)
         if bonus is None:
             raise ValueError("This bonus is unavailable.")
@@ -416,6 +428,7 @@ class Currency(commands.Cog):
         guild_id = member.guild.id
         if not self.settings(guild_id).get("enabled"):
             raise ValueError("The shop is disabled in this server.")
+        await self.require_participation(guild_id, member.id)
         db = self.db(guild_id)
         items = await db.items(member.id, item_id=item_id)
         if not items or not items[0]["listed"]:
@@ -454,6 +467,7 @@ class Currency(commands.Cog):
                 raise
             receipt = None
         if receipt is None:
+            await self.require_participation(guild_id, member.id)
             raise ValueError("Your wallet or the listing changed. Review a new purchase preview before confirming.")
         transaction_id, joined_battles = receipt
         title = discord.utils.escape_markdown(quote.title)
@@ -524,6 +538,8 @@ class Currency(commands.Cog):
         if not self.settings(guild_id).get("enabled"):
             raise ValueError("Currency is disabled in this server.")
         recipient = await self.gift_recipient(member, recipient_id)
+        await self.require_participation(guild_id, member.id)
+        await self.require_participation(guild_id, recipient.id, other=True)
         balance = (await self.db(guild_id).wallet(member.id))["balance"]
         if amount > balance:
             raise ValueError("You don’t have enough currency for this gift.")
@@ -544,6 +560,8 @@ class Currency(commands.Cog):
                 raise
             return "This gift was already sent."
         if not sent:
+            await self.require_participation(guild_id, member.id)
+            await self.require_participation(guild_id, recipient.id, other=True)
             raise ValueError("The gift could not be sent. Check the wallet and review a new preview before confirming.")
         await log_activity(self.bot, member.guild, "currency",
                            f"{member.mention} gave {amount_label(quote.amount, settings)} to {recipient.mention}.")
@@ -553,6 +571,8 @@ class Currency(commands.Cog):
         if not self.settings(member.guild.id).get("enabled"):
             raise ValueError("Currency and shop are disabled in this server.")
         recipient = await self.gift_recipient(member, recipient_id)
+        await self.require_participation(member.guild.id, member.id)
+        await self.require_participation(member.guild.id, recipient.id, other=True)
         purchases = await self.db(member.guild.id).removable_collectibles(member.id)
         for purchase in purchases:
             if purchase["item_id"] == item_id and purchase["unique_copy"]:
@@ -570,6 +590,8 @@ class Currency(commands.Cog):
             member.id, recipient.id, quote.item_id, quote.transaction_id, paid_prompt_id=quote.paid_prompt_id,
         )
         if moved is None:
+            await self.require_participation(member.guild.id, member.id)
+            await self.require_participation(member.guild.id, recipient.id, other=True)
             raise ValueError("This collectible changed. Open your collection and review the gift again.")
         (role_id,) = moved
         title = discord.utils.escape_markdown(quote.title)

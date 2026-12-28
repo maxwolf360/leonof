@@ -369,7 +369,7 @@ class PaidPrompts:
 
     async def settle(self, guild, prompt):
         moderation = self.bot.get_cog("Moderation")
-        entries = set()
+        entries = {}
         try:
             thread = guild.get_thread(prompt["message_id"]) or await guild.fetch_channel(prompt["message_id"])
             if not isinstance(thread, discord.Thread):
@@ -379,15 +379,17 @@ class PaidPrompts:
                 if message.author.id in entries or not qualifies_for_prompt(message, prompt["requirement"]):
                     continue
                 if moderation is None or not await moderation.blocks_message(message, check_content=True):
-                    entries.add(message.author.id)
+                    entries[message.author.id] = message.created_at
         except discord.NotFound:
             entries.clear()  # A deleted thread has no surviving replies.
         except DISCORD_ERRORS as error:
             await self.fail(guild, prompt, "Could not read replies for settlement", error)
             return False
 
+        members = sorted(entries)
         cur = await self.db.execute(
-            "SELECT settle_paid_prompt(%s, %s, %s::bigint[])", (guild.id, prompt["prompt_id"], sorted(entries)),
+            "SELECT settle_paid_prompt(%s, %s, %s::bigint[], %s::timestamptz[])",
+            (guild.id, prompt["prompt_id"], members, [entries[member] for member in members]),
         )
         return (await cur.fetchone())[0]
 

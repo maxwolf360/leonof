@@ -14,8 +14,9 @@ class DbCurrency:
     async def create_wallet(self, member_id):
         await self.db.execute(
             """INSERT INTO currency_balances (guild_id, member_id)
-               VALUES (%s, %s) ON CONFLICT DO NOTHING""",
-            (self.guild_id, member_id),
+               SELECT %(guild)s, %(member)s WHERE member_accepts_currency(%(guild)s, %(member)s)
+               ON CONFLICT DO NOTHING""",
+            {"guild": self.guild_id, "member": member_id},
         )
 
     async def wallet(self, member_id):
@@ -53,6 +54,7 @@ class DbCurrency:
                    FROM currency_settings AS settings
                    WHERE wallet.guild_id = %(guild_id)s AND wallet.member_id = %(member_id)s
                      AND settings.guild_id = wallet.guild_id AND settings.enabled
+                     AND member_accepts_currency(wallet.guild_id, wallet.member_id)
                      AND wallet.balance::numeric + %(amount)s BETWEEN 0 AND %(limit)s
                    RETURNING wallet.guild_id, wallet.member_id, wallet.balance
                ), logged AS (
@@ -75,6 +77,7 @@ class DbCurrency:
                ), locked AS MATERIALIZED (
                    SELECT wallet.member_id, wallet.balance FROM currency_balances AS wallet JOIN gift USING (guild_id)
                    WHERE wallet.member_id IN (gift.sender_id, gift.recipient_id)
+                     AND member_accepts_currency(wallet.guild_id, wallet.member_id)
                    ORDER BY wallet.member_id FOR NO KEY UPDATE OF wallet
                ), confirmed AS (
                    SELECT gift.* FROM gift JOIN currency_settings AS settings USING (guild_id)
@@ -115,6 +118,7 @@ class DbCurrency:
                           allowance.payday_amount + allowance.bonus AS amount, allowance.bonus
                    FROM currency_balances AS wallet CROSS JOIN allowance
                    WHERE wallet.guild_id = allowance.guild_id AND wallet.member_id = %(member_id)s
+                     AND member_accepts_currency(wallet.guild_id, wallet.member_id)
                      AND statement_timestamp() >= %(starts_at)s AND statement_timestamp() < %(ends_at)s
                      AND (wallet.last_payday IS NULL OR wallet.last_payday < %(starts_at)s)
                    FOR NO KEY UPDATE OF wallet
@@ -264,6 +268,7 @@ class DbCurrency:
                        UPDATE currency_balances AS wallet SET balance = wallet.balance + eligible.amount
                        FROM eligible
                        WHERE wallet.guild_id = eligible.guild_id AND wallet.member_id = %(member_id)s
+                         AND member_accepts_currency(wallet.guild_id, wallet.member_id)
                          AND wallet.balance <= %(limit)s - eligible.amount
                        RETURNING wallet.guild_id, wallet.member_id, wallet.balance, eligible.bonus_id, eligible.amount,
                                  eligible.title
@@ -631,6 +636,7 @@ class DbCurrency:
                        UPDATE currency_balances AS wallet SET balance = wallet.balance - available.price
                        FROM available
                        WHERE wallet.guild_id = available.guild_id AND wallet.member_id = %s
+                         AND member_accepts_currency(wallet.guild_id, wallet.member_id)
                          AND wallet.balance = %s AND wallet.balance >= available.price AND NOT EXISTS (
                              SELECT 1 FROM shop_purchases WHERE guild_id = available.guild_id AND item_id = available.item_id
                                AND (member_id = wallet.member_id OR available.unique_series)
@@ -736,6 +742,8 @@ class DbCurrency:
                    FROM currency_settings AS settings
                    WHERE purchase.guild_id = settings.guild_id AND settings.enabled AND purchase.unique_copy
                      AND (purchase.guild_id, purchase.member_id, purchase.item_id) = (%s, %s, %s)
+                     AND member_accepts_currency(purchase.guild_id, purchase.member_id)
+                     AND member_accepts_currency(purchase.guild_id, %s)
                      AND (purchase.paid_prompt_id = %s OR EXISTS (
                          SELECT 1 FROM shop_purchase_receipts AS receipt
                          WHERE (receipt.guild_id, receipt.member_id, receipt.item_id, receipt.transaction_id) =
@@ -748,7 +756,7 @@ class DbCurrency:
                    UNION ALL SELECT guild_id, %s, role_id FROM moved WHERE role_id IS NOT NULL
                    ON CONFLICT DO NOTHING
                ) SELECT role_id FROM moved""",
-            (recipient_id, transaction_id, self.guild_id, sender_id, item_id,
+            (recipient_id, transaction_id, self.guild_id, sender_id, item_id, recipient_id,
              paid_prompt_id, transaction_id, sender_id),
         )
         return await cur.fetchone()

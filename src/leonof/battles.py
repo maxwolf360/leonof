@@ -20,6 +20,7 @@ from leonof.collectible_media import (
 from leonof.collectible_views import collectible_post_view, collectible_text
 from leonof.collectibles import DEFAULT_UNIQUE_BADGE_EMOJI, collectible_id
 from leonof.currency_db import DbCurrency
+from leonof.db import DbParticipation
 from leonof.messages import ROLE_MENTION, message_view, role_ping_mentions, role_ping_text
 from leonof.scheduled_messages import delivery_channel
 from leonof.util import logger
@@ -42,6 +43,7 @@ PRIZE_DENIALS = {
     "member_limit": "The winner reached their battle prize limit.",
     "currency_disabled": "Currency is disabled in this server.",
     "balance_limit": "The prize would exceed the winner’s wallet limit.",
+    "member_paused": "No currency was awarded for this battle.",
 }
 ITEM_FIELDS = (
     "item_id", "title", "description", "image", "collection_name", "collection_key", "series_number",
@@ -386,6 +388,10 @@ class Battles:
                          ))
                          AND settings.winner_prize = %(prize)s AND settings.member_prize_limit = %(member_limit)s
                          AND settings.member_prize_days = %(member_days)s
+                         AND (settings.winner_prize = 0 OR (
+                             member_accepts_currency(settings.guild_id, %(first)s)
+                             AND member_accepts_currency(settings.guild_id, %(second)s)
+                         ))
                          AND (
                              SELECT count(*) FROM battle_opt_ins AS opt_in
                              JOIN shop_purchases AS owned USING (guild_id, member_id)
@@ -446,6 +452,8 @@ class Battles:
         for member, item in zip(members, items):
             if not is_test and not await self.opted_in(guild.id, member.id):
                 raise ValueError(f"{member.mention} must opt in to collectible battles first.")
+            if not is_test and (await DbParticipation(self.db, guild.id).get(member.id))["currency_paused"]:
+                raise ValueError(f"{member.mention} is unavailable for paid battles.")
             owned = await db.items(member.id, owned_only=True, item_id=item["item_id"], standalone_effects=True)
             if not is_test and (item["draft"] or not owned):
                 raise ValueError(f"Choose a published collectible owned by {member.mention}.")
@@ -491,15 +499,17 @@ class Battles:
             )
             return await cur.fetchall()
 
-    async def eligible_items(self, guild, collections):
+    async def eligible_items(self, guild, collections, *, paid=False):
         cur = await self.db.execute(
             """SELECT owned.member_id, owned.item_id FROM shop_purchases AS owned
                JOIN battle_opt_ins AS opt_in USING (guild_id, member_id)
+               JOIN guild_members AS member USING (guild_id, member_id)
                JOIN shop_items AS item USING (guild_id, item_id)
-               WHERE owned.guild_id = %s AND opt_in.opted_in AND NOT item.draft AND (
+               WHERE owned.guild_id = %s AND opt_in.opted_in AND NOT item.draft
+                 AND (NOT %s OR NOT member.currency_paused) AND (
                    cardinality(%s::text[]) = 0 OR lower(replace(item.collection_name, ' ', '')) = ANY(%s)
                )""",
-            (guild.id, collections, collections),
+            (guild.id, paid, collections, collections),
         )
         eligible = defaultdict(set)
         for member_id, item_id in await cur.fetchall():
@@ -593,7 +603,7 @@ class Battles:
             return
         settings = schedules[0]
         channel = battle_channel(guild, settings["channel_id"])
-        eligible = await self.eligible_items(guild, settings["collection_keys"])
+        eligible = await self.eligible_items(guild, settings["collection_keys"], paid=settings["winner_prize"] > 0)
         members = await self.draw_members(guild.id, eligible)
         now = discord.utils.utcnow()
         scheduled_at = settings["scheduled_at"]

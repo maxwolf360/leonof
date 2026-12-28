@@ -30,6 +30,7 @@ class TimedBonusesTest(unittest.IsolatedAsyncioTestCase):
             timed_bonus=AsyncMock(return_value={"claimed": True}),
         ))
         currency.ensure_wallet = AsyncMock()
+        currency.require_participation = AsyncMock()
 
         self.assertIn("25 coins", await currency.claim_timed_bonus(member, 4))
         self.assertIn("already claimed", await currency.claim_timed_bonus(member, 4))

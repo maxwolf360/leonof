@@ -1,5 +1,5 @@
 import unittest
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
@@ -41,16 +41,17 @@ class PaidPromptsTest(unittest.IsolatedAsyncioTestCase):
             "video": {"url": "https://i.imgur.com/example.mp4", "proxy_url": "https://example.com/video.mp4"},
         })
 
-        def reply(member, content, *, attachment=photo, embed=None, bot=False):
+        def reply(member, content, *, attachment=photo, embed=None, bot=False, hours=2):
             return SimpleNamespace(
                 author=SimpleNamespace(id=member, bot=bot), content=content,
+                created_at=starts + timedelta(hours=hours),
                 attachments=[attachment] if attachment else [], embeds=[embed] if embed else [],
                 webhook_id=None, is_system=lambda: False,
             )
 
         async def history(**kwargs):
             yield reply(11, "The first game I watched")
-            yield reply(11, "An extra photo")
+            yield reply(11, "An older photo", hours=1)
             yield reply(12, "Text only", attachment=None)
             yield reply(13, "https://example.com/photo.png")
             yield reply(14, "Reply removed by moderation")
@@ -68,4 +69,4 @@ class PaidPromptsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await service.settle(guild, prompt))
         thread.history.assert_called_once_with(limit=None, oldest_first=False, after=starts, before=ends)
         db.execute.assert_awaited_once()
-        self.assertEqual(db.execute.await_args.args[1], (1, 6, [11, 16]))
+        self.assertEqual(db.execute.await_args.args[1], (1, 6, [11, 16], [starts + timedelta(hours=2)] * 2))

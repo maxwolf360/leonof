@@ -1,7 +1,7 @@
 import unittest
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
@@ -24,15 +24,19 @@ class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
             response = SimpleNamespace(status=404, reason="Not Found")
             raise discord.NotFound(response, {"code": 10008, "message": "Unknown Message"})
 
-        def post(message_id, voters):
+        def post(message_id, voters, *, author=10):
             return SimpleNamespace(
-                id=message_id, channel=readable, guild=guild, author=SimpleNamespace(id=10, bot=False, system=False),
+                id=message_id, channel=readable, guild=guild,
+                author=SimpleNamespace(id=author, bot=False, system=False),
+                created_at=end - timedelta(minutes=10),
                 webhook_id=None, is_system=lambda: False, embeds=[],
                 attachments=[SimpleNamespace(url="https://example.com/image.png", content_type="image/png")],
                 reactions=[SimpleNamespace(emoji="⭐", count=1, normal_count=1, burst_count=0, users=voters)],
             )
 
         async def history(**kwargs):
+            yield post(19, ignored_voters, author=12)
+            yield post(18, ignored_voters, author=13)
             yield post(21, deleted_post)
             yield post(20, list_voters)
 
@@ -42,17 +46,36 @@ class ShowcaseMediaTest(unittest.IsolatedAsyncioTestCase):
             "starts_at": end - timedelta(days=7), "ends_at": end, "source_channels": [2, 1],
             "destination_id": 4, "emoji_text": "⭐", "minimum_votes": 1,
         }
-        db = SimpleNamespace(execute=AsyncMock())
+        ignored_voters = Mock(side_effect=list_voters)
+        preferences = SimpleNamespace(fetchall=AsyncMock(return_value=[(12, True, None), (13, False, end)]))
+        db = SimpleNamespace(execute=AsyncMock(side_effect=[preferences, None]))
         showcase = Showcase(SimpleNamespace(db=db, get_cog=lambda _: None), {})
 
         with self.assertLogs("leonof.util", level="WARNING"):
             await showcase.close_round(guild, settings)
 
         blocked.history.assert_not_called()
-        db.execute.assert_awaited_once()
+        ignored_voters.assert_not_called()
+        self.assertEqual(db.execute.await_count, 2)
         advance = db.execute.await_args.args[1]
         self.assertGreater(advance[1], end)
         self.assertEqual(advance[-1].obj, [{"source_id": 1, "message_id": 20, "author_id": 10, "votes": 1}])
+
+    async def test_opt_out_after_tally_suppresses_an_unpublished_result(self):
+        guild = SimpleNamespace(id=1, get_channel=Mock())
+        end = discord.utils.utcnow()
+        winner = {"source_id": 2, "message_id": 3, "author_id": 4, "round_end": end,
+                  "award": 7, "currency_award": 10, "attempted_at": None}
+        showcase = Showcase(SimpleNamespace(db=None), {})
+        showcase.settings = AsyncMock(return_value=DEFAULT_SETTINGS)
+        showcase.finish = AsyncMock()
+
+        with patch("leonof.showcase.DbParticipation") as participation:
+            participation.return_value.get = AsyncMock(return_value={"showcase_paused": True})
+            await showcase.publish(guild, winner)
+
+        guild.get_channel.assert_not_called()
+        showcase.finish.assert_awaited_once_with(guild, winner, award=0, currency_award=0)
 
     async def test_preview_and_showcase_accept_a_resigned_discord_media_link(self):
         path = "/attachments/100/200/image.png"

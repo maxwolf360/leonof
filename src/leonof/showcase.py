@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from leonof.activity_log import log_activity
 from leonof.cogs.currency import amount_label
+from leonof.db import DbParticipation
 from leonof.emojis import unicode_reaction_key
 from leonof.messages import embed_media_urls, media_urls, message_view
 from leonof.scheduled_messages import delivery_channel
@@ -38,6 +39,11 @@ def voting_emoji_key(settings):
 def is_entry(message):
     return (message.webhook_id is None and not message.author.bot and not message.author.system
             and not message.is_system() and bool(media_urls(message)))
+
+
+def eligible_author(message, restrictions):
+    paused, resumed_at = restrictions.get(message.author.id, (False, None))
+    return not paused and (resumed_at is None or message.created_at >= resumed_at)
 
 
 def showcase_schedule_label(settings):
@@ -362,6 +368,10 @@ class Showcase:
             moderation = self.bot.get_cog("Moderation")
             if moderation is not None and await moderation.blocks_message(message, check_content=delayed):
                 return
+            preferences = await DbParticipation(self.db, message.guild.id).get(message.author.id)
+            resumed_at = preferences["showcase_resumed_at"]
+            if preferences["showcase_paused"] or (resumed_at is not None and message.created_at < resumed_at):
+                return
             await self.add_voting_reaction(message, settings)
 
     async def add_voting_reaction(self, message, settings):
@@ -404,6 +414,7 @@ class Showcase:
         now = discord.utils.utcnow()
         if not settings["enabled"] or start is None or not start <= now < end:
             return
+        restrictions = await DbParticipation(self.db, guild.id).showcase_restrictions(start)
         moderation = self.bot.get_cog("Moderation")
         for channel_id in settings["source_channels"]:
             try:
@@ -411,7 +422,7 @@ class Showcase:
                 async for message in channel.history(limit=None, after=start, before=now, oldest_first=False):
                     if discord.utils.utcnow() >= end:
                         return
-                    if not is_entry(message):
+                    if not eligible_author(message, restrictions) or not is_entry(message):
                         continue
                     if moderation is not None and await moderation.blocks_message(message, check_content=True):
                         continue
@@ -440,12 +451,13 @@ class Showcase:
                     logger.exception(f"Could not close the showcase round in guild {guild_id}")
                 await self.publish_pending(guild)
 
-    async def channel_winner(self, channel, settings, vote_key, moderation):
+    async def channel_winner(self, channel, settings, vote_key, moderation, restrictions):
         minimum = settings["minimum_votes"]
         winner, votes = None, 0
         async for message in channel.history(limit=None, after=settings["starts_at"], before=settings["ends_at"]):
             reactions = [reaction for reaction in message.reactions if reaction_key(reaction.emoji) == vote_key]
-            if sum(reaction.count for reaction in reactions) < minimum or not is_entry(message):
+            if (sum(reaction.count for reaction in reactions) < minimum
+                    or not eligible_author(message, restrictions) or not is_entry(message)):
                 continue
             if moderation is not None and await moderation.blocks_message(message):
                 continue
@@ -474,11 +486,12 @@ class Showcase:
         per_channel = settings["winner_per_channel"]
         vote_key = voting_emoji_key(settings)
         moderation = self.bot.get_cog("Moderation")
+        restrictions = await DbParticipation(self.db, guild.id).showcase_restrictions(settings["starts_at"])
         winners = []
         for channel_id in settings["source_channels"]:
             try:
                 channel = showcase_channel(guild, channel_id)
-                winner, votes = await self.channel_winner(channel, settings, vote_key, moderation)
+                winner, votes = await self.channel_winner(channel, settings, vote_key, moderation, restrictions)
             except (ValueError, discord.Forbidden, discord.NotFound) as error:
                 logger.warning(f"Skipping showcase source {channel_id} in guild {guild.id}: {error}")
                 continue
@@ -533,6 +546,11 @@ class Showcase:
             await self.finish(guild, winner, award=award, currency_award=currency_award)
             return
 
+        preferences = await DbParticipation(self.db, guild.id).get(winner["author_id"])
+        if preferences["showcase_paused"]:
+            await self.finish(guild, winner, award=0, currency_award=0)
+            return
+        resumed_at = preferences["showcase_resumed_at"]
         source = guild.get_channel(winner["source_id"])
         try:
             message = await source.fetch_message(winner["message_id"]) if source else None
@@ -540,7 +558,8 @@ class Showcase:
             message = None
         moderation = self.bot.get_cog("Moderation")
         if (
-            message is None or not (urls := media_urls(message))
+            message is None
+            or (resumed_at is not None and message.created_at < resumed_at) or not (urls := media_urls(message))
             or (moderation is not None and await moderation.blocks_message(message, check_content=True))
         ):
             await self.finish(guild, winner, award=0, currency_award=0)
@@ -549,6 +568,9 @@ class Showcase:
         destination_id = (winner["source_id"] if winner["announce_in_source"]
                           else settings["destination_id"] or winner["destination_id"])
         destination = showcase_channel(guild, destination_id, action="send_messages")
+        resumed_at = preferences["currency_resumed_at"]
+        if preferences["currency_paused"] or (resumed_at is not None and resumed_at > winner["round_end"]):
+            currency_award = 0
         currency_bonus = self.currency_label(guild.id, currency_award) if currency_award else None
         view = winner_view(message, settings, urls, votes=winner["votes"], award=award,
                            per_channel=winner["winner_per_channel"], currency_bonus=currency_bonus)
@@ -588,6 +610,12 @@ class Showcase:
 
     async def finish(self, guild, winner, *, award, currency_award):
         key = (guild.id, winner["round_end"], winner["source_id"])
+        if currency_award:
+            # Ensure a row exists to serialize the payout with preference changes.
+            await self.db.execute(
+                "INSERT INTO guild_members (guild_id, member_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (guild.id, winner["author_id"]),
+            )
         reputation = self.bot.get_cog("Reputation")
         settings = reputation.settings_for(guild.id) if reputation else {}
         member = guild.get_member(winner["author_id"])
@@ -595,15 +623,15 @@ class Showcase:
             user = reputation.points_user(settings, member)
             async with user.lock:
                 await user.async_init()
-                finished = await self.finish_once(*key, award, currency_award)
-                if finished:
+                currency_paid = await self.finish_once(*key, award, currency_award)
+                if currency_paid is not None:
                     await log_activity(self.bot, guild, "showcase",
                                        f"Awarded {award:,} reputation points to {member.mention} for winning the showcase.")
                     await user.refresh_progress()
         else:
-            finished = await self.finish_once(*key, award, currency_award)
+            currency_paid = await self.finish_once(*key, award, currency_award)
 
-        if finished and currency_award:
+        if currency_paid:
             amount = self.currency_label(guild.id, currency_award)
             await log_activity(self.bot, guild, "showcase",
                                f"Awarded {amount} to <@{winner['author_id']}> for winning the showcase.")
@@ -627,14 +655,16 @@ class Showcase:
                ), currency AS (
                    INSERT INTO currency_balances AS wallet (guild_id, member_id, balance)
                    SELECT guild_id, author_id, %(currency_award)s FROM finished WHERE %(currency_award)s > 0
+                     AND member_accepts_currency(guild_id, author_id, %(round_end)s)
                    ON CONFLICT (guild_id, member_id) DO UPDATE SET balance = wallet.balance + excluded.balance
                    RETURNING guild_id, member_id
                ), logged AS (
                    INSERT INTO currency_transactions (guild_id, member_id, amount, kind)
                    SELECT guild_id, member_id, %(currency_award)s, 'showcase' FROM currency
                )
-               SELECT 1 FROM finished""",
+               SELECT EXISTS (SELECT 1 FROM currency) FROM finished""",
             {"guild_id": guild_id, "round_end": round_end, "source_id": source_id,
              "award": award, "currency_award": currency_award},
         )
-        return await cur.fetchone() is not None
+        row = await cur.fetchone()
+        return row[0] if row is not None else None

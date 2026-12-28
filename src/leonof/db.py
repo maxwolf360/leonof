@@ -8,6 +8,45 @@ from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 
 
+class DbParticipation:
+    def __init__(self, db, guild_id):
+        self.db = db
+        self.guild_id = guild_id
+
+    async def get(self, member_id):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT currency_paused, showcase_paused, currency_resumed_at, showcase_resumed_at
+                   FROM guild_members WHERE (guild_id, member_id) = (%s, %s)""",
+                (self.guild_id, member_id),
+            )
+            return await cur.fetchone() or {
+                "currency_paused": False, "showcase_paused": False,
+                "currency_resumed_at": None, "showcase_resumed_at": None,
+            }
+
+    async def save(self, member_id, *, currency_paused, showcase_paused):
+        await self.db.execute(
+            """INSERT INTO guild_members (guild_id, member_id, currency_paused, showcase_paused)
+               VALUES (%s, %s, %s, %s)
+               ON CONFLICT (member_id, guild_id) DO UPDATE
+               SET currency_paused = excluded.currency_paused, showcase_paused = excluded.showcase_paused,
+                   currency_resumed_at = CASE WHEN guild_members.currency_paused AND NOT excluded.currency_paused
+                                             THEN clock_timestamp() ELSE guild_members.currency_resumed_at END,
+                   showcase_resumed_at = CASE WHEN guild_members.showcase_paused AND NOT excluded.showcase_paused
+                                             THEN clock_timestamp() ELSE guild_members.showcase_resumed_at END""",
+            (self.guild_id, member_id, currency_paused, showcase_paused),
+        )
+
+    async def showcase_restrictions(self, since):
+        cur = await self.db.execute(
+            """SELECT member_id, showcase_paused, showcase_resumed_at FROM guild_members
+               WHERE guild_id = %s AND (showcase_paused OR showcase_resumed_at > %s)""",
+            (self.guild_id, since),
+        )
+        return {member: (paused, resumed) for member, paused, resumed in await cur.fetchall()}
+
+
 class DbReputationPoints():
     def __init__(self, db: psycopg.AsyncConnection, guild_id: int):
         self.db = db

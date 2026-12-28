@@ -24,8 +24,9 @@ from leonof.battles import (
     battle_channel, battle_collection_keys, battle_collections, battle_item, battle_schedule_changes,
 )
 from leonof.cogs.currency import (
-    TIMED_BONUS_DESCRIPTION_LIMIT, TIMED_BONUS_TITLE_LIMIT, CurrencyGift, Gift, Purchase, PurchaseReceipt,
-    TimedBonusButton, amount_label, payday_window, timed_bonus_status, timed_bonus_text, timed_bonus_time,
+    CURRENCY_PAUSED, TIMED_BONUS_DESCRIPTION_LIMIT, TIMED_BONUS_TITLE_LIMIT, CurrencyGift, Gift, Purchase,
+    PurchaseReceipt, TimedBonusButton, amount_label, payday_window, timed_bonus_status, timed_bonus_text,
+    timed_bonus_time,
 )
 from leonof.cogs.moderation import (
     ACTIONS, MAX_LIMIT, MAX_REACTION_WINDOW_MINUTES, MAX_TIMEOUT_MINUTES, MAX_WINDOW_SECONDS,
@@ -47,7 +48,7 @@ from leonof.collectibles import (
     SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, supports_badge_emoji,
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
-from leonof.db import DbReactionRolesGroups, DbReputationPoints
+from leonof.db import DbParticipation, DbReactionRolesGroups, DbReputationPoints
 from leonof.media import delete_media, save_media
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import (
@@ -79,6 +80,7 @@ from leonof.util import logger
 
 PAGES = {
     "home": "Dashboard",
+    "participation": "Participation settings",
     "points": "Member points",
     "leaderboard": "Leaderboard",
     "rules": "Point rules",
@@ -1201,6 +1203,30 @@ class PanelView(ui.LayoutView):
                           if page == "payday" else self.link(page, label, style=style))
                 buttons.append(button)
             self.row(*buttons)
+        self.row(self.link("participation"))
+
+    async def show_participation(self, interaction):
+        db = DbParticipation(self.bot.db, self.guild.id)
+        preferences = await db.get(self.owner)
+        currency = not preferences["currency_paused"]
+        showcase = not preferences["showcase_paused"]
+        self.text(f"**Currency participation:** {'On' if currency else 'Off'}\n"
+                  f"**Enter my posts in Showcase:** {'On' if showcase else 'Off'}\n\n"
+                  "Turning currency off pauses claims, purchases, gifts, and prizes. "
+                  "You can still view your balance, history, and collectibles.\n\n"
+                  "Turning Showcase off excludes your posts from the current round and future rounds. "
+                  "You can still vote for other posts and earn regular activity and reputation points.")
+
+        async def save(event, accept_currency, enter_showcase):
+            if not isinstance(event.user, discord.Member) or event.user.bot or event.user.system:
+                raise ValueError("Participation settings are available to server members.")
+            await db.save(event.user.id, currency_paused=not accept_currency, showcase_paused=not enter_showcase)
+            return "Participation settings saved."
+
+        self.row(self.form("Edit participation", [
+            ("Currency participation", ui.Checkbox(default=currency)),
+            ("Enter my posts in Showcase", ui.Checkbox(default=showcase)),
+        ], save))
 
     async def claim_dashboard_payday(self, interaction):
         if await self.interaction_check(interaction):
@@ -1352,6 +1378,8 @@ class PanelView(ui.LayoutView):
         ends = discord.utils.format_dt(prompt["ends_at"], "F")
         heading = f"### {title(prompt['title'])}\n" if prompt["title"] else ""
         self.text(f"{heading}{prompt_details(prompt, settings)}\n\n**Replies close:** {ends}")
+        if (await DbParticipation(self.bot.db, self.guild.id).get(self.owner))["currency_paused"]:
+            self.text(CURRENCY_PAUSED)
         self.row(ui.Button(label="Go to thread", url=f"https://discord.com/channels/{self.guild.id}/{prompt['message_id']}"))
 
     async def show_paid_prompts(self, interaction):
@@ -2386,6 +2414,9 @@ class PanelView(ui.LayoutView):
 
         wallet = await db.wallet(self.owner)
         self.text(f"**{title(settings['name'])} balance:** {amount_label(wallet['balance'], settings)}")
+        paused = (await DbParticipation(self.bot.db, self.guild.id).get(self.owner))["currency_paused"]
+        if paused:
+            self.text(CURRENCY_PAUSED)
 
         async def wallet_summary():
             current = (await db.wallet(self.owner))["balance"]
@@ -2399,13 +2430,15 @@ class PanelView(ui.LayoutView):
             ("Recipient", ui.UserSelect()),
             ("Amount", text_input(limit=19)),
         ], gift_quote, summary=wallet_summary)
-        gift.disabled = wallet["balance"] == 0
+        gift.disabled = paused or wallet["balance"] == 0
         controls = [gift]
         if settings["payday_amount"]:
             async def payday(event):
                 await self.change(event, lambda: currency.claim_payday(event.user))
 
-            controls.append(self.button("Claim payday", payday, style=discord.ButtonStyle.primary))
+            claim = self.button("Claim payday", payday, style=discord.ButtonStyle.primary)
+            claim.disabled = paused
+            controls.append(claim)
             _, reset = payday_window(
                 settings["payday_reset_hour"], settings["payday_time_zone"], discord.utils.utcnow(),
             )
@@ -2417,7 +2450,7 @@ class PanelView(ui.LayoutView):
                 self.text(f"**Activity bonus:** Up to {amount_label(PAYDAY_ACTIVITY_BONUS, settings)}, "
                           "based on activity points earned between the last two payday resets. "
                           f"Full bonus at {threshold:,} activity points.")
-        self.row(*controls, self.link("timed_bonuses"))
+        self.row(*controls, self.link("timed_bonuses"), self.link("participation"))
 
         history = await db.history(self.owner, self.before)
         self.text("**Transaction history**")
@@ -2514,11 +2547,15 @@ class PanelView(ui.LayoutView):
         self.text(f"**Status:** {'Claimed' if bonus['claimed'] else state}")
 
         if not admin:
+            paused = (await DbParticipation(self.bot.db, self.guild.id).get(self.owner))["currency_paused"]
+            if paused:
+                self.text(CURRENCY_PAUSED)
+
             async def claim(event):
                 await self.change(event, lambda: currency.claim_timed_bonus(event.user, self.bonus_id))
 
             button = self.button("Claim bonus", claim, style=discord.ButtonStyle.primary)
-            button.disabled = bonus["claimed"] or state != "Open"
+            button.disabled = paused or bonus["claimed"] or state != "Open"
             self.row(button)
             return
 
@@ -3058,6 +3095,9 @@ class PanelView(ui.LayoutView):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         collection = self.page == "collection"
+        paused = not admin and (await DbParticipation(self.bot.db, self.guild.id).get(self.owner))["currency_paused"]
+        if paused:
+            self.text(CURRENCY_PAUSED)
         draft_note = None
         items = await db.items(None if admin else self.owner, owned_only=collection, admin=admin)
         wallet_balance = 0
@@ -3185,7 +3225,8 @@ class PanelView(ui.LayoutView):
             # Collection pages use the space for gift and role controls.
             if shop:
                 self.container.add_item(ui.Separator())
-            await self.show_item(item, details, currency, db, wallet_balance, share_progress=share_progress)
+            await self.show_item(item, details, currency, db, wallet_balance, share_progress=share_progress,
+                                 currency_paused=paused)
 
         self.collectible_page_controls(final, draft_note)
 
@@ -3232,7 +3273,8 @@ class PanelView(ui.LayoutView):
         return collectible_text(item, unique_emoji=unique_emoji, role_id=role_id,
                                 progress=progress, fields=fields, notice=notice)
 
-    async def show_item(self, item, details, currency, db, wallet_balance, *, share_progress=None):
+    async def show_item(self, item, details, currency, db, wallet_balance, *, share_progress=None,
+                        currency_paused=False):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         own_collection = self.page == "collection" and item["owned"]
@@ -3295,7 +3337,7 @@ class PanelView(ui.LayoutView):
 
             price = f"{item['price']:,} {currency.settings(self.guild.id)['symbol']}"
             purchase = self.button(f"Buy item ({price})", buy, style=discord.ButtonStyle.primary)
-            purchase.disabled = item.get("sold", False) or wallet_balance < item["price"]
+            purchase.disabled = currency_paused or item.get("sold", False) or wallet_balance < item["price"]
             controls = [purchase, artwork, self.collectible_share_button(db, item["item_id"])]
             if share_progress:
                 controls.append(share_progress)
@@ -3306,7 +3348,7 @@ class PanelView(ui.LayoutView):
                 controls.append(self.link("collection", "View in my collection", collection_item_id=item["item_id"]))
             if own_collection:
                 controls.append(self.collectible_share_button(db, item["item_id"]))
-                if item.get("unique_series"):
+                if item.get("unique_series") and not currency_paused:
                     async def gift(event, members):
                         return await currency.gift_quote(event.user, item["item_id"], members[0].id)
 
