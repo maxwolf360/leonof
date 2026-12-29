@@ -10,7 +10,7 @@ from leonof.cogs.panel import Panel, PanelView
 
 
 class ParticipationTest(unittest.IsolatedAsyncioTestCase):
-    async def test_published_dashboard_opens_participation_settings_privately(self):
+    async def test_published_dashboard_opens_help_and_participation_settings_privately(self):
         channel = Mock(spec=discord.TextChannel, id=3, mention="<#3>")
         channel.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
         channel.send = AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/1/3/4"))
@@ -27,20 +27,130 @@ class ParticipationTest(unittest.IsolatedAsyncioTestCase):
         send = channel.send.await_args.kwargs
         with handle_message_parameters(**send) as params:
             row = params.payload["components"][0]["components"][-1]
-            button, = row["components"]
-            self.assertEqual(button["label"], "Participation settings")
-            self.assertEqual(button["custom_id"], "leonof:dashboard:participation")
+            self.assertEqual([(button["label"], button["custom_id"]) for button in row["components"]], [
+                ("Participation settings", "leonof:dashboard:participation"),
+                ("Help! What is all this?", "leonof:dashboard:help"),
+            ])
         self.assertTrue(send["view"].is_persistent())
 
-        shortcut, = [item for item in send["view"].walk_children() if isinstance(item, discord.ui.Button)]
         member = SimpleNamespace(id=5)
-        click = SimpleNamespace(guild=guild, guild_id=guild.id, user=member,
-                                response=SimpleNamespace(defer=AsyncMock()))
-        with patch.object(PanelView, "render", autospec=True) as render:
-            await shortcut.callback(click)
-        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
-        target, _ = render.await_args.args
-        self.assertEqual((target.page, target.owner), ("participation", member.id))
+        shortcuts = [item for item in send["view"].walk_children() if isinstance(item, discord.ui.Button)]
+        for shortcut, page in zip(shortcuts, ("participation", "help"), strict=True):
+            click = SimpleNamespace(guild=guild, guild_id=guild.id, user=member,
+                                    response=SimpleNamespace(defer=AsyncMock()))
+            with patch.object(PanelView, "render", autospec=True) as render:
+                await shortcut.callback(click)
+            click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            target, _ = render.await_args.args
+            self.assertEqual((target.page, target.owner), (page, member.id))
+
+    async def test_help_reads_payday_prizes_and_level_rules_from_the_server(self):
+        guild = SimpleNamespace(id=1)
+        event = SimpleNamespace(guild=guild, user=SimpleNamespace(id=2))
+        currency = {"enabled": True, "name": "Tickets", "symbol": "tickets", "payday_amount": 7,
+                    "payday_activity_threshold": 40}
+        settings = {"currency": SimpleNamespace(settings=currency),
+                    "reaction_roles": SimpleNamespace(settings={"enabled": True}),
+                    "reputation": SimpleNamespace(settings={"enabled": True, "level_points": "activity"})}
+        panel = Panel(SimpleNamespace(db=object(), guild_settings={guild.id: settings}))
+        panel.battles.settings = AsyncMock(return_value={"enabled": True, "scheduled": True, "winner_prize": 19})
+        panel.showcase.settings = AsyncMock(return_value={"enabled": False})
+        panel.member_prompts_available = AsyncMock(return_value=False)
+        view = PanelView(panel, event, "help")
+        with patch("leonof.cogs.panel.DbDashboardHelp.read", return_value=None):
+            await view.show_help(event)
+
+        sections = [item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay)]
+        text = "\n".join(sections)
+        self.assertIn("### What’s currency for?\nKind of just for fun!", text)
+        self.assertIn("gift currency in `/wallet`", text)
+        self.assertIn("Open `/collection` to see your cards or gift a unique one.", text)
+        self.assertIn("**12 tickets** per payday", text)
+        self.assertIn("7 tickets in base pay plus up to 5 tickets", text)
+        self.assertIn("**19 tickets**", text)
+        self.assertIn("### What do reputation points do?\nIt’s just for fun too!", text)
+        self.assertIn("Activity points count toward your level.", text)
+        self.assertIn("You can unlock server roles at certain levels if the server has set them up.", text)
+        self.assertNotIn("### Showcase", text)
+        self.assertNotIn("### Paid prompts", text)
+        self.assertNotIn("Reaction roles", text)
+        advice = next(section for section in sections if section.startswith("### Should I save for a unique card?"))
+        self.assertIn("a regular card can get you into battles sooner while you save for a unique one. "
+                      "If your card wins, you could earn some extra currency.", advice)
+
+    async def test_help_only_describes_enabled_member_features(self):
+        guild = SimpleNamespace(id=1)
+        event = SimpleNamespace(guild=guild, user=SimpleNamespace(id=2))
+        panel = Panel(SimpleNamespace(db=object(), guild_settings={guild.id: {}}))
+        panel.showcase.settings = AsyncMock(return_value={"enabled": True, "winner_per_channel": True,
+                                                          "award": 0, "currency_award": 20})
+        panel.battles.settings = AsyncMock()
+        view = PanelView(panel, event, "help")
+        with patch("leonof.cogs.panel.DbDashboardHelp.read", return_value=None):
+            await view.show_help(event)
+
+        section, = [item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay)]
+        self.assertTrue(section.startswith("### Showcase\n"))
+        self.assertIn("Each eligible channel can have a winner.", section)
+        self.assertNotIn("20", section)
+        panel.battles.settings.assert_not_awaited()
+
+    async def test_admin_can_customize_help_from_the_default_and_restore_it(self):
+        guild = SimpleNamespace(id=1)
+        panel = Panel(SimpleNamespace(db=object(), guild_settings={guild.id: {}}))
+        panel.showcase.settings = AsyncMock(return_value={"enabled": True, "winner_per_channel": True,
+                                                          "award": 0, "currency_award": 0})
+
+        def event(member_id, *, administrator=False):
+            return SimpleNamespace(guild=guild, guild_id=guild.id, user=SimpleNamespace(id=member_id),
+                                   permissions=discord.Permissions(administrator=administrator),
+                                   created_at=discord.utils.utcnow(), edit_original_response=AsyncMock(),
+                                   response=SimpleNamespace(defer=AsyncMock(), send_modal=AsyncMock(),
+                                                            send_message=AsyncMock(), is_done=lambda: False))
+
+        body = None
+
+        def save(value, *, previous):
+            nonlocal body
+            self.assertEqual(previous, body)
+            body = value
+            return True
+
+        store = SimpleNamespace(read=AsyncMock(side_effect=lambda: body), save=AsyncMock(side_effect=save))
+        admin = event(2, administrator=True)
+        member = event(3)
+        with patch("leonof.cogs.panel.DbDashboardHelp", return_value=store):
+            await panel.open_panel(member, "help")
+            original = member.edit_original_response.await_args.kwargs["view"].children[0].children[1].content
+            await panel.open_panel(admin, "dashboard_help")
+            dashboard = admin.edit_original_response.await_args.kwargs["view"]
+            buttons = {item.label: item for item in dashboard.walk_children() if isinstance(item, discord.ui.Button)}
+            self.assertTrue(buttons["Restore default"].disabled)
+            await buttons["Edit help text"].callback(admin)
+            modal = admin.response.send_modal.await_args.args[0]
+            self.assertEqual(modal.fields[0][1].default, original)
+            self.assertEqual(modal.fields[0][1].style, discord.TextStyle.paragraph)
+
+            await modal.submit(event(2), "This member lost admin permission.")
+            store.save.assert_not_awaited()
+            await modal.submit(admin, original)
+            store.save.assert_not_awaited()
+            custom = "## Our server\n\nCustom help with @everyone."
+            await modal.submit(admin, custom)
+            store.save.assert_awaited_once_with(custom, previous=None)
+            await panel.open_panel(member, "help")
+            post = member.edit_original_response.await_args.kwargs
+            self.assertEqual(post["view"].children[0].children[1].content, custom)
+            self.assertEqual(post["allowed_mentions"].to_dict(), {"parse": []})
+
+            dashboard = admin.edit_original_response.await_args.kwargs["view"]
+            reset = next(item for item in dashboard.walk_children() if getattr(item, "label", "") == "Restore default")
+            self.assertFalse(reset.disabled)
+            await reset.callback(admin)
+            store.save.assert_awaited_with(None, previous=custom)
+            await panel.open_panel(member, "help")
+            self.assertEqual(member.edit_original_response.await_args.kwargs["view"].children[0].children[1].content,
+                             original)
 
     async def test_member_can_edit_each_preference_in_their_private_dashboard(self):
         guild = SimpleNamespace(id=1)

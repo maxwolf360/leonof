@@ -26,6 +26,7 @@ from leonof.showcase import MAX_REMINDER_HOURS, showcase_reminder_channels, voti
 
 
 MAX_SETTINGS_BYTES = 1024 * 1024
+DASHBOARD_HELP_LIMIT = 3900
 SETTINGS_VERSION = 1
 MODERATION_LIST_LABELS = {
     "link_domains": "Link policy domains",
@@ -41,7 +42,7 @@ FEATURES = {
     "moderation": "Moderation", "welcome": "Welcome messages", "reputation": "Points",
     "reaction_roles": "Reaction roles", "currency": "Currency and shop", "showcase": "Showcase",
     "activity_log": "Leonof activity log", "scheduled_messages": "Scheduled messages", "battles": "Collectible battles",
-    "paid_prompts": "Paid prompts",
+    "paid_prompts": "Paid prompts", "dashboard_help": "Dashboard help",
 }
 
 
@@ -89,6 +90,15 @@ def text(maximum, *, multiline=False, minimum=1):
 
 def nullable(validate):
     return lambda value: None if value is None else validate(value)
+
+
+def dashboard_help_body(value):
+    if isinstance(value, str):
+        value = value.strip()
+    body = text(DASHBOARD_HELP_LIMIT, multiline=True)(value)
+    if len(body.encode("utf-16-le")) // 2 > DASHBOARD_HELP_LIMIT:
+        raise ValueError(f"Use at most {DASHBOARD_HELP_LIMIT:,} characters for dashboard help.")
+    return body
 
 
 def array(validate, *, maximum=None):
@@ -249,6 +259,7 @@ RULES = {
         "enabled": boolean, "channel_id": channel, "features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
         "ping_role_id": nullable(snowflake), "ping_features": array(one_of(*LOG_FEATURES), maximum=len(LOG_FEATURES)),
     },
+    "dashboard_help": {"body": nullable(dashboard_help_body)},
     "scheduled_messages": {"enabled": boolean},
     "paid_prompts": {
         "enabled": boolean, "channel_id": channel, "cadence_weeks": number(1, 52),

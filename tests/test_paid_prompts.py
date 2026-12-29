@@ -13,8 +13,9 @@ from leonof.paid_prompts import DEFAULT_PROMPT_SETTINGS, PaidPrompts, posting_sl
 class PaidPromptsTest(unittest.IsolatedAsyncioTestCase):
     async def test_published_admin_dashboard_can_include_prompts_and_a_guild_icon(self):
         dashboard = DashboardPost(None, admin_features=FEATURES, thumbnail="https://example.com/guild.png")
-        self.assertTrue(any(getattr(item, "custom_id", None) == "leonof:settings:paid_prompts"
-                            for item in dashboard.walk_children()))
+        buttons = {item.custom_id for item in dashboard.walk_children() if isinstance(item, discord.ui.Button)}
+        self.assertIn("leonof:settings:paid_prompts", buttons)
+        self.assertIn("leonof:settings:dashboard_help", buttons)
 
     def test_posting_keeps_its_cadence_and_skips_the_daylight_saving_gap(self):
         settings = DEFAULT_PROMPT_SETTINGS | {

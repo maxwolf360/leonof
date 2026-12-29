@@ -8,6 +8,26 @@ from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 
 
+class DbDashboardHelp:
+    def __init__(self, db, guild_id):
+        self.db = db
+        self.guild_id = guild_id
+
+    async def read(self):
+        cur = await self.db.execute("SELECT body FROM dashboard_help_settings WHERE guild_id = %s", (self.guild_id,))
+        row = await cur.fetchone()
+        return row[0] if row else None
+
+    async def save(self, body, *, previous):
+        cur = await self.db.execute(
+            """INSERT INTO dashboard_help_settings (guild_id, body) VALUES (%s, %s)
+               ON CONFLICT (guild_id) DO UPDATE SET body = excluded.body
+               WHERE dashboard_help_settings.body IS NOT DISTINCT FROM %s""",
+            (self.guild_id, body, previous),
+        )
+        return cur.rowcount == 1
+
+
 class DbParticipation:
     def __init__(self, db, guild_id):
         self.db = db

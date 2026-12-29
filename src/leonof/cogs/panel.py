@@ -48,7 +48,7 @@ from leonof.collectibles import (
     SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, supports_badge_emoji,
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
-from leonof.db import DbParticipation, DbReactionRolesGroups, DbReputationPoints
+from leonof.db import DbDashboardHelp, DbParticipation, DbReactionRolesGroups, DbReputationPoints
 from leonof.media import delete_media, save_media
 from leonof.emojis import matching_emoji, parse_unicode_emoji
 from leonof.messages import (
@@ -64,16 +64,19 @@ from leonof.scheduled_messages import (
     scheduled_enabled_settings,
 )
 from leonof.settings_transfer import (
+    DASHBOARD_HELP_LIMIT,
     FEATURES as TRANSFER_FEATURES,
     MAX_SETTINGS_BYTES,
     apply_settings,
+    dashboard_help_body,
     export_settings,
     preview_settings,
     read_settings,
     time_of_day,
 )
 from leonof.showcase import (
-    MAX_REMINDER_HOURS, Showcase, showcase_rules_view, showcase_schedule_label, voting_emoji_key, winner_view,
+    MAX_REMINDER_HOURS, Showcase, showcase_rewards, showcase_rules_view, showcase_schedule_label, voting_emoji_key,
+    winner_view,
 )
 from leonof.util import logger
 
@@ -81,6 +84,8 @@ from leonof.util import logger
 PAGES = {
     "home": "Dashboard",
     "participation": "Participation settings",
+    "help": "Help! What is all this?",
+    "dashboard_help": "Dashboard help",
     "points": "Member points",
     "leaderboard": "Leaderboard",
     "rules": "Point rules",
@@ -126,6 +131,7 @@ PAGES = {
 }
 SETTINGS_PARENTS = {
     "status": "settings",
+    "dashboard_help": "settings",
     "features": "settings",
     "welcome": "settings",
     "points_settings": "settings",
@@ -334,29 +340,21 @@ def member_dashboard_sections(*, points, currency, payday, prompts=False):
     sections = []
     if points:
         sections.append((
-            "Points",
-            "Earn reputation from reactions to your posts and activity points "
-            "by posting, sharing media, or reacting in eligible channels. "
-            "You can also use `/points`, `/leaderboard`, and `/pointrules`.",
+            "Points", "`/points`, `/leaderboard`, `/pointrules`",
             [("points", "My points"), ("leaderboard", PAGES["leaderboard"]), ("rules", PAGES["rules"])],
         ))
     if currency:
-        wallet_text = "Use your wallet to check your balance, see transactions, or gift currency."
+        wallet_text = "`/wallet`"
         wallet_buttons = [("wallet", PAGES["wallet"])]
         if payday:
-            wallet_text = f"Claim your daily allowance. {wallet_text} You can also use `/wallet` and `/payday`."
+            wallet_text += ", `/payday`"
             wallet_buttons.insert(0, ("payday", "Claim payday"))
-        else:
-            wallet_text += " You can also use `/wallet`."
         if prompts:
-            wallet_text += " Reply to paid prompts to earn rewards."
             wallet_buttons.append(("prompts", PAGES["prompts"]))
         sections.extend([
             ("Currency", wallet_text, wallet_buttons),
             (
-                "Collectibles",
-                "Buy items with server currency and see what you own. "
-                "You can also use `/collection` and `/shop`.",
+                "Collectibles", "`/shop`, `/collection`",
                 [("shop", PAGES["shop"]), ("collection", PAGES["collection"]),
                  ("battle_results", PAGES["battle_results"])],
             ),
@@ -364,26 +362,20 @@ def member_dashboard_sections(*, points, currency, payday, prompts=False):
     return sections
 
 
-def member_dashboard_intro(guild_name, sections):
-    welcome = f"Welcome to your personal dashboard for **{title(guild_name)}**."
-    if not sections:
-        return welcome
-    names = [heading.lower() for heading, _, _ in sections]
-    features = " and ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])}, and {names[-1]}"
-    return f"{welcome} Use the buttons below to privately manage your {features}."
-
-
 def admin_dashboard_layout(container, features, button):
     container.add_item(ui.ActionRow(
         button("features", PAGES["features"], style=discord.ButtonStyle.primary),
         button("publish_dashboard", "Publish dashboard"), button("publish_settings", "Publish admin dashboard"),
+        button("dashboard_help", PAGES["dashboard_help"]),
     ))
-    container.add_item(ui.TextDisplay("### Configure features"))
+    # Share a Text Display with the first feature to fit the component limit when an icon is present.
+    heading = "### Configure features\n"
     for key, (page, description) in FEATURES.items():
         if key in features:
             container.add_item(ui.Section(
-                ui.TextDisplay(f"**{PAGES[page]}**\n{description}"), accessory=button(page, "Settings"),
+                ui.TextDisplay(f"{heading}**{PAGES[page]}**\n{description}"), accessory=button(page, "Settings"),
             ))
+            heading = ""
     container.add_item(ui.ActionRow(
         button("export_settings", "Export settings"), button("import_settings", "Import settings"),
         button("status", PAGES["status"]),
@@ -427,7 +419,9 @@ class DashboardPost(ui.LayoutView):
             for heading, description, entries in sections:
                 container.add_item(ui.TextDisplay(f"### {heading}\n{description}"))
                 container.add_item(ui.ActionRow(*(member_button(page, label) for page, label in entries)))
-            container.add_item(ui.ActionRow(member_button("participation", PAGES["participation"])))
+            container.add_item(ui.ActionRow(
+                member_button("participation", PAGES["participation"]), member_button("help", PAGES["help"]),
+            ))
         self.add_item(container)
 
 
@@ -515,16 +509,16 @@ class Panel(commands.Cog):
         points = settings.get("reputation")
         currency = settings.get("currency")
         currency_enabled = bool(currency and currency.settings.get("enabled"))
-        prompts = currency_enabled and (
-            (await self.prompts.settings(guild_id))["enabled"]
-            or await self.prompts.current(guild_id, member_view=True) is not None
-        )
         return member_dashboard_sections(
             points=points and points.settings.get("enabled"),
             currency=currency_enabled,
             payday=currency and currency.settings.get("payday_amount", 0) > 0,
-            prompts=prompts,
+            prompts=currency_enabled and await self.member_prompts_available(guild_id),
         )
+
+    async def member_prompts_available(self, guild_id):
+        return ((await self.prompts.settings(guild_id))["enabled"]
+                or await self.prompts.current(guild_id, member_view=True) is not None)
 
     async def panel_available(self, interaction, *, admin):
         if admin and not interaction.permissions.administrator:
@@ -1001,6 +995,8 @@ class PanelView(ui.LayoutView):
                 snapshots[feature] = await self.cog.prompts.settings(self.guild.id)
             elif feature == "battles":
                 snapshots[feature] = await self.cog.battles.settings(self.guild.id)
+            elif feature == "dashboard_help":
+                snapshots[feature] = {"body": await DbDashboardHelp(self.bot.db, self.guild.id).read()}
             elif extension := self.extension("panel" if feature == "activity_log" else feature):
                 snapshots[feature] = extension.settings
         return snapshots
@@ -1107,8 +1103,7 @@ class PanelView(ui.LayoutView):
                         raise ValueError("Settings changed since the preview. Upload the file again to review.")
                     await apply_settings(self.bot.db, self.guild.id, changes)
                     for feature, fields in preview.changes.items():
-                        if feature not in ("showcase", "scheduled_messages", "battles", "paid_prompts"):
-                            extension = self.extension("panel" if feature == "activity_log" else feature)
+                        if extension := self.extension("panel" if feature == "activity_log" else feature):
                             extension.settings = extension.settings | fields
                 status = "Settings imported. Reopen the admin dashboard to see the changes."
             except ValueError as error:
@@ -1193,7 +1188,6 @@ class PanelView(ui.LayoutView):
 
     async def show_home(self, interaction):
         sections = await self.cog.dashboard_sections(self.guild.id)
-        self.text(member_dashboard_intro(self.guild.name, sections))
         if not sections:
             self.text(NO_DASHBOARD_FEATURES)
         for heading, description, entries in sections:
@@ -1205,7 +1199,7 @@ class PanelView(ui.LayoutView):
                           if page == "payday" else self.link(page, label, style=style))
                 buttons.append(button)
             self.row(*buttons)
-        self.row(self.link("participation"))
+        self.row(self.link("participation"), self.link("help"))
 
     async def show_participation(self, interaction):
         db = DbParticipation(self.bot.db, self.guild.id)
@@ -1230,6 +1224,89 @@ class PanelView(ui.LayoutView):
             ("Enter my posts in Showcase", ui.Checkbox(default=showcase)),
         ], save))
 
+    async def show_help(self, interaction):
+        custom = await DbDashboardHelp(self.bot.db, self.guild.id).read()
+        if custom is not None:
+            self.text(custom)
+            return
+        for section in await self.default_help_sections():
+            self.text(section)
+
+    async def default_help_sections(self):
+        sections = []
+        points = self.extension("reputation")
+        points = points.settings if points and points.settings.get("enabled") else None
+        currency = self.extension("currency")
+        currency = currency.settings if currency and currency.settings.get("enabled") else None
+        showcase = await self.cog.showcase.settings(self.guild.id)
+
+        if currency:
+            text = (f"### What’s currency for?\nKind of just for fun! Use {title(currency['name'])} to buy "
+                    "collectible cards in `/shop`. Check your balance or gift currency in `/wallet`. "
+                    "Open `/collection` to see your cards or gift a unique one.")
+            if base := currency["payday_amount"]:
+                text += "\n\nClaim payday once a day from the dashboard or with `/payday`. "
+                if currency["payday_activity_threshold"]:
+                    bonus = PAYDAY_ACTIVITY_BONUS
+                    text += (f"You can get up to **{amount_label(base + bonus, currency)}** per payday. "
+                             f"That’s {amount_label(base, currency)} in base pay plus up to "
+                             f"{amount_label(bonus, currency)} based on activity points from the previous payday "
+                             "window.")
+                else:
+                    text += f"Each payday gives you **{amount_label(base, currency)}**."
+            text += "\n\nWhen a timed bonus is open, you can claim it from My wallet."
+            sections.append(text)
+
+            battles = await self.cog.battles.settings(self.guild.id)
+            advice = ("### Should I save for a unique card?\nIt’s up to you. A unique card can have only one owner "
+                      "in this server. With regular cards, each member can own a copy. Some cards come with a role, "
+                      "and collecting every published card in a series can earn its completion rewards.")
+            if battles["enabled"]:
+                advice += ("\n\nIf you don’t have any cards yet, a regular card can get you into battles sooner "
+                           "while you save for a unique one.")
+                if battles["winner_prize"]:
+                    advice += " If your card wins, you could earn some extra currency."
+            sections.append(advice)
+
+            if battles["enabled"]:
+                text = "### What are collectible battles?\nWhen a matchup opens, vote for the card you like better."
+                if battles["scheduled"]:
+                    text += (" Leonof can pick an eligible card you own for an automatic matchup. "
+                             "You can join or leave battles in My collection.")
+                if prize := battles["winner_prize"]:
+                    text += f" The winning card can earn its owner **{amount_label(prize, currency)}**."
+                sections.append(text)
+
+            if await self.cog.member_prompts_available(self.guild.id):
+                sections.append("### Paid prompts\nOpen Paid prompts on the dashboard and reply in the prompt’s "
+                                "thread. A qualifying reply can earn currency or put you in the running for a prize.")
+
+        if points:
+            sources = {
+                "both": "Both count toward your level.",
+                "reputation": "Reputation points count toward your level.",
+                "activity": "Activity points count toward your level.",
+            }
+            sections.append("### What do reputation points do?\nIt’s just for fun too! Using a configured emoji on an "
+                            "eligible post can give reputation points to the person who shared it. You can earn "
+                            "activity points by posting, sharing media, or reacting in eligible channels. The two "
+                            f"types of points are tracked separately. {sources[points['level_points']]} You can unlock "
+                            "server roles at certain levels if the server has set them up. Use `/pointrules` to see "
+                            "what counts.")
+
+        if showcase["enabled"]:
+            text = ("### Showcase\nShare an image or video in an eligible channel, and vote on other people’s posts "
+                    "with the emoji Leonof adds.")
+            text += (" Each eligible channel can have a winner." if showcase["winner_per_channel"]
+                     else " The round can have one winner across all eligible channels.")
+            award = showcase["currency_award"]
+            bonus = amount_label(award, currency) if currency and award else None
+            if rewards := showcase_rewards(showcase["award"], bonus):
+                text += f" A winning post can earn its author {rewards}."
+            sections.append(text)
+
+        return sections or [NO_DASHBOARD_FEATURES]
+
     async def claim_dashboard_payday(self, interaction):
         if await self.interaction_check(interaction):
             await self.cog.claim_payday(interaction)
@@ -1250,7 +1327,7 @@ class PanelView(ui.LayoutView):
             else:
                 heading = f"{name} Dashboard"
                 sections = await self.cog.dashboard_sections(self.guild.id)
-                body = body or member_dashboard_intro(self.guild.name, sections)
+                body = body or "Open your private dashboard anytime with `/dashboard`."
             text = f"## {heading}\n{body}" if body else f"## {heading}"
             icon = self.guild.icon
             view = DashboardPost(
@@ -1298,6 +1375,37 @@ class PanelView(ui.LayoutView):
 
     async def show_settings(self, interaction):
         admin_dashboard_layout(self.container, self.available_admin_features(), self.admin_dashboard_button)
+
+    async def show_dashboard_help(self, interaction):
+        db = DbDashboardHelp(self.bot.db, self.guild.id)
+        custom = await db.read()
+        if custom is None:
+            initial = "\n\n".join(await self.default_help_sections())
+            self.text("Help is using the default text, which follows this server’s settings.")
+        else:
+            initial = custom
+            self.text("Help is using your custom text. Restore the default to use the text based on server settings.")
+
+        async def set_body(body, status):
+            if not await db.save(body, previous=custom):
+                raise ValueError("Dashboard help changed while this page was open. Review it and try again.")
+            return status
+
+        async def edit(event, body):
+            body = dashboard_help_body(body)
+            if body == initial:
+                return "Dashboard help is already up to date."
+            return await set_body(body, "Dashboard help saved.")
+
+        async def restore(event):
+            await self.change(event, lambda: set_body(None, "Default dashboard help restored."))
+
+        editor = self.form("Edit help text", [
+            ("Help text", text_input(initial, limit=DASHBOARD_HELP_LIMIT, paragraph=True)),
+        ], edit, summary="Members see this text as written when they open Help.")
+        reset = self.button("Restore default", restore)
+        reset.disabled = custom is None
+        self.row(editor, reset)
 
     async def show_activity_log(self, interaction):
         extension = self.extension("panel")
