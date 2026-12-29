@@ -362,12 +362,15 @@ def member_dashboard_sections(*, points, currency, payday, prompts=False):
     return sections
 
 
-def admin_dashboard_layout(container, features, button):
-    container.add_item(ui.ActionRow(
+def admin_dashboard_layout(container, features, button, *, refresh=False):
+    publishing = ui.ActionRow(
         button("features", PAGES["features"], style=discord.ButtonStyle.primary),
         button("publish_dashboard", "Publish dashboard"), button("publish_settings", "Publish admin dashboard"),
         button("dashboard_help", PAGES["dashboard_help"]),
-    ))
+    )
+    if refresh:
+        publishing.add_item(button("refresh_dashboard", "Refresh dashboard"))
+    container.add_item(publishing)
     # Share a Text Display with the first feature to fit the component limit when an icon is present.
     heading = "### Configure features\n"
     for key, (page, description) in FEATURES.items():
@@ -380,6 +383,43 @@ def admin_dashboard_layout(container, features, button):
         button("export_settings", "Export settings"), button("import_settings", "Import settings"),
         button("status", PAGES["status"]),
     ))
+
+
+def published_dashboard_details(message):
+    error = "Choose a published member or admin dashboard from this server."
+    layout = ui.LayoutView.from_message(message)
+    if len(layout.children) != 1 or not isinstance(layout.children[0], ui.Container):
+        raise ValueError(error)
+    content, *sections = layout.children[0].children or (None,)
+    if isinstance(content, ui.Section):
+        content = content.children[0] if content.children else None
+    if not isinstance(content, ui.TextDisplay) or not content.content.startswith("## "):
+        raise ValueError(error)
+
+    heading, _, body = content.content.partition("\n")
+    shortcuts = {item.custom_id or "" for item in layout.walk_children() if isinstance(item, ui.Button)}
+    if heading.endswith((" Admin Dashboard", " Server Settings")) and any(
+        shortcut.startswith("leonof:settings:") for shortcut in shortcuts
+    ):
+        return True, body
+
+    # Older dashboards with all features off were published without buttons.
+    empty = not shortcuts and len(sections) == 1 and isinstance(sections[0], ui.TextDisplay)
+    empty = empty and sections[0].content == NO_DASHBOARD_FEATURES
+    if not heading.endswith(" Dashboard") or not (empty or any(
+        shortcut == "leonof:claim-payday" or shortcut.startswith("leonof:dashboard:") for shortcut in shortcuts
+    )):
+        raise ValueError(error)
+
+    # Refresh the generated introduction from older dashboards and keep administrator-written text.
+    name = heading.removeprefix("## ").removesuffix(" Dashboard")
+    welcome = f"Welcome to your personal dashboard for **{name}**."
+    names = [item.content.split("\n", 1)[0][4:].lower() for item in sections
+             if isinstance(item, ui.TextDisplay) and item.content.startswith("### ")]
+    if names:
+        features = " and ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])}, and {names[-1]}"
+        welcome += f" Use the buttons below to privately manage your {features}."
+    return False, "" if body == welcome else body
 
 
 class DashboardPost(ui.LayoutView):
@@ -1311,32 +1351,34 @@ class PanelView(ui.LayoutView):
         if await self.interaction_check(interaction):
             await self.cog.claim_payday(interaction)
 
+    async def published_dashboard_view(self, *, admin, body):
+        name = title(self.guild.name)
+        body = body.strip()
+        sections = ()
+        admin_features = None
+        if admin:
+            heading = f"{name} Admin Dashboard"
+            body = body or "Administrator permission is required."
+            admin_features = self.available_admin_features()
+        else:
+            heading = f"{name} Dashboard"
+            sections = await self.cog.dashboard_sections(self.guild.id)
+            body = body or "Open your private dashboard anytime with `/dashboard`."
+        icon = self.guild.icon
+        view = DashboardPost(self.cog, f"## {heading}\n{body}", thumbnail=icon.url if icon else None,
+                             sections=sections, admin_features=admin_features)
+        if view.content_length() > 4000:
+            raise ValueError("The introductory text is too long for the dashboard’s current layout.")
+        # The persistent view handles clicks from every dashboard post.
+        view.stop()
+        return view
+
     def dashboard_post_form(self, *, admin=False, private_response=False):
         post_type = "admin dashboard" if admin else "dashboard"
 
         async def publish_dashboard(event, channels, body):
             channel = delivery_channel(self.guild, channels[0].id, ())
-            name = title(self.guild.name)
-            body = body.strip()
-            sections = ()
-            admin_features = None
-            if admin:
-                heading = f"{name} Admin Dashboard"
-                body = body or "Administrator permission is required."
-                admin_features = self.available_admin_features()
-            else:
-                heading = f"{name} Dashboard"
-                sections = await self.cog.dashboard_sections(self.guild.id)
-                body = body or "Open your private dashboard anytime with `/dashboard`."
-            text = f"## {heading}\n{body}" if body else f"## {heading}"
-            icon = self.guild.icon
-            view = DashboardPost(
-                self.cog, text, thumbnail=icon.url if icon else None, sections=sections, admin_features=admin_features,
-            )
-            if view.content_length() > 4000:
-                raise ValueError("Shorten the introductory text so it fits alongside the dashboard sections.")
-            # The registered view handles clicks from every dashboard post.
-            view.stop()
+            view = await self.published_dashboard_view(admin=admin, body=body)
             post = await channel.send(view=view, allowed_mentions=NO_MENTIONS, nonce=event.id)
             await log_activity(self.bot, self.guild, "dashboard",
                                f"{event.user.mention} published {post_type} in {channel.mention}. "
@@ -1347,6 +1389,27 @@ class PanelView(ui.LayoutView):
             ("Channel", ui.ChannelSelect(channel_types=TEXT_CHANNELS)),
             ("Introductory text (optional)", text_input(limit=3600, paragraph=True, required=False)),
         ], publish_dashboard, private_response=private_response)
+
+    def dashboard_refresh_form(self):
+        async def refresh(event, link):
+            try:
+                post = await message_from_link(self.guild, link)
+            except discord.Forbidden:
+                raise ValueError("Leonof needs access to view the dashboard and read its channel history.") from None
+            if post.author.id != self.bot.user.id:
+                raise ValueError("Choose a dashboard published by Leonof.")
+            permissions = post.channel.permissions_for(event.user)
+            if not (permissions.view_channel and permissions.read_message_history):
+                raise ValueError("Choose a dashboard you can read.")
+            admin, body = published_dashboard_details(post)
+            view = await self.published_dashboard_view(admin=admin, body=body)
+            await post.edit(view=view, allowed_mentions=NO_MENTIONS)
+            post_type = "admin dashboard" if admin else "member dashboard"
+            await log_activity(self.bot, self.guild, "dashboard",
+                               f"{event.user.mention} refreshed [the {post_type}]({post.jump_url}).")
+            return f"Refreshed [the {post_type}]({post.jump_url})."
+
+        return self.form("Refresh dashboard", [("Dashboard message link", text_input(limit=200))], refresh)
 
     async def feature_settings(self):
         settings = {
@@ -1367,6 +1430,8 @@ class PanelView(ui.LayoutView):
     ):
         if action in ("publish_dashboard", "publish_settings"):
             return self.dashboard_post_form(admin=action == "publish_settings", private_response=private_response)
+        if action == "refresh_dashboard":
+            return self.dashboard_refresh_form()
         if action == "export_settings":
             return self.export_button()
         if action == "import_settings":
@@ -1374,7 +1439,8 @@ class PanelView(ui.LayoutView):
         return self.link(action, label, style=style)
 
     async def show_settings(self, interaction):
-        admin_dashboard_layout(self.container, self.available_admin_features(), self.admin_dashboard_button)
+        admin_dashboard_layout(self.container, self.available_admin_features(), self.admin_dashboard_button,
+                               refresh=True)
 
     async def show_dashboard_help(self, interaction):
         db = DbDashboardHelp(self.bot.db, self.guild.id)
