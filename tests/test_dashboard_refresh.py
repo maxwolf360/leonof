@@ -66,17 +66,20 @@ class DashboardRefreshTest(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("leonof:dashboard:points", current)
         self.channel.send.assert_not_awaited()
 
-    async def test_refreshes_a_buttonless_old_dashboard_and_uses_the_new_default_intro(self):
-        post = self.post(
-            discord.ui.TextDisplay("## Old Dashboard\nWelcome to your personal dashboard for **Old**."),
-            discord.ui.TextDisplay(NO_DASHBOARD_FEATURES),
-        )
-        await self.refresh(post)
-        post.edit.assert_awaited_once()
-        first = post.edit.await_args.kwargs["view"].children[0].children[0]
-        self.assertEqual(
-            first.content, "## Test guild Dashboard\nOpen your private dashboard anytime with `/dashboard`.",
-        )
+    async def test_refresh_uses_the_current_welcome_for_previous_default_intros(self):
+        for intro in (
+            "Welcome to your personal dashboard for **Old**.",
+            "Open your private dashboard anytime with `/dashboard`.",
+        ):
+            with self.subTest(intro=intro):
+                post = self.post(discord.ui.TextDisplay(f"## Old Dashboard\n{intro}"),
+                                 discord.ui.TextDisplay(NO_DASHBOARD_FEATURES))
+                await self.refresh(post)
+                post.edit.assert_awaited_once()
+                first = post.edit.await_args.kwargs["view"].children[0].children[0]
+                self.assertEqual(
+                    first.content, "## Test guild Dashboard\nWelcome to your personal dashboard for **Test guild**.",
+                )
 
     async def test_refresh_rejects_other_posts_and_cross_server_links(self):
         unrelated = self.post(discord.ui.TextDisplay("## Example Dashboard\nHere is another bot post."))

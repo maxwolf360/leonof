@@ -26,7 +26,10 @@ class ParticipationTest(unittest.IsolatedAsyncioTestCase):
 
         send = channel.send.await_args.kwargs
         with handle_message_parameters(**send) as params:
-            row = params.payload["components"][0]["components"][-1]
+            parts = params.payload["components"][0]["components"]
+            self.assertEqual(parts[-2]["type"], discord.ComponentType.separator.value)
+            self.assertTrue(parts[-2]["divider"])
+            row = parts[-1]
             self.assertEqual([(button["label"], button["custom_id"]) for button in row["components"]], [
                 ("Participation settings", "leonof:dashboard:participation"),
                 ("Help! What is all this?", "leonof:dashboard:help"),
@@ -43,6 +46,29 @@ class ParticipationTest(unittest.IsolatedAsyncioTestCase):
             click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
             target, _ = render.await_args.args
             self.assertEqual((target.page, target.owner), (page, member.id))
+
+    async def test_private_dashboard_explains_features_and_separates_its_footer(self):
+        guild = SimpleNamespace(id=1, name="Test server")
+        settings = {
+            "currency": SimpleNamespace(settings={"enabled": True, "payday_amount": 5}),
+            "reputation": SimpleNamespace(settings={"enabled": True}),
+        }
+        panel = Panel(SimpleNamespace(db=object(), guild_settings={guild.id: settings}))
+        panel.member_prompts_available = AsyncMock(return_value=True)
+        event = SimpleNamespace(guild=guild, user=SimpleNamespace(id=2))
+        view = PanelView(panel, event, "home")
+        await view.show_home(event)
+
+        parts = view.container.children
+        displays = [part.content for part in parts if isinstance(part, discord.ui.TextDisplay)]
+        self.assertEqual(displays[0], "Welcome to your personal dashboard for **Test server**.")
+        self.assertIn("Earn reputation from reactions to your posts", displays[1])
+        self.assertIn("Use your wallet to check your balance", displays[2])
+        self.assertIn("Reply to paid prompts to earn rewards.", displays[2])
+        self.assertIn("Buy items with server currency and see what you own.", displays[3])
+        self.assertIsInstance(parts[-2], discord.ui.Separator)
+        labels = [item.label for item in parts[-1].children]
+        self.assertEqual(labels, ["Participation settings", "Help! What is all this?"])
 
     async def test_help_reads_payday_prizes_and_level_rules_from_the_server(self):
         guild = SimpleNamespace(id=1)

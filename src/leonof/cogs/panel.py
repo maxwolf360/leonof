@@ -340,26 +340,37 @@ def member_dashboard_sections(*, points, currency, payday, prompts=False):
     sections = []
     if points:
         sections.append((
-            "Points", "`/points`, `/leaderboard`, `/pointrules`",
+            "Points",
+            "Earn reputation from reactions to your posts and activity points "
+            "by posting, sharing media, or reacting in eligible channels. "
+            "You can also use `/points`, `/leaderboard`, and `/pointrules`.",
             [("points", "My points"), ("leaderboard", PAGES["leaderboard"]), ("rules", PAGES["rules"])],
         ))
     if currency:
-        wallet_text = "`/wallet`"
+        wallet_text = "Use your wallet to check your balance, see transactions, or gift currency."
         wallet_buttons = [("wallet", PAGES["wallet"])]
         if payday:
-            wallet_text += ", `/payday`"
+            wallet_text = f"Claim your daily allowance. {wallet_text} You can also use `/wallet` and `/payday`."
             wallet_buttons.insert(0, ("payday", "Claim payday"))
+        else:
+            wallet_text += " You can also use `/wallet`."
         if prompts:
+            wallet_text += " Reply to paid prompts to earn rewards."
             wallet_buttons.append(("prompts", PAGES["prompts"]))
         sections.extend([
             ("Currency", wallet_text, wallet_buttons),
             (
-                "Collectibles", "`/shop`, `/collection`",
+                "Collectibles",
+                "Buy items with server currency and see what you own. You can also use `/collection` and `/shop`.",
                 [("shop", PAGES["shop"]), ("collection", PAGES["collection"]),
                  ("battle_results", PAGES["battle_results"])],
             ),
         ])
     return sections
+
+
+def member_dashboard_welcome(name):
+    return f"Welcome to your personal dashboard for **{name}**."
 
 
 def admin_dashboard_layout(container, features, button, *, refresh=False):
@@ -413,13 +424,15 @@ def published_dashboard_details(message):
 
     # Refresh the generated introduction from older dashboards and keep administrator-written text.
     name = heading.removeprefix("## ").removesuffix(" Dashboard")
-    welcome = f"Welcome to your personal dashboard for **{name}**."
+    welcome = member_dashboard_welcome(name)
+    older_intro = welcome
     names = [item.content.split("\n", 1)[0][4:].lower() for item in sections
              if isinstance(item, ui.TextDisplay) and item.content.startswith("### ")]
     if names:
         features = " and ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])}, and {names[-1]}"
-        welcome += f" Use the buttons below to privately manage your {features}."
-    return False, "" if body == welcome else body
+        older_intro += f" Use the buttons below to privately manage your {features}."
+    default_intros = (welcome, older_intro, "Open your private dashboard anytime with `/dashboard`.")
+    return False, "" if body in default_intros else body
 
 
 class DashboardPost(ui.LayoutView):
@@ -459,6 +472,7 @@ class DashboardPost(ui.LayoutView):
             for heading, description, entries in sections:
                 container.add_item(ui.TextDisplay(f"### {heading}\n{description}"))
                 container.add_item(ui.ActionRow(*(member_button(page, label) for page, label in entries)))
+            container.add_item(ui.Separator())
             container.add_item(ui.ActionRow(
                 member_button("participation", PAGES["participation"]), member_button("help", PAGES["help"]),
             ))
@@ -1228,6 +1242,7 @@ class PanelView(ui.LayoutView):
 
     async def show_home(self, interaction):
         sections = await self.cog.dashboard_sections(self.guild.id)
+        self.text(member_dashboard_welcome(title(self.guild.name)))
         if not sections:
             self.text(NO_DASHBOARD_FEATURES)
         for heading, description, entries in sections:
@@ -1239,6 +1254,7 @@ class PanelView(ui.LayoutView):
                           if page == "payday" else self.link(page, label, style=style))
                 buttons.append(button)
             self.row(*buttons)
+        self.container.add_item(ui.Separator())
         self.row(self.link("participation"), self.link("help"))
 
     async def show_participation(self, interaction):
@@ -1363,7 +1379,7 @@ class PanelView(ui.LayoutView):
         else:
             heading = f"{name} Dashboard"
             sections = await self.cog.dashboard_sections(self.guild.id)
-            body = body or "Open your private dashboard anytime with `/dashboard`."
+            body = body or member_dashboard_welcome(name)
         icon = self.guild.icon
         view = DashboardPost(self.cog, f"## {heading}\n{body}", thumbnail=icon.url if icon else None,
                              sections=sections, admin_features=admin_features)
