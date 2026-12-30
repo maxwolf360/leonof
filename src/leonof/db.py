@@ -97,13 +97,13 @@ class DbReputationPoints():
             )
             return await cur.fetchone()
 
-    async def read_top_25(self):
+    async def read_top(self, limit):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                sql.SQL("SELECT * FROM {} WHERE guild_id = %s AND points_received > 0 ORDER BY points_received DESC LIMIT 25").format(
-                    sql.Identifier(self.table)
-                ),
-                (self.guild_id,)
+                """SELECT member_id, points_received, activity_points FROM reputation_points
+                   WHERE guild_id = %s AND points_received > 0
+                   ORDER BY points_received DESC, member_id LIMIT %s""",
+                (self.guild_id, limit),
             )
             return await cur.fetchall()
 

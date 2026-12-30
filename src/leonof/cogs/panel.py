@@ -191,6 +191,7 @@ MESSAGE_CHANNELS = [
 NO_MENTIONS = discord.AllowedMentions.none()
 PANEL_TIMEOUT = 14 * 60
 PAGE_SIZE = 15
+LEADERBOARD_SIZES = (10, 25, 50, 100)
 SHOP_SERIES_PER_PAGE = 4
 COLLECTIBLES_PER_PAGE = 3
 # Reserve space for headings, status messages, and navigation within Discord's 4,000-character limit.
@@ -1008,6 +1009,9 @@ class PanelView(ui.LayoutView):
                 if file is not None:
                     file.close()
                 raise ValueError(reason)
+            if file is not None and not attach_files and not channel.permissions_for(self.guild.me).attach_files:
+                file.close()
+                raise ValueError("Leonof needs permission to attach files in the selected channel.")
             post = await channel.send(view=view, file=file, allowed_mentions=NO_MENTIONS, nonce=event.id)
             if log_feature:
                 await log_activity(
@@ -1172,11 +1176,11 @@ class PanelView(ui.LayoutView):
         view.add_item(container)
         await interaction.edit_original_response(view=view, attachments=files, allowed_mentions=NO_MENTIONS)
 
-    def list_page(self, lines, **state):
-        final = max(0, (len(lines) - 1) // PAGE_SIZE)
+    def list_page(self, lines, *, page_size=PAGE_SIZE, **state):
+        final = max(0, (len(lines) - 1) // page_size)
         index = min(self.index, final)
-        start = index * PAGE_SIZE
-        body = "\n".join(lines[start:start + PAGE_SIZE])
+        start = index * page_size
+        body = "\n".join(lines[start:start + page_size])
         self.text(body or "None configured.")
         if final:
             self.text(f"Page {index + 1} of {final + 1}")
@@ -4139,25 +4143,30 @@ class PanelView(ui.LayoutView):
 
             self.row(self.button("My points", my_points))
 
-    async def leaderboard_text(self, settings):
-        points = DbReputationPoints(self.bot.db, self.guild.id)
-        leaders = (await points.read_top_25())[:self.limit]
+    def leaderboard_lines(self, leaders, settings, *, plain=False):
         lines = []
         for i, row in enumerate(leaders, start=1):
-            name = f"<@{row['member_id']}>" if self.guild.get_member(row["member_id"]) else "Unknown member"
+            member = self.guild.get_member(row["member_id"])
+            name = "Unknown member"
+            if member:
+                name = " ".join(member.display_name.split()) if plain else f"<@{member.id}>"
             level = bisect.bisect(settings["levels"], level_points(settings, row))
             lines.append(f"{i}. {name} - {row['points_received']:,} points - Level {level}")
-        rankings = "\n".join(lines) or "No reputation points yet."
-        return f"Ranked by reputation points.\n\n{rankings}"
+        return lines
 
     async def show_leaderboard(self, interaction):
         extension = self.extension("reputation")
-        self.text(await self.leaderboard_text(extension.settings))
+        leaders = await DbReputationPoints(self.bot.db, self.guild.id).read_top(self.limit)
+        self.text("Ranked by reputation points.")
+        if leaders:
+            self.list_page(self.leaderboard_lines(leaders, extension.settings), page_size=25, limit=self.limit)
+        else:
+            self.text("No reputation points yet.")
 
         async def set_limit(event, values):
             await self.open_page(event, "leaderboard", limit=int(values[0]))
 
-        sizes = {str(size): f"Top {size}" for size in range(1, 26)}
+        sizes = {str(size): f"Top {size}" for size in LEADERBOARD_SIZES}
         self.select(ui.Select(placeholder="Choose leaderboard size", options=choices(sizes, str(self.limit))), set_limit)
         self.row(self.share_button("Share leaderboard", self.share_points_view))
 
@@ -4217,19 +4226,25 @@ class PanelView(ui.LayoutView):
             if not extension or not extension.settings["enabled"]:
                 raise ValueError("Points are disabled in this server.")
             mention = event.user.mention
-            if self.page == "points":
-                subject, heading = "your points", f"{mention}’s points"
-                user = self.reputation_cog().points_user(extension.settings, event.user)
-                await user.async_init()
-                text = self.member_points_text(user)
-                thumbnail = event.user.display_avatar.url
-            else:
-                subject, heading = "the leaderboard", "Leaderboard"
-                text = f"-# Shared by {mention}\n\n{await self.leaderboard_text(extension.settings)}"
-                thumbnail = None
-            if caption:
-                text += f"\n\n{caption}"
-            return subject, message_view(f"## {heading}\n{text}", thumbnail=thumbnail), None
+            comment = f"\n\n{caption}" if caption else ""
+            if self.page == "leaderboard":
+                leaders = await DbReputationPoints(self.bot.db, self.guild.id).read_top(self.limit)
+                header = f"## Leaderboard\n-# Shared by {mention}\n\nRanked by reputation points."
+                rankings = "\n".join(self.leaderboard_lines(leaders, extension.settings)) or "No reputation points yet."
+                text = f"{header}\n\n{rankings}{comment}"
+                if len(text.encode("utf-16-le")) <= 8000:
+                    return "the leaderboard", message_view(text), None
+
+                filename = "leaderboard.txt"
+                rows = self.leaderboard_lines(leaders, extension.settings, plain=True)
+                file = discord.File(io.BytesIO(("\n".join(rows) + "\n").encode()), filename=filename)
+                text = f"{header}\n\nThe full ranking of {len(leaders):,} members is attached.{comment}"
+                return "the leaderboard", message_view(text, filename=filename), file
+
+            user = self.reputation_cog().points_user(extension.settings, event.user)
+            await user.async_init()
+            text = f"## {mention}’s points\n{self.member_points_text(user)}{comment}"
+            return "your points", message_view(text, thumbnail=event.user.display_avatar.url), None
 
         await self.share_to_channel(event, channel_id, body, prepare)
 
@@ -4458,8 +4473,8 @@ class PanelView(ui.LayoutView):
 
     async def show_announcements(self, interaction):
         settings = self.extension("reputation").settings
-        self.text("Announcements apply when Points is on. Earning either type of points can announce a new level. "
-                  "Activity awards update level roles silently. Detailed point updates cover reputation only.")
+        self.text("Announcements apply when Points is on. Earning either type of points can announce a new level "
+                  "and newly earned roles. Detailed point updates cover reputation only.")
         for key, label in (
             ("announcements", "Level and role announcements"), ("verbose_messages", "Reputation point updates"),
         ):

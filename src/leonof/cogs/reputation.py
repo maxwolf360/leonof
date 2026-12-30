@@ -358,7 +358,7 @@ class ReputationUser:
                 await self.async_init()
                 if await self.db_activity_history.award_late_media(message.id, media_points):
                     await self.log_award(message, "activity", media_points, "Media")
-                    await self.refresh_progress(announce_roles=False)
+                    await self.refresh_progress()
                     return
             cooldown = timedelta(seconds=self.settings["activity_message_cooldown_seconds"])
             last_award = await self.db_activity_history.last_message_award()
@@ -372,7 +372,7 @@ class ReputationUser:
                 if media_points:
                     source = "Media" if points == media_points else "Message and media"
                 await self.log_award(message, "activity", points, source)
-                await self.refresh_progress(announce_roles=False)
+                await self.refresh_progress()
 
     async def award_reaction_activity(self, message: discord.Message, reaction: str):
         async with self.lock:
@@ -385,7 +385,7 @@ class ReputationUser:
             await self.async_init()
             if await self.db_activity_history.award(message.id, reaction, points, datetime.now(timezone.utc)):
                 await self.log_award(message, "activity", points, "Added a reaction")
-                await self.refresh_progress(announce_roles=False)
+                await self.refresh_progress()
 
     async def receive_reaction(
         self, message: discord.Message, reaction_key: str, reacter_id: int, *, points: int, label: str,

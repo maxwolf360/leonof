@@ -70,8 +70,10 @@ class ActivityLevelTest(unittest.IsolatedAsyncioTestCase):
                 if point_type != "reputation":
                     member.add_roles.assert_awaited_once_with(level_role)
                 if announcements and point_type != "reputation":
-                    channel.send.assert_awaited_once()
-                    view = channel.send.await_args.kwargs["view"]
+                    role_notice, level_notice = [call.kwargs["view"] for call in channel.send.await_args_list]
+                    role_text = role_notice.children[0].children[0].content
+                    self.assertEqual(role_text, "## 🏅 Role Earned\n<@11> earned <@&30> at level 1.")
+                    view = level_notice
                     button, = [item for item in view.walk_children() if isinstance(item, MilestoneButton)]
                     self.assertEqual((button.owner_id, button.level), (member.id, 1))
                     panel = SimpleNamespace(open_panel=AsyncMock())
