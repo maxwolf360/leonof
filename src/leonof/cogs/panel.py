@@ -122,7 +122,7 @@ PAGES = {
     "scheduled_messages": "Scheduled messages",
     "scheduled_message": "Scheduled message",
     "paid_prompts": "Paid prompts",
-    "paid_prompt": "Queued prompt",
+    "paid_prompt": "Manage prompt",
     "prompts": "Paid prompts",
     "showcase": "Showcase",
     "showcase_reminders": "Showcase reminders",
@@ -572,8 +572,7 @@ class Panel(commands.Cog):
         )
 
     async def member_prompts_available(self, guild_id):
-        return ((await self.prompts.settings(guild_id))["enabled"]
-                or await self.prompts.current(guild_id, member_view=True) is not None)
+        return (await self.prompts.settings(guild_id))["enabled"]
 
     async def panel_available(self, interaction, *, admin):
         if admin and not interaction.permissions.administrator:
@@ -1561,6 +1560,9 @@ class PanelView(ui.LayoutView):
         )
 
     async def show_prompts(self, interaction):
+        if not await self.cog.member_prompts_available(self.guild.id):
+            self.text("Paid prompts are disabled in this server.")
+            return
         prompt = await self.cog.prompts.current(self.guild.id, member_view=True)
         if prompt is None:
             self.text("There’s no paid prompt open right now.")
@@ -1581,7 +1583,7 @@ class PanelView(ui.LayoutView):
     async def show_paid_prompts(self, interaction):
         prompts = self.cog.prompts
         settings = await prompts.settings(self.guild.id)
-        queued = await prompts.queued(self.guild.id)
+        manageable = await prompts.manageable(self.guild.id)
         current = await prompts.current(self.guild.id)
         channel_id = settings["channel_id"]
         channel = self.guild.get_channel(channel_id) if channel_id else None
@@ -1589,7 +1591,8 @@ class PanelView(ui.LayoutView):
         start, end = settings["window_start"], settings["window_end"]
         allowed_days = ", ".join(days[str(day)] for day in sorted(settings["posting_days"]))
         slot = settings["next_at"]
-        next_post = discord.utils.format_dt(slot, "F") if slot and queued and settings["enabled"] else "Waiting"
+        has_queue = any(prompt["state"] == "queued" for prompt in manageable)
+        next_post = discord.utils.format_dt(slot, "F") if slot and has_queue and settings["enabled"] else "Waiting"
         cadence = settings["cadence_weeks"]
         self.text(
             f"**Status:** {toggle_status(settings['enabled'])}\n**Channel:** {channel_name(channel_id)}\n"
@@ -1675,20 +1678,48 @@ class PanelView(ui.LayoutView):
             url = f"https://discord.com/channels/{self.guild.id}/{current['message_id']}"
             end_label = discord.utils.format_dt(current["ends_at"], "F")
             self.section(f"**Open prompt:** Replies close {end_label}.", ui.Button(label="View thread", url=url))
-        if not queued:
+            self.row(self.stop_paid_prompt_form(current["prompt_id"]),
+                     self.stop_paid_prompt_form(current["prompt_id"], delete=True))
+        if not has_queue:
             self.text("The prompt queue is empty.")
+        if not manageable:
             return
-        self.text("### Queue")
-        names = [prompt["title"] or prompt["body"].splitlines()[0] for prompt in queued]
+        has_stopped = any(prompt["state"] == "cancelled" for prompt in manageable)
+        self.text("### Queue and stopped prompts" if has_stopped else "### Queue")
+        names = []
+        for prompt in manageable:
+            name = prompt["title"] or prompt["body"].splitlines()[0]
+            names.append(f"Stopped - {name}" if prompt["state"] == "cancelled" else name)
         start = self.list_page([title(name[:100]) for name in names])
 
         async def choose(event, values):
             await self.open_page(event, "paid_prompt", prompt_id=int(values[0]))
 
-        self.select(ui.Select(placeholder="Choose a queued prompt", options=[
+        self.select(ui.Select(placeholder="Choose a prompt" if has_stopped else "Choose a queued prompt", options=[
             discord.SelectOption(label=name[:100], value=str(prompt["prompt_id"]))
-            for name, prompt in zip(names[start:start + PAGE_SIZE], queued[start:start + PAGE_SIZE])
+            for name, prompt in zip(names[start:start + PAGE_SIZE], manageable[start:start + PAGE_SIZE])
         ]), choose)
+
+    def stop_paid_prompt_form(self, prompt_id, *, delete=False):
+        label, confirmation = ("Delete prompt", "DELETE") if delete else ("Stop prompt", "STOP")
+
+        async def stop(event, value):
+            if value.strip().upper() != confirmation:
+                raise ValueError(f"Type {confirmation} to confirm.")
+            updated = await self.cog.prompts.stop(self.guild.id, prompt_id, delete=delete)
+            if delete:
+                if updated:
+                    return "Deleted the prompt post. No rewards will be paid."
+                return "The prompt was stopped. Discord couldn’t delete the post. Retry from the stopped prompt."
+            if updated:
+                return "Stopped the paid prompt. No rewards will be paid."
+            return "The prompt was stopped. Discord couldn’t update the original post."
+
+        summary = "No rewards will be paid."
+        if delete:
+            summary += " This permanently deletes the original Discord post."
+        return self.form(label, [(f"Type {confirmation} to confirm", text_input(limit=len(confirmation)))],
+                         stop, summary=summary, style=discord.ButtonStyle.danger)
 
     def paid_prompt_form(self, prompt=None):
         values = prompt or {}
@@ -1714,13 +1745,17 @@ class PanelView(ui.LayoutView):
 
     async def show_paid_prompt(self, interaction):
         prompts = self.cog.prompts
-        queued = await prompts.queued(self.guild.id)
-        prompt = next((item for item in queued if item["prompt_id"] == self.prompt_id), None)
+        manageable = await prompts.manageable(self.guild.id)
+        prompt = next((item for item in manageable if item["prompt_id"] == self.prompt_id), None)
         if prompt is None:
-            self.text("This prompt is no longer queued.")
+            self.text("This prompt is no longer available here.")
+            return
+        heading = title(prompt["title"] or "Paid prompt")
+        if prompt["state"] == "cancelled":
+            self.text(f"### {heading}\n{prompt['body']}\n\nThis prompt was stopped. No rewards will be paid.")
+            self.row(self.stop_paid_prompt_form(self.prompt_id, delete=True))
             return
         currency = prompts.currency(self.guild.id) or {"symbol": "$$"}
-        heading = title(prompt["title"] or "Paid prompt")
         self.text(f"### {heading}\n{prompt_details(prompt, currency)}")
 
         async def edit_title(event, value):

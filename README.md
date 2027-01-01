@@ -237,7 +237,9 @@ Members can find an active prompt from **Paid prompts** under **Currency** on th
 
 To include a series in collectible draws, select a non-unique series in **Manage shop** and choose **Enable drops**. Published unlisted collectibles can be drawn. Drafts are excluded. At close, Leonof picks a qualifying member who hasn’t won a drop during the prompt’s closing week (starting Monday at 00:00 UTC) and has at least one eligible collectible missing. Leonof draws from that member’s missing items and adds the prize to **My collection**. If nobody qualifies for a collectible, a configured currency prize can still be awarded. Drops count toward series progress and roles. An administrator can remove a drop from a member’s collection.
 
-Pausing Paid prompts stops new posts and lets the open prompt finish. While currency is disabled, expired prompts wait for settlement. Failed posts and settlement errors appear in **Paid prompts** settings for an admin to review. Settings export includes the schedule and channel, while queues and results stay in their original server.
+Disabling Paid prompts hides the member dashboard shortcut and pauses new posts. Use **Refresh dashboard** in `/admin` to update an existing published dashboard. An open prompt still finishes on schedule. In `/admin` under **Paid prompts**, use **Stop prompt** to cancel rewards and mark the original post as stopped, or **Delete prompt** to cancel rewards and remove the original post. You can also delete the post from the stopped prompt’s details.
+
+While currency is disabled, expired prompts wait for settlement. Failed posts and settlement errors appear in **Paid prompts** settings for an admin to review. Settings export includes the schedule and channel, while queues and results stay in their original server.
 
 ### Showcase
 

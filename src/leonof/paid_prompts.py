@@ -132,11 +132,12 @@ class PaidPrompts:
             await cur.execute("SELECT * FROM paid_prompts_settings WHERE guild_id = %s", (guild_id,))
             return await cur.fetchone() or DEFAULT_PROMPT_SETTINGS.copy()
 
-    async def queued(self, guild_id):
+    async def manageable(self, guild_id):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT * FROM paid_prompts WHERE guild_id = %s AND state = 'queued'
-                   ORDER BY queue_priority DESC, prompt_id""", (guild_id,),
+                """SELECT * FROM paid_prompts WHERE guild_id = %s
+                   AND (state = 'queued' OR (state = 'cancelled' AND message_id IS NOT NULL))
+                   ORDER BY (state = 'queued') DESC, queue_priority DESC, prompt_id""", (guild_id,),
             )
             return await cur.fetchall()
 
@@ -206,6 +207,46 @@ class PaidPrompts:
         if not cur.rowcount:
             raise ValueError("That prompt is no longer queued.")
 
+    async def stop(self, guild_id, prompt_id, *, delete=False):
+        # Claim the cancellation before touching Discord so settlement cannot pay out during the request.
+        cur = await self.db.execute(
+            """UPDATE paid_prompts SET state = 'cancelled', last_error = NULL
+               WHERE (guild_id, prompt_id) = (%s, %s) AND message_id IS NOT NULL
+                 AND (state = 'open' OR (%s AND state = 'cancelled'))
+               RETURNING channel_id, message_id""",
+            (guild_id, prompt_id, delete),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            raise ValueError("This prompt no longer needs that action.")
+        updated = await self.update_stopped_post(guild_id, prompt_id, *row, delete=delete)
+        if not updated and delete:
+            await self.update_stopped_post(guild_id, prompt_id, *row)
+        return updated
+
+    async def update_stopped_post(self, guild_id, prompt_id, channel_id, message_id, *, delete=False):
+        # Modifying our existing post does not require permission to send a new one.
+        post = self.bot.get_partial_messageable(channel_id, guild_id=guild_id).get_partial_message(message_id)
+        try:
+            if delete:
+                await post.delete()
+            else:
+                await post.edit(view=message_view("## Paid prompt stopped\nNo rewards will be paid."),
+                                allowed_mentions=NO_MENTIONS)
+                return True
+        except discord.NotFound:
+            pass  # The post or its channel was already removed.
+        except DISCORD_ERRORS as error:
+            action = "delete" if delete else "update"
+            logger.warning(f"Could not {action} prompt {prompt_id} in guild {guild_id}: {error}")
+            return False
+        # Keep the posting timestamp for scheduling while clearing the reference to the deleted post.
+        await self.db.execute(
+            """UPDATE paid_prompts SET message_id = NULL WHERE (guild_id, prompt_id) = (%s, %s)
+               AND state = 'cancelled' AND message_id = %s""", (guild_id, prompt_id, message_id),
+        )
+        return True
+
     async def resolve_delivery(self, guild, prompt_id, *, cancel=False):
         cur = await self.db.execute(
             """UPDATE paid_prompts SET last_error = NULL, state = CASE WHEN %s THEN 'cancelled' ELSE state END
@@ -220,13 +261,7 @@ class PaidPrompts:
             raise ValueError("This prompt no longer needs that action.")
         channel_id, message_id = row
         if cancel and message_id:
-            try:
-                channel = delivery_channel(guild, channel_id, ())
-                await channel.get_partial_message(message_id).edit(
-                    view=message_view("## Paid prompt cancelled"), allowed_mentions=NO_MENTIONS,
-                )
-            except DISCORD_ERRORS as error:
-                logger.warning(f"Could not update cancelled prompt {prompt_id} in guild {guild.id}. {error}")
+            await self.update_stopped_post(guild.id, prompt_id, channel_id, message_id)
 
     def currency(self, guild_id):
         cog = self.bot.get_cog("Currency")
