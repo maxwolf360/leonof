@@ -45,7 +45,7 @@ from leonof.collectible_views import (
 )
 from leonof.collectibles import (
     DEFAULT_UNIQUE_BADGE_EMOJI, HORIZONTAL_ALIGNMENT, MAX_GLOSS_INTENSITY, MAX_ROTATION_DEGREES, MAX_TILT_DEGREES,
-    SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, supports_badge_emoji,
+    SERIES_FAN_LIMIT, SERIES_PREVIEW_LIMIT, VERTICAL_ALIGNMENT, collectible_id, supports_badge_emoji,
 )
 from leonof.currency_db import DbCurrency, MAX_CURRENCY_BALANCE, PAYDAY_ACTIVITY_BONUS
 from leonof.db import DbDashboardHelp, DbParticipation, DbReactionRolesGroups, DbReputationPoints
@@ -93,6 +93,7 @@ PAGES = {
     "timed_bonuses": "Timed bonuses",
     "shop": "Shop",
     "collection": "My collection",
+    "battle_cards": "Battle cards",
     "battle_results": "Battle results",
     "milestone": "Milestone",
     "status": "Ping bot",
@@ -166,7 +167,8 @@ SETTINGS_PARENTS = {
 ADMIN_PAGES = SETTINGS_PARENTS.keys() | {"settings"}
 MEMBER_FEATURES = {
     "points": "reputation", "leaderboard": "reputation", "rules": "reputation",
-    "wallet": "currency", "shop": "currency", "collection": "currency", "battle_results": "currency",
+    "wallet": "currency", "shop": "currency", "collection": "currency", "battle_cards": "currency",
+    "battle_results": "currency",
     "prompts": "currency", "timed_bonuses": "currency",
 }
 PRIMARY_DASHBOARD_BUTTONS = {"payday": discord.ButtonStyle.primary, "shop": discord.ButtonStyle.primary}
@@ -191,6 +193,7 @@ MESSAGE_CHANNELS = [
 NO_MENTIONS = discord.AllowedMentions.none()
 PANEL_TIMEOUT = 14 * 60
 PAGE_SIZE = 15
+BATTLE_CARDS_PER_PAGE = 25
 LEADERBOARD_SIZES = (10, 25, 50, 100)
 SHOP_SERIES_PER_PAGE = 4
 COLLECTIBLES_PER_PAGE = 3
@@ -841,6 +844,8 @@ class PanelView(ui.LayoutView):
         parent = SETTINGS_PARENTS.get(self.page, root)
         if self.page == "timed_bonuses":
             parent = "wallet"
+        elif self.page == "battle_cards":
+            parent = "collection"
         heading = PAGES[self.page]
         if self.page == "home":
             heading = f"{interaction.user.mention}'s {heading}"
@@ -1330,8 +1335,8 @@ class PanelView(ui.LayoutView):
             if battles["enabled"]:
                 text = "### What are collectible battles?\nWhen a matchup opens, vote for the card you like better."
                 if battles["scheduled"]:
-                    text += (" Leonof can pick an eligible card you own for an automatic matchup. "
-                             "You can join or leave battles in My collection.")
+                    text += " Leonof can pick an eligible card you own for an automatic matchup."
+                text += " In **My collection**, you can join or leave battles and choose which of your cards can enter."
                 if prize := battles["winner_prize"]:
                     text += f" The winning card can earn its owner **{amount_label(prize, currency)}**."
                 sections.append(text)
@@ -3195,15 +3200,15 @@ class PanelView(ui.LayoutView):
             battles = self.cog.battles
             settings = await battles.settings(self.guild.id)
             joined = await battles.opted_in(self.guild.id, self.owner)
-            if settings["enabled"] or joined:
+            battle_controls = settings["enabled"] or joined
+            if battle_controls:
                 async def participation(event):
                     await self.change(event, lambda: battles.set_opt_in(event.user, not joined))
 
-                description = ("Leonof can select a collectible you own for an automatic battle."
-                               if joined else "Opt in to let Leonof select a collectible you own for a battle.")
-                self.section(f"**Collectible battles**\n{description}",
-                             self.button("Leave battles" if joined else "Join battles", participation))
-            await self.show_items()
+                self.text(f"**Collectible battles**\n{'You’re opted in.' if joined else 'You’re opted out.'}")
+                self.row(self.button("Leave battles" if joined else "Join battles", participation),
+                         self.link("battle_cards", "Choose battle cards"))
+            await self.show_items(battle_controls=battle_controls)
             return
 
         self.text(
@@ -3217,6 +3222,53 @@ class PanelView(ui.LayoutView):
 
         self.row(self.button("Confirm gift", confirm, style=discord.ButtonStyle.primary),
                  self.link("collection", "Cancel", index=self.index, shop_filters=self.shop_filters))
+
+    async def show_battle_cards(self, interaction):
+        db = DbCurrency(self.bot.db, self.guild.id)
+        size = BATTLE_CARDS_PER_PAGE
+        rows = await db.battle_items(self.owner, limit=size + 1, offset=self.index * size)
+        cards = rows[:size]
+        if cards:
+            self.text("Select the cards you want to be eligible for future battles. Each menu saves just the cards "
+                      "on its page. Join battles from **My collection** to enter.")
+            current = {str(card["item_id"]): card["battle_eligible"] for card in cards}
+
+            async def save(event, values):
+                async def action():
+                    selected = set(values)
+                    if not selected <= current.keys():
+                        raise ValueError("Choose cards from this page.")
+                    changes = {int(key): key in selected for key, eligible in current.items()
+                               if (key in selected) != eligible}
+                    if not changes:
+                        return "Your battle card choices are up to date."
+                    saved = await db.set_battle_eligibility(self.owner, changes)
+                    if not saved:
+                        raise ValueError("Those collectibles are no longer in your collection.")
+                    if saved != len(changes):
+                        return "Saved changes for the cards you still own. Your collection has changed."
+                    return "Battle card choices saved."
+
+                await self.change(event, action)
+
+            options = [
+                discord.SelectOption(label=card["title"][:100], value=str(card["item_id"]),
+                                     description=(collectible_id(card) or f"Item {card['item_id']}")[:100],
+                                     default=card["battle_eligible"])
+                for card in cards
+            ]
+            self.select(ui.Select(placeholder="Choose eligible cards", options=options, min_values=0,
+                                  max_values=len(options), required=False), save)
+        else:
+            self.text("There are no cards on this page." if self.index else "Your collection is empty.")
+
+        if self.index or len(rows) > size:
+            self.text(f"Page {self.index + 1}")
+            previous = self.link(self.page, "Previous", index=max(0, self.index - 1))
+            next_page = self.link(self.page, "Next", index=self.index + 1)
+            previous.disabled = self.index == 0
+            next_page.disabled = len(rows) <= size
+            self.row(previous, next_page)
 
     async def show_manage_shop(self, interaction):
         await self.show_items()
@@ -3316,7 +3368,7 @@ class PanelView(ui.LayoutView):
 
         self.select(ui.UserSelect(placeholder="Choose a member"), select_member)
 
-    async def show_items(self):
+    async def show_items(self, *, battle_controls=False):
         currency = self.bot.get_cog("Currency")
         if currency is None:
             self.text("The shop is unavailable right now.")
@@ -3418,6 +3470,9 @@ class PanelView(ui.LayoutView):
             self.text("Your collection is empty." if collection else "No items are available.")
             return
 
+        if battle_controls:
+            # Each item can take nine components. Leave eight for pagination and the dashboard footer.
+            items_per_page = min(items_per_page, max(1, (40 - self.total_children_count - 8) // 9))
         pages = [[]]
         page_length = 0
         for item in items:
@@ -3457,7 +3512,7 @@ class PanelView(ui.LayoutView):
             if shop:
                 self.container.add_item(ui.Separator())
             await self.show_item(item, details, currency, db, wallet_balance, share_progress=share_progress,
-                                 currency_paused=paused)
+                                 currency_paused=paused, battle_controls=battle_controls)
 
         self.collectible_page_controls(final, draft_note)
 
@@ -3505,7 +3560,7 @@ class PanelView(ui.LayoutView):
                                 progress=progress, fields=fields, notice=notice)
 
     async def show_item(self, item, details, currency, db, wallet_balance, *, share_progress=None,
-                        currency_paused=False):
+                        currency_paused=False, battle_controls=False):
         shop = self.page == "shop"
         admin = self.page == "manage_shop"
         own_collection = self.page == "collection" and item["owned"]
@@ -3596,6 +3651,18 @@ class PanelView(ui.LayoutView):
                 controls.append(self.button("Claim role", claim_role))
             if share_progress:
                 controls.append(share_progress)
+            if own_collection and battle_controls and not item["draft"]:
+                eligible = item["battle_eligible"]
+
+                async def toggle_battle(event):
+                    async def action():
+                        if not await db.set_battle_eligibility(self.owner, {item["item_id"]: not eligible}):
+                            raise ValueError("This collectible is no longer in your collection.")
+                        return "Collectible excluded from battles." if eligible else "Collectible allowed in battles."
+
+                    await self.change(event, action)
+
+                controls.append(self.button("Exclude from battles" if eligible else "Allow in battles", toggle_battle))
             self.row(*controls)
 
     def series_progress_share_button(self, db, key):

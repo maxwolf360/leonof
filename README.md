@@ -338,6 +338,8 @@ In **Edit battle settings**, select an optional **Role to ping** when an automat
 
 A purchase opts in a member who hasn’t set a battle preference. Members can join or leave from **My collection**, and later purchases respect that choice. Admins can use **Opt in member** even while battles are disabled.
 
+In **My collection**, open **Choose battle cards** to select the eligible cards on each page, or use **Exclude from battles** and **Allow in battles** on a card. Existing and newly acquired cards are eligible by default, including gifts. Card choices apply to future automatic and paid manual battles. Joining battles and the server’s eligibility rules still apply.
+
 In **Edit battle schedule**, check **Schedule automatic battles** and set the interval in days, start time, and **Allowed start days (UTC)**. The default is daily at midnight UTC with all days allowed. If the next draw falls on an excluded day, Leonof moves it to the next allowed day and counts the next interval from that draw. Voting lasts 24 hours for each configured day in the interval. For a daily weekday schedule, Friday’s vote closes Saturday and the next draw starts Monday.
 
 Use **Start next battle now** on any day if no battle is open. An early battle gets the configured voting duration, capped at the next scheduled draw. If there’s no valid matchup, the scheduled draw stays in place. Schedule edits preserve any open battle’s voting deadline.
@@ -348,7 +350,7 @@ Use **Edit eligible collections** to limit automatic draws to specific collectio
 
 After picking the members, Leonof prefers two collectibles making their battle debut, then one. Among equally fresh options, it favors collectibles that have never faced each other. Remaining ties are random. Test battles do not affect the draw. If Leonof cannot find a valid matchup, it posts a skip notice in the battle channel without pinging anyone.
 
-Use **Start a paid battle** to choose two opted-in members, two different collectibles they own by ID or exact title, and a voting duration in seconds. **Start a test battle** lets you pair two server members with any two distinct collectibles. A server can have one open battle at a time.
+Use **Start a paid battle** to choose two opted-in members, two different eligible collectibles they own by ID or exact title, and a voting duration in seconds. **Start a test battle** lets you pair two server members with any two distinct collectibles. A server can have one open battle at a time.
 
 The matchup image uses the server’s collectible effects and collection overrides, with larger views in the discussion thread. The thread posts use the same details as shared collectibles, including the collectible ID, Unique badge, included role, and **Shop this series** where available. The owner badge appears when the participant owns the collectible.
 

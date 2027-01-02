@@ -1,4 +1,5 @@
 import unittest
+from asyncio import Lock
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -15,6 +16,59 @@ from leonof.collectible_views import ShopBrowseButton
 
 
 class BattleTest(unittest.IsolatedAsyncioTestCase):
+    async def test_bulk_picker_saves_only_changed_cards_on_its_page(self):
+        guild = SimpleNamespace(id=1)
+        member = SimpleNamespace(id=11)
+        currency = SimpleNamespace(settings={"enabled": True})
+        bot = SimpleNamespace(db=object(), guild_settings={1: {"currency": currency}})
+        event = SimpleNamespace(guild=guild, guild_id=1, user=member, created_at=discord.utils.utcnow(),
+                                response=SimpleNamespace(defer=AsyncMock()))
+        cog = SimpleNamespace(bot=bot, guild_locks={1: Lock()})
+        view = PanelView(cog, event, "battle_cards", index=1)
+        cards = [{"item_id": i, "title": f"Card {i}", "battle_eligible": i == 26} for i in range(26, 52)]
+        with (patch("leonof.cogs.panel.DbCurrency.battle_items", return_value=cards) as load,
+              patch("leonof.cogs.panel.DbCurrency.set_battle_eligibility", side_effect=lambda _, changes: len(changes))
+              as save, patch.object(PanelView, "render", autospec=True) as render):
+            await view.show_battle_cards(event)
+            load.assert_awaited_once_with(11, limit=26, offset=25)
+            picker, = [item for item in view.walk_children() if isinstance(item, discord.ui.Select)]
+            self.assertEqual((picker.min_values, picker.max_values), (0, 25))
+            self.assertEqual([option.value for option in picker.options if option.default], ["26"])
+            self.assertEqual(picker.options[-1].value, "50")
+
+            picker._values = ["26", "28"]
+            await picker.callback(event)
+            save.assert_awaited_once_with(11, {28: True})
+            self.assertEqual(render.await_args.args[0].index, 1)
+
+            picker._values = ["51"]
+            await picker.callback(event)
+            self.assertEqual(save.await_count, 1)
+
+            picker._values = []
+            await picker.callback(event)
+            save.assert_awaited_with(11, {26: False})
+
+    async def test_collection_card_toggle_saves_the_opposite_eligibility(self):
+        guild = SimpleNamespace(id=1)
+        member = SimpleNamespace(id=11, name="Member", display_name="Member")
+        currency = SimpleNamespace(settings={"enabled": True})
+        bot = SimpleNamespace(guild_settings={1: {"currency": currency}})
+        event = SimpleNamespace(guild=guild, guild_id=1, user=member, created_at=discord.utils.utcnow(),
+                                response=SimpleNamespace(defer=AsyncMock()))
+        cog = SimpleNamespace(bot=bot, guild_locks={1: Lock()})
+        db = SimpleNamespace(set_battle_eligibility=AsyncMock(return_value=1))
+        item = {"item_id": 4, "owned": True, "draft": False, "role_pending": False}
+
+        for eligible, label in ((True, "Exclude from battles"), (False, "Allow in battles")):
+            with self.subTest(eligible=eligible), patch.object(PanelView, "render", autospec=True):
+                view = PanelView(cog, event, "collection")
+                view.load_collectible_image = AsyncMock(return_value=None)
+                await view.show_item(item | {"battle_eligible": eligible}, "Card", None, db, 0, battle_controls=True)
+                toggle = next(child for child in view.walk_children() if getattr(child, "label", None) == label)
+                await toggle.callback(event)
+                db.set_battle_eligibility.assert_awaited_with(11, {4: not eligible})
+
     async def test_admin_can_open_battle_forms(self):
         channel = Mock(spec=discord.TextChannel, id=20, type=discord.ChannelType.text)
         settings = DEFAULT_SETTINGS | {"enabled": True, "channel_id": 20, "winner_prize": 15}

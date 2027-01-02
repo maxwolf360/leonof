@@ -396,7 +396,8 @@ class Battles:
                              SELECT count(*) FROM battle_opt_ins AS opt_in
                              JOIN shop_purchases AS owned USING (guild_id, member_id)
                              JOIN shop_items AS item USING (guild_id, item_id)
-                             WHERE opt_in.guild_id = settings.guild_id AND opt_in.opted_in AND NOT item.draft
+                             WHERE opt_in.guild_id = settings.guild_id AND opt_in.opted_in
+                               AND owned.battle_eligible AND NOT item.draft
                                AND (NOT %(scheduled)s OR cardinality(settings.collection_keys) = 0
                                     OR lower(replace(item.collection_name, ' ', '')) = ANY(settings.collection_keys))
                                AND (owned.member_id, owned.item_id) IN ((%(first)s, %(first_id)s),
@@ -455,8 +456,11 @@ class Battles:
             if not is_test and (await DbParticipation(self.db, guild.id).get(member.id))["currency_paused"]:
                 raise ValueError(f"{member.mention} is unavailable for paid battles.")
             owned = await db.items(member.id, owned_only=True, item_id=item["item_id"], standalone_effects=True)
-            if not is_test and (item["draft"] or not owned):
-                raise ValueError(f"Choose a published collectible owned by {member.mention}.")
+            if not is_test:
+                if not owned or owned[0]["draft"]:
+                    raise ValueError(f"Choose a published collectible owned by {member.mention}.")
+                if not owned[0]["battle_eligible"]:
+                    raise ValueError(f"{member.mention} has excluded that collectible from battles.")
             entries.append(owned[0] | {"owner": collectible_owner(member)} if owned else item)
 
         battle = await self.create_round(
@@ -464,7 +468,7 @@ class Battles:
             is_test=is_test,
         )
         if battle is None:
-            raise ValueError("A battle is already open, or the battle settings or collectible ownership changed.")
+            raise ValueError("A battle is already open, or the battle settings or collectible eligibility changed.")
         await self.sync(guild, battle)
         label = "test battle" if is_test else "paid battle"
         if battle["message_id"] is None:
@@ -505,7 +509,7 @@ class Battles:
                JOIN battle_opt_ins AS opt_in USING (guild_id, member_id)
                JOIN guild_members AS member USING (guild_id, member_id)
                JOIN shop_items AS item USING (guild_id, item_id)
-               WHERE owned.guild_id = %s AND opt_in.opted_in AND NOT item.draft
+               WHERE owned.guild_id = %s AND opt_in.opted_in AND owned.battle_eligible AND NOT item.draft
                  AND (NOT %s OR NOT member.currency_paused) AND (
                    cardinality(%s::text[]) = 0 OR lower(replace(item.collection_name, ' ', '')) = ANY(%s)
                )""",
@@ -651,7 +655,7 @@ class Battles:
         )
         if battle is None:
             if start_now:
-                raise ValueError("A battle is already open, or the battle settings or collectible ownership changed.")
+                raise ValueError("A battle is already open, or the battle settings or collectible eligibility changed.")
             return
         await self.sync(guild, battle)
         if battle["message_id"] is None:

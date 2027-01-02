@@ -318,7 +318,8 @@ class DbCurrency:
     async def items(self, member_id=None, *, owned_only=False, admin=False, item_id=None, standalone_effects=False):
         async with self.db.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                """SELECT item.*, purchase.item_id IS NOT NULL AS owned, purchase.role_pending,
+                """SELECT item.*, purchase.item_id IS NOT NULL AS owned,
+                          purchase.role_pending, purchase.battle_eligible,
                           lower(replace(item.collection_name, ' ', '')) AS collection_key,
                           purchase.role_id AS purchased_role_id, series.guild_id IS NOT NULL AS unique_series,
                           crop.guild_id IS NOT NULL AS crop_artwork,
@@ -356,6 +357,26 @@ class DbCurrency:
                 (admin, member_id, standalone_effects, self.guild_id, admin, owned_only, item_id, item_id),
             )
             return await cur.fetchall()
+
+    async def battle_items(self, member_id, *, limit, offset):
+        async with self.db.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT item.item_id, item.title, item.collection_name, item.series_number, item.collectible_number,
+                          owned.battle_eligible
+                   FROM shop_purchases AS owned JOIN shop_items AS item USING (guild_id, item_id)
+                   WHERE (owned.guild_id, owned.member_id) = (%s, %s) AND NOT item.draft
+                   ORDER BY item.item_id LIMIT %s OFFSET %s""", (self.guild_id, member_id, limit, offset),
+            )
+            return await cur.fetchall()
+
+    async def set_battle_eligibility(self, member_id, preferences):
+        cur = await self.db.execute(
+            """UPDATE shop_purchases AS owned SET battle_eligible = choice.eligible
+               FROM unnest(%s::bigint[], %s::boolean[]) AS choice(item_id, eligible)
+               WHERE (owned.guild_id, owned.member_id, owned.item_id) = (%s, %s, choice.item_id)""",
+            (list(preferences), list(preferences.values()), self.guild_id, member_id),
+        )
+        return cur.rowcount
 
     async def shop_series_order(self):
         cur = await self.db.execute(
@@ -738,7 +759,7 @@ class DbCurrency:
         cur = await self.db.execute(
             """WITH moved AS (
                    UPDATE shop_purchases AS purchase SET member_id = %s, purchase_transaction_id = %s,
-                       role_pending = purchase.role_id IS NOT NULL
+                       role_pending = purchase.role_id IS NOT NULL, battle_eligible = true
                    FROM currency_settings AS settings
                    WHERE purchase.guild_id = settings.guild_id AND settings.enabled AND purchase.unique_copy
                      AND (purchase.guild_id, purchase.member_id, purchase.item_id) = (%s, %s, %s)
